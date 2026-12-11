@@ -475,9 +475,10 @@ async fn scheduler_enqueues_once_per_tick_and_skips_missed_intervals() {
             .fetch_one(&db.worker)
             .await
             .unwrap();
-    // seeded maintenance schedules are also due on a fresh database
+    // the five seeded schedules (maintenance, history pruning, ops
+    // dispatcher) are also due on a fresh database
     let first = seo_job_engine::scheduler::tick(&db.worker).await.unwrap();
-    assert_eq!(first, 4);
+    assert_eq!(first, 6);
     assert_eq!(
         seo_job_engine::scheduler::tick(&db.worker).await.unwrap(),
         0,

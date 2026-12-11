@@ -1,0 +1,724 @@
+//! End to end: API → job → crawler → audit → findings, against a local
+//! fixture website. The fixture's hostname resolves only through a static
+//! resolver to 127.0.0.1 (allow-listed for tests), so nothing leaves the
+//! machine. All site content below is a test fixture, not real data.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::get;
+use axum::Router;
+use common::TestApp;
+use seo_job_engine::{Worker, WorkerSettings};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+pub const HOST: &str = "crawl-fixture.net";
+
+#[derive(Default)]
+pub struct Fixture {
+    /// When true the broken link target exists.
+    pub fixed: AtomicBool,
+}
+
+fn html(title: &str, desc: &str, h1: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>{title}</title><meta name=\"description\" content=\"{desc}\"></head>\
+         <body><h1>{h1}</h1>{body}</body></html>"
+    )
+}
+
+fn page(s: String) -> Response {
+    ([("content-type", "text/html; charset=utf-8")], s).into_response()
+}
+
+const FILLER: &str = "<p>Visitors planning a trip to the coast often ask about the best season, \
+    local transport, quiet beaches, family friendly guesthouses, fresh seafood markets, guided \
+    walking routes, ferry timetables, sunrise viewpoints and the small museums that explain the \
+    history of the old harbour town and its fishing traditions across several generations.</p>";
+
+async fn home() -> Response {
+    page(html(
+        "Coastal Trips | Fixture",
+        "Plan coastal trips with local guides, ferry tips and harbour walks.",
+        "Coastal trips",
+        &format!(
+            "{FILLER}<a href=\"/about\">About</a> <a href=\"/guides/harbour-walk\">Harbour walk</a> \
+             <a href=\"/missing\">Old offer</a> <a href=\"/old-about\">About (old link)</a> \
+             <a href=\"/private/area\">Staff</a> <img src=\"/logo.png\">"
+        ),
+    ))
+}
+
+async fn about(headers: HeaderMap) -> Response {
+    const ETAG: &str = "\"about-v1\"";
+    if headers.get("if-none-match").and_then(|v| v.to_str().ok()) == Some(ETAG) {
+        return (StatusCode::NOT_MODIFIED, [("etag", ETAG)]).into_response();
+    }
+    let body = html(
+        "About | Fixture",
+        "Who we are and how our local guides plan coastal trips.",
+        "Our local guides",
+        &format!("{FILLER}<a href=\"/\">Home</a> <a href=\"/guides/harbour-walk\">Walk</a>"),
+    );
+    (
+        [("content-type", "text/html; charset=utf-8"), ("etag", ETAG)],
+        body,
+    )
+        .into_response()
+}
+
+async fn harbour_walk() -> Response {
+    page(html(
+        "About | Fixture",
+        "A two hour walk around the old harbour with our local guides.",
+        "Harbour walk",
+        &format!("{FILLER}<p>Booking is easy with our local guides.</p><a href=\"/\">Home</a>"),
+    ))
+}
+
+async fn missing(State(f): State<Arc<Fixture>>) -> Response {
+    if f.fixed.load(Ordering::SeqCst) {
+        page(html(
+            "Offers | Fixture",
+            "Current seasonal offers for coastal trips and harbour walks.",
+            "Offers",
+            &format!("{FILLER}<a href=\"/\">Home</a>"),
+        ))
+    } else {
+        (StatusCode::NOT_FOUND, "not found").into_response()
+    }
+}
+
+async fn noindex() -> Response {
+    page(
+        "<!doctype html><html lang=\"en\"><head><title>Draft | Fixture</title>\
+         <meta name=\"robots\" content=\"noindex\"></head><body><h1>Draft</h1></body></html>"
+            .into(),
+    )
+}
+
+async fn orphan() -> Response {
+    page(html(
+        "Ferry timetable | Fixture",
+        "Ferry departures to the islands, updated for the current season.",
+        "Ferry timetable",
+        FILLER,
+    ))
+}
+
+pub async fn start_fixture(f: Arc<Fixture>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{HOST}:{}", addr.port());
+    let robots = format!("User-agent: *\nDisallow: /private\nSitemap: {base}/sitemap.xml\n");
+    let sitemap = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\
+         <url><loc>{base}/</loc></url><url><loc>{base}/about</loc></url>\
+         <url><loc>{base}/draft</loc></url><url><loc>{base}/ferry</loc></url></urlset>"
+    );
+    let app = Router::new()
+        .route("/", get(home))
+        .route("/about", get(about))
+        .route("/guides/harbour-walk", get(harbour_walk))
+        .route("/missing", get(missing))
+        .route(
+            "/old-about",
+            get(|| async { Redirect::permanent("/about") }),
+        )
+        .route("/draft", get(noindex))
+        .route("/ferry", get(orphan))
+        .route(
+            "/logo.png",
+            get(|| async { ([("content-type", "image/png")], vec![0u8; 16]) }),
+        )
+        .route("/robots.txt", get(move || async move { robots }))
+        .route(
+            "/sitemap.xml",
+            get(move || async move { ([("content-type", "application/xml")], sitemap) }),
+        )
+        .with_state(f);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+pub fn worker(app: &TestApp) -> Worker {
+    let resolver = seo_fetch::StaticResolver::new().with(HOST, IpAddr::V4(Ipv4Addr::LOCALHOST));
+    Worker::new(
+        app.db.worker.clone(),
+        seo_worker::registry(
+            common::worker_deps_with(resolver, Arc::default()),
+            Duration::from_secs(86_400),
+        ),
+        WorkerSettings {
+            worker_id: "crawl-test".into(),
+            concurrency: 2,
+            lease: Duration::from_secs(60),
+            poll_interval: Duration::from_millis(50),
+            shutdown_grace: Duration::from_secs(5),
+        },
+    )
+}
+
+/// Website pointing at the fixture, crawled without politeness delay.
+pub async fn fixture_site(app: &TestApp, org: Uuid, port: u16) -> Uuid {
+    let (_, website) = app.site(&app.admin_token, org, HOST).await;
+    let (s, b) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/environments"),
+            Some(&app.admin_token),
+            Some(json!({"name": "Production", "kind": "production", "base_url": format!("http://{HOST}:{port}")})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let (s, b) = app
+        .call(
+            "PATCH",
+            &format!("/api/v1/orgs/{org}/websites/{website}"),
+            Some(&app.admin_token),
+            Some(json!({"crawl_config": {"min_delay_ms": 0, "concurrency_per_host": 4, "check_external_links": false}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    website
+}
+
+/// Starts a crawl through the API and runs the worker until it finishes.
+async fn crawl(app: &TestApp, w: &Worker, org: Uuid, website: Uuid) -> Value {
+    let (s, c) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/crawls"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{c}");
+    let id = c["id"].as_str().unwrap().to_string();
+    for _ in 0..20 {
+        w.run_once(4).await.unwrap();
+        let (_, c) = app
+            .call(
+                "GET",
+                &format!("/api/v1/orgs/{org}/crawls/{id}"),
+                Some(&app.admin_token),
+                None,
+            )
+            .await;
+        if c["status"] == "completed" && !c["analysis"].is_null() {
+            return c;
+        }
+        assert!(
+            !matches!(c["status"].as_str(), Some("failed" | "cancelled")),
+            "crawl ended badly: {c}"
+        );
+    }
+    panic!("crawl did not complete");
+}
+
+async fn findings(app: &TestApp, org: Uuid, website: Uuid, status: &str) -> Vec<Value> {
+    let (s, b) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/websites/{website}/findings?status={status}&limit=100"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    b["items"].as_array().unwrap().clone()
+}
+
+fn has(list: &[Value], rule: &str, url_suffix: Option<&str>) -> bool {
+    list.iter().any(|f| {
+        f["rule_id"] == rule
+            && url_suffix.is_none_or(|u| f["url"].as_str().is_some_and(|x| x.ends_with(u)))
+    })
+}
+
+fn rules(list: &[Value]) -> Vec<String> {
+    let mut r: Vec<String> = list
+        .iter()
+        .map(|f| {
+            format!(
+                "{} {}",
+                f["rule_id"].as_str().unwrap(),
+                f["url"].as_str().unwrap_or("-")
+            )
+        })
+        .collect();
+    r.sort();
+    r
+}
+
+#[tokio::test]
+async fn crawl_finds_issues_verifies_fixes_and_detects_regressions() {
+    let app = TestApp::new().await;
+    let fx = Arc::new(Fixture::default());
+    let addr = start_fixture(fx.clone()).await;
+    let org = app.org("crawl-org").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let w = worker(&app);
+
+    // ---- first crawl
+    let c1 = crawl(&app, &w, org, website).await;
+    assert!(c1["pages_crawled"].as_i64().unwrap() >= 6, "{c1}");
+    assert!(c1["stop_reason"].is_null(), "{c1}");
+
+    let open = findings(&app, org, website, "open").await;
+    let summary = rules(&open);
+    for (rule, url) in [
+        ("links.broken_internal", None),
+        ("http.client_error", Some("/missing")),
+        ("links.to_redirect", None),
+        ("robots.blocked_linked", None),
+        ("images.missing_alt", None),
+        ("title.duplicate", None),
+        ("sitemap.non_indexable_url", None),
+        ("links.orphan", Some("/ferry")),
+    ] {
+        assert!(
+            has(&open, rule, url),
+            "expected {rule} {url:?} in {summary:#?}"
+        );
+    }
+    for f in &open {
+        assert!(!f["recommendation"].as_str().unwrap().is_empty(), "{f}");
+        assert!(
+            ["error", "best_practice", "heuristic", "experimental"]
+                .contains(&f["classification"].as_str().unwrap()),
+            "{f}"
+        );
+    }
+
+    // The robots-disallowed URL was never fetched.
+    let (_, pages) = app
+        .call(
+            "GET",
+            &format!(
+                "/api/v1/orgs/{org}/crawls/{}/pages?state=skipped",
+                c1["id"].as_str().unwrap()
+            ),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert!(
+        pages["items"].as_array().unwrap().iter().any(|p| p["url"]
+            .as_str()
+            .unwrap()
+            .contains("/private/")
+            && p["skip_reason"] == "robots"),
+        "{pages}"
+    );
+
+    // Owner-facing outputs.
+    let (s, plan) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/websites/{website}/action-plan"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let plan = plan.as_array().unwrap();
+    assert!(!plan.is_empty());
+    let scores: Vec<f64> = plan
+        .iter()
+        .map(|p| p["priority_score"].as_f64().unwrap())
+        .collect();
+    assert!(
+        scores.windows(2).all(|w| w[0] >= w[1]),
+        "plan is ranked: {scores:?}"
+    );
+    let (s, report) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/websites/{website}/report"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{report}");
+    assert!(
+        report["basis"]
+            .as_str()
+            .unwrap()
+            .contains("not ranking or traffic data"),
+        "{report}"
+    );
+    assert!(!report["top_actions"].as_array().unwrap().is_empty());
+
+    // Per-page report with snapshot.
+    let home_finding = open
+        .iter()
+        .find(|f| f["rule_id"] == "images.missing_alt")
+        .unwrap();
+    let page_id = home_finding["page_id"].as_str().unwrap();
+    let (s, pr) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/pages/{page_id}"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{pr}");
+    assert_eq!(pr["latest_snapshot"]["title"], "Coastal Trips | Fixture");
+    assert!(pr["open_findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["rule_id"] == "images.missing_alt"));
+
+    // A second crawl cannot start while... (none active now) — and a start
+    // while one is queued is refused.
+    let (s, _) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/crawls"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let (s, b) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/crawls"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    // Let the queued one run (it is the "fix verification" crawl below).
+
+    // ---- the owner fixes the broken link target; the next crawl verifies it
+    fx.fixed.store(true, Ordering::SeqCst);
+    let mut c2 = Value::Null;
+    for _ in 0..20 {
+        w.run_once(4).await.unwrap();
+        let (_, list) = app
+            .call(
+                "GET",
+                &format!("/api/v1/orgs/{org}/websites/{website}/crawls"),
+                Some(&app.admin_token),
+                None,
+            )
+            .await;
+        let last = list["items"].as_array().unwrap().last().unwrap().clone();
+        if last["status"] == "completed" && !last["analysis"].is_null() {
+            c2 = last;
+            break;
+        }
+    }
+    assert!(!c2.is_null(), "second crawl did not finish");
+    assert!(
+        c2["pages_not_modified"].as_i64().unwrap() >= 1,
+        "conditional GET reused /about: {c2}"
+    );
+    let open2 = findings(&app, org, website, "open").await;
+    assert!(
+        !has(&open2, "links.broken_internal", None),
+        "{:#?}",
+        rules(&open2)
+    );
+    let resolved = findings(&app, org, website, "resolved").await;
+    assert!(
+        has(&resolved, "links.broken_internal", None),
+        "{:#?}",
+        rules(&resolved)
+    );
+    // Unrelated findings stay open.
+    assert!(has(&open2, "images.missing_alt", None));
+
+    // History shows the verified resolution.
+    let fid = resolved
+        .iter()
+        .find(|f| f["rule_id"] == "links.broken_internal")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (_, detail) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/findings/{fid}"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    let kinds: Vec<&str> = detail["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["opened", "resolved"], "{detail}");
+
+    // ---- it breaks again: regression
+    fx.fixed.store(false, Ordering::SeqCst);
+    crawl(&app, &w, org, website).await;
+    let open3 = findings(&app, org, website, "open").await;
+    let again = open3
+        .iter()
+        .find(|f| f["rule_id"] == "links.broken_internal")
+        .expect("reopened");
+    assert_eq!(
+        again["id"].as_str().unwrap(),
+        fid,
+        "same finding is reopened, not duplicated"
+    );
+    assert_eq!(again["regression_count"], 1);
+
+    // ---- people can ignore a finding but not mark it resolved
+    let (s, b) = app
+        .call(
+            "PATCH",
+            &format!("/api/v1/orgs/{org}/findings/{fid}"),
+            Some(&app.admin_token),
+            Some(json!({"status": "resolved"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    let (s, b) = app
+        .call(
+            "PATCH",
+            &format!("/api/v1/orgs/{org}/findings/{fid}"),
+            Some(&app.admin_token),
+            Some(json!({"status": "ignored", "note": "offer page retired on purpose"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["status"], "ignored");
+
+    // ---- tenant isolation: another organization sees none of it
+    let other = app.org("crawl-other").await;
+    let outsider = app.member(other, "outsider@crawl.test", "admin").await;
+    let c1_id = c1["id"].as_str().unwrap();
+    for path in [
+        format!("/api/v1/orgs/{other}/crawls/{c1_id}"),
+        format!("/api/v1/orgs/{other}/findings/{fid}"),
+        format!("/api/v1/orgs/{other}/pages/{page_id}"),
+        format!("/api/v1/orgs/{other}/websites/{website}/report"),
+    ] {
+        let (s, _) = app.call("GET", &path, Some(&outsider), None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{path}");
+    }
+    let (s, b) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{other}/websites/{website}/findings"),
+            Some(&outsider),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(b["items"].as_array().unwrap().is_empty());
+    // And cannot use their own org id to start a crawl of this website.
+    let (s, _) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{other}/websites/{website}/crawls"),
+            Some(&outsider),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // Wrong org in the path for a real member: forbidden, not leaked.
+    let (s, _) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/crawls/{c1_id}"),
+            Some(&outsider),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(s, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+        "{s}"
+    );
+}
+
+#[tokio::test]
+async fn crawl_can_be_paused_resumed_and_cancelled() {
+    let app = TestApp::new().await;
+    let fx = Arc::new(Fixture::default());
+    let addr = start_fixture(fx).await;
+    let org = app.org("crawl-ctl").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let w = worker(&app);
+
+    let (_, c) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/crawls"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    let id = c["id"].as_str().unwrap();
+    // Queued crawls pause immediately.
+    let (s, b) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/crawls/{id}/pause"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["status"], "paused");
+    // The queued job sees a paused crawl and does nothing.
+    w.run_once(4).await.unwrap();
+    let (_, b) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/crawls/{id}"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(b["status"], "paused");
+    assert_eq!(b["pages_crawled"], 0);
+    // Pausing again is a state conflict.
+    let (s, _) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/crawls/{id}/pause"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    // Resume runs it to completion.
+    let (s, b) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/crawls/{id}/resume"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    for _ in 0..20 {
+        w.run_once(4).await.unwrap();
+        let (_, b) = app
+            .call(
+                "GET",
+                &format!("/api/v1/orgs/{org}/crawls/{id}"),
+                Some(&app.admin_token),
+                None,
+            )
+            .await;
+        if b["status"] == "completed" {
+            break;
+        }
+    }
+    let (_, b) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/crawls/{id}"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(b["status"], "completed", "{b}");
+
+    // Cancel a queued crawl.
+    let (_, c) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/crawls"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    let id = c["id"].as_str().unwrap();
+    let (s, b) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/crawls/{id}/cancel"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["status"], "cancelled");
+    let (s, _) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/crawls/{id}/resume"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    // Viewers can read but not start crawls.
+    let viewer = app.member(org, "viewer@crawl.test", "viewer").await;
+    let (s, _) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/crawls"),
+            Some(&viewer),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/crawls/{id}"),
+            Some(&viewer),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn javascript_rendering_is_refused_honestly() {
+    let app = TestApp::new().await;
+    let org = app.org("crawl-js").await;
+    let (_, website) = app.site(&app.admin_token, org, "js-fixture.net").await;
+    let (s, _) = app
+        .call(
+            "PATCH",
+            &format!("/api/v1/orgs/{org}/websites/{website}"),
+            Some(&app.admin_token),
+            Some(json!({"crawl_config": {"render_javascript": true}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, b) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/crawls"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert!(
+        b["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not available"),
+        "{b}"
+    );
+}

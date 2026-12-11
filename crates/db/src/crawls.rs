@@ -124,6 +124,19 @@ pub async fn latest_crawl(conn: &mut PgConnection, website_id: Uuid) -> DbResult
     .await?)
 }
 
+/// The newest crawl whose results have been analysed into findings.
+pub async fn latest_analysed_crawl(
+    conn: &mut PgConnection,
+    website_id: Uuid,
+) -> DbResult<Option<Crawl>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {CRAWL_COLS} FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1"
+    ))
+    .bind(website_id)
+    .fetch_optional(conn)
+    .await?)
+}
+
 pub enum ControlOutcome {
     Updated(Box<Crawl>),
     /// The crawl is not in a state that allows this action.
@@ -633,11 +646,35 @@ pub async fn record_fetch(conn: &mut PgConnection, crawl: &Crawl, r: &FetchRecor
     Ok(())
 }
 
-/// The `data` of a snapshot: used to recover links for 304 responses.
-pub async fn snapshot_data(conn: &mut PgConnection, snapshot_id: Uuid) -> DbResult<Value> {
+/// Fields of a stored snapshot the runner needs: links for 304 responses
+/// and the previous state for regression detection.
+#[derive(Debug, Clone, FromRow)]
+pub struct SnapshotState {
+    pub status_code: Option<i32>,
+    pub final_url: String,
+    pub meta_robots: Vec<String>,
+    pub x_robots_tag: Option<String>,
+    pub canonical: Option<String>,
+    pub title: Option<String>,
+    pub content_hash: Option<String>,
+    pub data: Value,
+}
+
+pub async fn snapshot_state(conn: &mut PgConnection, snapshot_id: Uuid) -> DbResult<SnapshotState> {
+    Ok(sqlx::query_as(
+        "SELECT status_code, final_url, meta_robots, x_robots_tag, canonical, title, content_hash, data
+         FROM page_snapshots WHERE id = $1",
+    )
+    .bind(snapshot_id)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// The website's project, for emergency-stop checks.
+pub async fn website_project(conn: &mut PgConnection, website_id: Uuid) -> DbResult<Uuid> {
     Ok(
-        sqlx::query_scalar("SELECT data FROM page_snapshots WHERE id = $1")
-            .bind(snapshot_id)
+        sqlx::query_scalar("SELECT project_id FROM websites WHERE id = $1")
+            .bind(website_id)
             .fetch_one(conn)
             .await?,
     )
@@ -1032,4 +1069,73 @@ pub async fn prune_history(conn: &mut PgConnection, keep: i64, check_days: i64) 
     .await?
     .rows_affected();
     Ok(n)
+}
+
+/// What is needed to start a crawl of a website.
+#[derive(Debug, Clone)]
+pub struct CrawlTarget {
+    pub website_id: Uuid,
+    pub organization_id: Uuid,
+    pub project_id: Uuid,
+    pub primary_domain: String,
+    pub crawl_config: Value,
+    pub archived: bool,
+    /// Hostnames from `website_domains`.
+    pub domains: Vec<String>,
+    /// Base URL of the production environment, when defined.
+    pub production_url: Option<String>,
+}
+
+pub async fn crawl_target(conn: &mut PgConnection, website_id: Uuid) -> DbResult<CrawlTarget> {
+    let (organization_id, project_id, primary_domain, crawl_config, archived): (
+        Uuid,
+        Uuid,
+        String,
+        Value,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT organization_id, project_id, primary_domain, crawl_config, archived_at IS NOT NULL
+             FROM websites WHERE id = $1",
+    )
+    .bind(website_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let domains: Vec<String> =
+        sqlx::query_scalar("SELECT hostname FROM website_domains WHERE website_id = $1")
+            .bind(website_id)
+            .fetch_all(&mut *conn)
+            .await?;
+    let production_url: Option<String> = sqlx::query_scalar(
+        "SELECT base_url FROM environments WHERE website_id = $1 AND kind = 'production' ORDER BY created_at LIMIT 1",
+    )
+    .bind(website_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(CrawlTarget {
+        website_id,
+        organization_id,
+        project_id,
+        primary_domain,
+        crawl_config,
+        archived,
+        domains,
+        production_url,
+    })
+}
+
+/// Websites with `crawl_config.recrawl_interval_hours` > 0 whose last crawl
+/// started longer ago than that (or never), with no active crawl.
+pub async fn due_scheduled_crawls(conn: &mut PgConnection, limit: i64) -> DbResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT w.id FROM websites w
+         WHERE w.archived_at IS NULL
+           AND COALESCE((w.crawl_config->>'recrawl_interval_hours')::int, 0) > 0
+           AND NOT EXISTS (SELECT 1 FROM crawls c WHERE c.website_id = w.id AND c.status IN ('queued', 'running'))
+           AND COALESCE((SELECT max(c.created_at) FROM crawls c WHERE c.website_id = w.id), 'epoch'::timestamptz)
+               < now() - make_interval(hours => (w.crawl_config->>'recrawl_interval_hours')::int)
+         ORDER BY w.id LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(conn)
+    .await?)
 }

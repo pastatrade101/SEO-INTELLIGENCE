@@ -15,6 +15,10 @@ x-app: &app
     SEO_MASTER_KEY: ${SEO_MASTER_KEY:?set SEO_MASTER_KEY}
     SEO_MASTER_KEY_ID: ${SEO_MASTER_KEY_ID:-k1}
     SEO_RETIRED_KEYS: ${SEO_RETIRED_KEYS:-}
+    # Optional e-mail notifications (both or neither); read by api and worker.
+    SEO_SMTP_URL: ${SEO_SMTP_URL:-}
+    SEO_SMTP_FROM: ${SEO_SMTP_FROM:-}
+    SEO_APP_URL: ${SEO_APP_URL:-}
 
 services:
   postgres:

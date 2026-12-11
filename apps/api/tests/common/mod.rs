@@ -29,6 +29,36 @@ pub fn test_keys() -> KeyRing {
     }
 }
 
+/// Worker dependencies for tests: outbound requests resolve only through
+/// `resolver` (nothing reaches the internet) and loopback is allow-listed so
+/// local fixture servers can be crawled; DNS answers come from `dns`.
+pub fn worker_deps_with(
+    resolver: seo_fetch::StaticResolver,
+    dns: Arc<seo_monitoring::StaticDns>,
+) -> Arc<seo_worker::Deps> {
+    let fetcher = seo_fetch::Fetcher::new(
+        seo_fetch::FetchConfig {
+            ip_policy: seo_fetch::IpPolicy {
+                allowed_private: vec!["127.0.0.0/8".parse().unwrap()],
+            },
+            allowed_ports: None,
+            ..seo_fetch::FetchConfig::default()
+        },
+        Arc::new(resolver),
+    )
+    .unwrap();
+    Arc::new(seo_worker::Deps::from_parts(
+        fetcher,
+        dns,
+        test_keys(),
+        None,
+    ))
+}
+
+pub fn worker_deps() -> Arc<seo_worker::Deps> {
+    worker_deps_with(seo_fetch::StaticResolver::new(), Arc::default())
+}
+
 pub struct TestApp {
     pub db: TestDb,
     pub router: Router,
@@ -60,6 +90,7 @@ pub fn router_for(db: &TestDb, limits: Limits) -> Router {
         agent_limiter: Arc::new(RateLimiter::new(limits.agent_per_minute)),
         trust_forwarded_for: false,
         metrics: None,
+        email_enabled: false,
     };
     build_router(
         state,

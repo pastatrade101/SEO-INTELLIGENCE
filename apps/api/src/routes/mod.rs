@@ -2,9 +2,12 @@ pub mod agent_protocol;
 pub mod agents;
 pub mod audit;
 pub mod auth;
+pub mod crawls;
+pub mod findings;
 pub mod health;
 pub mod hierarchy;
 pub mod jobs;
+pub mod monitoring;
 pub mod orgs;
 
 use seo_core::Page;

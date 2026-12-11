@@ -1,0 +1,1275 @@
+//! The crawl runner: executes one crawl from the database frontier.
+//!
+//! The frontier lives in `crawl_pages`, so a crawl survives worker crashes
+//! (URLs left `fetching` are re-queued on restart), can be paused and
+//! resumed, and its progress is visible to the API while it runs.
+//!
+//! Order of work: robots.txt → sitemaps and HTTPS check (first run only) →
+//! pages in priority order → status checks for images and external links.
+//! Analysis of the result is done by the caller (see `seo-audit`).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt;
+use seo_db::crawls::{
+    self as store, Crawl, Discovered, FetchRecord, FrontierItem, LinkRow, SnapshotData,
+};
+use seo_fetch::{FetchError, Fetcher, RequestOptions};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use tokio::sync::{Mutex, Semaphore};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+use uuid::Uuid;
+
+use crate::html::{self, PageData};
+use crate::robots::{RobotsOutcome, RobotsPolicy};
+use crate::sitemap::{self, Sitemap};
+use crate::urls::{self, Scope, UrlRules};
+
+/// Crawl settings captured when the crawl is created (`crawls.config`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CrawlSettings {
+    pub start_url: String,
+    pub scope_hosts: Vec<String>,
+    pub max_pages: u32,
+    pub max_depth: u32,
+    pub concurrency_per_host: u32,
+    pub min_delay_ms: u32,
+    pub keep_query_params: Vec<String>,
+    #[serde(default = "yes")]
+    pub check_external_links: bool,
+    #[serde(default = "d_resource_checks")]
+    pub max_resource_checks: u32,
+}
+
+fn yes() -> bool {
+    true
+}
+fn d_resource_checks() -> u32 {
+    1000
+}
+
+/// Shared by every crawl in a worker process.
+#[derive(Clone)]
+pub struct CrawlerDeps {
+    pub fetcher: Fetcher,
+    /// Upper bound on concurrent requests across all crawls in the process.
+    pub global: Arc<Semaphore>,
+}
+
+impl CrawlerDeps {
+    pub fn new(fetcher: Fetcher, global_concurrency: usize) -> Self {
+        Self {
+            fetcher,
+            global: Arc::new(Semaphore::new(global_concurrency.max(1))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum RunOutcome {
+    /// Every discovered URL (within budget) was processed.
+    Completed,
+    /// Stopped early but resumable: pause request, emergency stop or an
+    /// interrupted job. The reason is stored in `stop_reason`.
+    Paused(String),
+    Cancelled,
+    /// The crawl was not in a runnable state (already finished/paused).
+    NotRunnable,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CrawlError {
+    #[error("database: {0}")]
+    Db(#[from] seo_db::DbError),
+    #[error("invalid crawl configuration: {0}")]
+    Config(String),
+}
+
+const MAX_ATTEMPTS: i16 = 3;
+const MAX_CRAWL_DELAY: Duration = Duration::from_secs(30);
+const MAX_SITEMAP_FILES: usize = 50;
+const SITEMAP_FETCH_BYTES: usize = 20 * 1024 * 1024;
+/// Request timeout for status checks of images and external links.
+const RESOURCE_CONCURRENCY: usize = 4;
+
+struct Run {
+    deps: CrawlerDeps,
+    pool: PgPool,
+    crawl: Crawl,
+    settings: CrawlSettings,
+    scope: Scope,
+    rules: UrlRules,
+    robots: RobotsPolicy,
+    delay: Duration,
+    /// Next allowed request time per host.
+    gates: Mutex<HashMap<String, Instant>>,
+    dropped_params: std::sync::Mutex<HashMap<String, u64>>,
+    trap_skips: AtomicU64,
+    budget_hit: std::sync::atomic::AtomicBool,
+}
+
+pub async fn run_crawl(
+    deps: &CrawlerDeps,
+    pool: &PgPool,
+    crawl_id: Uuid,
+    cancel: &CancellationToken,
+) -> Result<RunOutcome, CrawlError> {
+    let mut conn = pool.acquire().await.map_err(seo_db::DbError::from)?;
+    let crawl = store::load_crawl(&mut conn, crawl_id).await?;
+    if !store::mark_running(&mut conn, crawl_id).await? {
+        return Ok(RunOutcome::NotRunnable);
+    }
+    let settings: CrawlSettings = serde_json::from_value(crawl.config.clone())
+        .map_err(|e| CrawlError::Config(e.to_string()))?;
+    let start = Url::parse(&settings.start_url).map_err(|e| CrawlError::Config(e.to_string()))?;
+    let project_id = store::website_project(&mut conn, crawl.website_id).await?;
+    if seo_db::orgs::emergency_stop_active(&mut conn, crawl.organization_id, Some(project_id))
+        .await?
+    {
+        store::finish(&mut conn, crawl_id, "paused", Some("emergency_stop"), None).await?;
+        return Ok(RunOutcome::Paused("emergency_stop".into()));
+    }
+    drop(conn);
+
+    let mut run = Run {
+        deps: deps.clone(),
+        pool: pool.clone(),
+        scope: Scope::new(settings.scope_hosts.iter().cloned()),
+        rules: UrlRules {
+            keep_params: settings
+                .keep_query_params
+                .iter()
+                .map(|p| p.to_ascii_lowercase())
+                .collect(),
+        },
+        robots: RobotsPolicy::default(),
+        delay: Duration::from_millis(u64::from(settings.min_delay_ms)),
+        gates: Mutex::new(HashMap::new()),
+        dropped_params: std::sync::Mutex::new(stat_map(&crawl.stats, "dropped_params")),
+        trap_skips: AtomicU64::new(
+            crawl
+                .stats
+                .get("trap_skips")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        ),
+        budget_hit: std::sync::atomic::AtomicBool::new(false),
+        crawl,
+        settings,
+    };
+
+    let mut stats = match run.crawl.stats.clone() {
+        Value::Object(m) => Value::Object(m),
+        _ => json!({}),
+    };
+    run.load_robots(&start, &mut stats).await;
+    if stats.get("setup_done").is_none() {
+        run.setup(&start, &mut stats).await?;
+    }
+    run.save_stats(&mut stats).await?;
+
+    if stats.get("robots_status").and_then(Value::as_str) == Some("unavailable") {
+        // RFC 9309: a server error on robots.txt means "do not crawl".
+        let mut conn = run.conn().await?;
+        store::finish(
+            &mut conn,
+            crawl_id,
+            "completed",
+            Some("robots_unavailable"),
+            None,
+        )
+        .await?;
+        return Ok(RunOutcome::Completed);
+    }
+
+    let batch = i64::from(run.settings.concurrency_per_host.clamp(1, 8)) * 2;
+    let mut since_stop_check = Instant::now();
+    loop {
+        if cancel.is_cancelled() {
+            let mut conn = run.conn().await?;
+            store::finish(&mut conn, crawl_id, "paused", Some("interrupted"), None).await?;
+            run.save_stats(&mut stats).await?;
+            return Ok(RunOutcome::Paused("interrupted".into()));
+        }
+        let mut conn = run.conn().await?;
+        let flags = store::control_flags(&mut conn, crawl_id).await?;
+        if flags.cancel {
+            run.save_stats(&mut stats).await?;
+            store::finish(&mut conn, crawl_id, "cancelled", Some("cancelled"), None).await?;
+            return Ok(RunOutcome::Cancelled);
+        }
+        if flags.pause {
+            run.save_stats(&mut stats).await?;
+            store::finish(&mut conn, crawl_id, "paused", Some("pause_requested"), None).await?;
+            return Ok(RunOutcome::Paused("pause_requested".into()));
+        }
+        if since_stop_check.elapsed() > Duration::from_secs(15) {
+            since_stop_check = Instant::now();
+            if seo_db::orgs::emergency_stop_active(
+                &mut conn,
+                run.crawl.organization_id,
+                Some(project_id),
+            )
+            .await?
+            {
+                run.save_stats(&mut stats).await?;
+                store::finish(&mut conn, crawl_id, "paused", Some("emergency_stop"), None).await?;
+                return Ok(RunOutcome::Paused("emergency_stop".into()));
+            }
+        }
+        let items = store::claim_batch(&mut conn, crawl_id, batch).await?;
+        drop(conn);
+        if items.is_empty() {
+            break;
+        }
+        let concurrency = run.settings.concurrency_per_host.clamp(1, 8) as usize;
+        let run_ref = &run;
+        let results: Vec<Result<(), CrawlError>> = futures::stream::iter(items)
+            .map(|item| async move { run_ref.process(item).await })
+            .buffer_unordered(concurrency)
+            .collect()
+            .await;
+        for r in results {
+            r?;
+        }
+        run.save_stats(&mut stats).await?;
+    }
+
+    run.check_resources(cancel).await?;
+
+    let mut conn = run.conn().await?;
+    let size = store::frontier_size(&mut conn, crawl_id).await?;
+    let stop_reason =
+        if run.budget_hit.load(Ordering::Relaxed) || size >= i64::from(run.settings.max_pages) {
+            stats["complete"] = json!(false);
+            Some("page_budget")
+        } else {
+            stats["complete"] = json!(true);
+            None
+        };
+    run.save_stats(&mut stats).await?;
+    let mut conn2 = run.conn().await?;
+    store::finish(&mut conn2, crawl_id, "completed", stop_reason, None).await?;
+    drop(conn);
+    Ok(RunOutcome::Completed)
+}
+
+fn stat_map(stats: &Value, key: &str) -> HashMap<String, u64> {
+    stats
+        .get(key)
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| v.as_u64().map(|n| (k.clone(), n)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn url_hash(url: &str) -> Vec<u8> {
+    Sha256::digest(url.as_bytes()).to_vec()
+}
+
+fn origin(u: &Url) -> String {
+    let mut o = format!("{}://{}", u.scheme(), u.host_str().unwrap_or_default());
+    if let Some(p) = u.port() {
+        o.push_str(&format!(":{p}"));
+    }
+    o
+}
+
+impl Run {
+    async fn conn(&self) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, CrawlError> {
+        Ok(self.pool.acquire().await.map_err(seo_db::DbError::from)?)
+    }
+
+    async fn save_stats(&self, stats: &mut Value) -> Result<(), CrawlError> {
+        let params = self
+            .dropped_params
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        stats["dropped_params"] = json!(params);
+        stats["trap_skips"] = json!(self.trap_skips.load(Ordering::Relaxed));
+        let mut conn = self.conn().await?;
+        store::set_stats(&mut conn, self.crawl.id, stats).await?;
+        Ok(())
+    }
+
+    /// Waits for the host's politeness gate, then reserves the next slot.
+    async fn wait_turn(&self, host: &str) {
+        let wait = {
+            let mut gates = self.gates.lock().await;
+            let now = Instant::now();
+            let next = gates.get(host).copied().unwrap_or(now);
+            let slot = next.max(now);
+            gates.insert(host.to_string(), slot + self.delay);
+            slot.saturating_duration_since(now)
+        };
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    async fn fetch(
+        &self,
+        url: &Url,
+        opts: &RequestOptions,
+    ) -> Result<seo_fetch::Fetched, FetchError> {
+        self.wait_turn(url.host_str().unwrap_or_default()).await;
+        let _permit = self.deps.global.acquire().await;
+        let started = Instant::now();
+        let r = self.deps.fetcher.get(url, opts).await;
+        metrics::histogram!("crawler_fetch_seconds").record(started.elapsed().as_secs_f64());
+        metrics::counter!("crawler_fetches_total", "result" => if r.is_ok() { "ok" } else { "error" }).increment(1);
+        r
+    }
+
+    async fn load_robots(&mut self, start: &Url, stats: &mut Value) {
+        let robots_url = match Url::parse(&format!("{}/robots.txt", origin(start))) {
+            Ok(u) => u,
+            Err(_) => return,
+        };
+        let opts = RequestOptions {
+            max_body_bytes: Some(crate::robots::MAX_ROBOTS_BYTES),
+            accept: Some("text/plain, */*"),
+            ..Default::default()
+        };
+        let token = seo_fetch::ROBOTS_TOKEN;
+        let (policy, sitemaps, status) = match self.fetch(&robots_url, &opts).await {
+            Ok(f) if f.response.status == 200 => {
+                let text = String::from_utf8_lossy(&f.response.body).to_string();
+                let (p, s) = RobotsPolicy::from_outcome(RobotsOutcome::Fetched(&text), token);
+                (p, s, "fetched")
+            }
+            Ok(f) if (400..500).contains(&f.response.status) => {
+                let (p, s) = RobotsPolicy::from_outcome(RobotsOutcome::ClientError, token);
+                (p, s, "missing")
+            }
+            _ => {
+                let (p, s) = RobotsPolicy::from_outcome(RobotsOutcome::Unavailable, token);
+                (p, s, "unavailable")
+            }
+        };
+        if let Some(cd) = policy.crawl_delay {
+            let cd = Duration::from_secs_f64(cd).min(MAX_CRAWL_DELAY);
+            if cd > self.delay {
+                self.delay = cd;
+            }
+        }
+        stats["robots_status"] = json!(status);
+        stats["robots_sitemaps"] = json!(sitemaps);
+        stats["robots_crawl_delay"] = json!(policy.crawl_delay);
+        stats["robots_blocks_start"] = json!(!policy.allowed(&urls::robots_path(start)));
+        stats["effective_delay_ms"] = json!(self.delay.as_millis() as u64);
+        self.robots = policy;
+    }
+
+    /// First run only: start URL, sitemaps, HTTP→HTTPS check.
+    async fn setup(&self, start: &Url, stats: &mut Value) -> Result<(), CrawlError> {
+        let mut conn = self.conn().await?;
+        let mut start_norm = start.clone();
+        urls::normalize_url(&mut start_norm, &self.rules);
+        store::discover(
+            &mut conn,
+            &self.crawl,
+            &[Discovered {
+                url: start_norm.to_string(),
+                url_hash: url_hash(start_norm.as_str()),
+                depth: 0,
+                priority: 0,
+                from_page: None,
+                in_sitemap: false,
+                sitemap_lastmod: None,
+            }],
+            i64::from(self.settings.max_pages),
+        )
+        .await?;
+        drop(conn);
+
+        // Sitemaps declared in robots.txt, else the conventional location.
+        let declared: Vec<String> = stats["robots_sitemaps"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (queue, conventional) = if declared.is_empty() {
+            (vec![format!("{}/sitemap.xml", origin(start))], true)
+        } else {
+            (declared, false)
+        };
+        let statuses = self.read_sitemaps(queue, conventional).await?;
+        stats["sitemaps"] = json!(statuses);
+
+        // Does http:// redirect to https://?
+        if start.scheme() == "https" {
+            let mut http = start.clone();
+            let _ = http.set_scheme("http");
+            let _ = http.set_port(None);
+            let probe = async {
+                self.wait_turn(http.host_str().unwrap_or_default()).await;
+                self.deps
+                    .fetcher
+                    .request(&http, &RequestOptions::default())
+                    .await
+            };
+            stats["http_redirects_to_https"] = match probe.await {
+                Ok(r) if r.is_redirect() => json!(r
+                    .header("location")
+                    .map(|l| l.starts_with("https://"))
+                    .unwrap_or(false)),
+                Ok(_) => json!(false),
+                Err(_) => Value::Null,
+            };
+        }
+        stats["setup_done"] = json!(true);
+        Ok(())
+    }
+
+    async fn read_sitemaps(
+        &self,
+        mut queue: Vec<String>,
+        conventional: bool,
+    ) -> Result<Vec<Value>, CrawlError> {
+        let mut statuses = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let max_entries = u64::from(self.settings.max_pages) * 2;
+        let mut entries_total = 0u64;
+        while let Some(sm) = queue.pop() {
+            if statuses.len() >= MAX_SITEMAP_FILES || !seen.insert(sm.clone()) {
+                continue;
+            }
+            let Ok(u) = Url::parse(&sm) else {
+                statuses.push(json!({"url": sm, "ok": false, "error": "invalid url", "urls": 0}));
+                continue;
+            };
+            let opts = RequestOptions {
+                max_body_bytes: Some(SITEMAP_FETCH_BYTES),
+                accept: Some("application/xml, text/xml, */*"),
+                ..Default::default()
+            };
+            let resp = match self.fetch(&u, &opts).await {
+                Ok(f) => f.response,
+                Err(e) => {
+                    statuses.push(json!({"url": sm, "ok": false, "error": e.kind(), "urls": 0}));
+                    continue;
+                }
+            };
+            if resp.status != 200 {
+                // A missing conventional /sitemap.xml just means "no sitemap".
+                if !(conventional && statuses.is_empty() && resp.status == 404) {
+                    statuses.push(json!({"url": sm, "ok": false, "error": format!("HTTP {}", resp.status), "urls": 0}));
+                }
+                continue;
+            }
+            let parsed = sitemap::decode_body(&resp.body, sitemap::MAX_UNCOMPRESSED)
+                .and_then(|b| sitemap::parse(&b));
+            match parsed {
+                Err(e) => {
+                    // A conventional /sitemap.xml that serves HTML (soft 404) is "no sitemap".
+                    if !(conventional
+                        && statuses.is_empty()
+                        && matches!(e, sitemap::SitemapError::NotASitemap(_)))
+                    {
+                        statuses.push(
+                            json!({"url": sm, "ok": false, "error": e.to_string(), "urls": 0}),
+                        );
+                    }
+                }
+                Ok(Sitemap::Index(children)) => {
+                    statuses.push(
+                        json!({"url": sm, "ok": true, "error": null, "urls": 0, "index": true}),
+                    );
+                    queue.extend(children.into_iter().map(|c| c.loc));
+                }
+                Ok(Sitemap::UrlSet(list)) => {
+                    let mut items = Vec::new();
+                    for e in &list {
+                        if entries_total >= max_entries {
+                            break;
+                        }
+                        let Ok(mut eu) = Url::parse(&e.loc) else {
+                            continue;
+                        };
+                        if urls::normalize_url(&mut eu, &self.rules).is_none()
+                            || !self.scope.contains(&eu)
+                        {
+                            continue;
+                        }
+                        entries_total += 1;
+                        items.push(Discovered {
+                            url: eu.to_string(),
+                            url_hash: url_hash(eu.as_str()),
+                            depth: 1,
+                            priority: 40,
+                            from_page: None,
+                            in_sitemap: true,
+                            sitemap_lastmod: e.lastmod.clone(),
+                        });
+                    }
+                    let mut conn = self.conn().await?;
+                    for chunk in items.chunks(1000) {
+                        store::discover(
+                            &mut conn,
+                            &self.crawl,
+                            chunk,
+                            i64::from(self.settings.max_pages),
+                        )
+                        .await?;
+                    }
+                    statuses
+                        .push(json!({"url": sm, "ok": true, "error": null, "urls": list.len()}));
+                }
+            }
+        }
+        Ok(statuses)
+    }
+
+    async fn process(&self, item: FrontierItem) -> Result<(), CrawlError> {
+        let Ok(url) = Url::parse(&item.url) else {
+            let mut conn = self.conn().await?;
+            store::skip(&mut conn, self.crawl.id, item.id, "invalid_url").await?;
+            return Ok(());
+        };
+        if !self.robots.allowed(&urls::robots_path(&url)) {
+            let mut conn = self.conn().await?;
+            store::skip(&mut conn, self.crawl.id, item.id, "robots").await?;
+            return Ok(());
+        }
+        let opts = RequestOptions {
+            if_none_match: item.latest_snapshot_id.and(item.etag.clone()),
+            if_modified_since: item.latest_snapshot_id.and(item.last_modified.clone()),
+            accept: Some("text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"),
+            ..Default::default()
+        };
+        let fetched = match self.fetch(&url, &opts).await {
+            Ok(f) => f,
+            Err(e) if e.is_transient() && item.attempts < MAX_ATTEMPTS => {
+                let mut conn = self.conn().await?;
+                store::requeue(&mut conn, item.id).await?;
+                return Ok(());
+            }
+            Err(e) => return self.record_error(&item, &e).await,
+        };
+        let resp = &fetched.response;
+
+        // Redirect: record the chain; the destination is crawled as its own URL.
+        if !fetched.redirects.is_empty() {
+            let chain: Vec<Value> = fetched
+                .redirects
+                .iter()
+                .map(|h| json!({"url": h.url, "status": h.status}))
+                .collect();
+            let mut links = Vec::new();
+            let mut dest = resp.url.clone();
+            let mut discovered = Vec::new();
+            if urls::normalize_url(&mut dest, &self.rules).is_some() && self.scope.contains(&dest) {
+                discovered.push(self.discovered(&dest, item.depth, item.page_id, false));
+                links.push((dest.to_string(), false, "link", None::<String>));
+            }
+            let first_status = fetched.redirects[0].status;
+            let snapshot = SnapshotData {
+                status_code: Some(i32::from(first_status)),
+                final_url: resp.url.to_string(),
+                redirect_chain: Value::Array(chain),
+                response_ms: Some(resp.elapsed.as_millis() as i32),
+                ..Default::default()
+            };
+            let signature = signature(&[&first_status.to_string(), resp.url.as_str()]);
+            return self
+                .record_page(
+                    &item,
+                    Some(i32::from(first_status)),
+                    false,
+                    None,
+                    snapshot,
+                    signature,
+                    None,
+                    None,
+                    links,
+                    discovered,
+                    vec![],
+                )
+                .await;
+        }
+
+        let status = resp.status;
+        if status == 304 {
+            if let Some(snap_id) = item.latest_snapshot_id {
+                let mut conn = self.conn().await?;
+                let prev = store::snapshot_state(&mut conn, snap_id).await?;
+                drop(conn);
+                let base = Url::parse(&prev.final_url).unwrap_or(url.clone());
+                let data: Option<PageData> =
+                    serde_json::from_value(prev.data.get("page").cloned().unwrap_or(Value::Null))
+                        .ok();
+                let (links, discovered, resources) = match &data {
+                    Some(d) => self.links_of(d, &base, item.depth, item.page_id),
+                    None => (vec![], vec![], vec![]),
+                };
+                let indexable = prev.status_code == Some(200)
+                    && !prev
+                        .meta_robots
+                        .iter()
+                        .any(|d| d == "noindex" || d == "none");
+                return self
+                    .record_unchanged(
+                        &item,
+                        prev.status_code,
+                        Some(indexable),
+                        links,
+                        discovered,
+                        resources,
+                    )
+                    .await;
+            }
+        }
+
+        let content_type = resp.header("content-type").map(str::to_string);
+        let is_html = content_type
+            .as_deref()
+            .map(|c| c.contains("text/html") || c.contains("application/xhtml"))
+            .unwrap_or(false);
+        let headers = interesting_headers(resp);
+        let x_robots = resp.header("x-robots-tag").map(str::to_string);
+        let mut snapshot = SnapshotData {
+            status_code: Some(i32::from(status)),
+            final_url: resp.url.to_string(),
+            redirect_chain: json!([]),
+            content_type: content_type.clone(),
+            content_length: Some(resp.body.len() as i32),
+            truncated: resp.truncated,
+            response_ms: Some(resp.elapsed.as_millis() as i32),
+            headers,
+            x_robots_tag: x_robots.clone(),
+            ..Default::default()
+        };
+
+        if !(is_html && status == 200) {
+            let signature =
+                signature(&[&status.to_string(), content_type.as_deref().unwrap_or("")]);
+            return self
+                .record_page(
+                    &item,
+                    Some(i32::from(status)),
+                    false,
+                    Some(false),
+                    snapshot,
+                    signature,
+                    etag(resp),
+                    last_modified(resp),
+                    vec![],
+                    vec![],
+                    vec![],
+                )
+                .await;
+        }
+
+        let body = String::from_utf8_lossy(&resp.body).to_string();
+        let page = html::extract(&body, &seo_fetch::ROBOTS_TOKEN.to_ascii_lowercase());
+        let base = page
+            .base_href
+            .as_deref()
+            .and_then(|b| resp.url.join(b).ok())
+            .unwrap_or_else(|| resp.url.clone());
+        let canonical_abs = page
+            .canonicals
+            .first()
+            .and_then(|c| base.join(c).ok())
+            .map(|mut c| {
+                urls::normalize_url(&mut c, &self.rules);
+                c.to_string()
+            });
+        let noindex = page.noindex()
+            || x_robots
+                .as_deref()
+                .map(|x| x.to_ascii_lowercase().contains("noindex"))
+                .unwrap_or(false);
+        let content_hash = html::content_hash(&page.text);
+        let simhash = html::simhash(&page.text);
+        let h1 = page.h1s().next().map(str::to_string);
+        let signature = signature(&[
+            "200",
+            &content_hash,
+            page.title.as_deref().unwrap_or(""),
+            page.meta_description.as_deref().unwrap_or(""),
+            h1.as_deref().unwrap_or(""),
+            canonical_abs.as_deref().unwrap_or(""),
+            &page.meta_robots.join(","),
+            x_robots.as_deref().unwrap_or(""),
+        ]);
+
+        let (links, discovered, resources) = if page.nofollow() {
+            // meta nofollow: record links for the graph but do not follow them.
+            let (l, _, r) = self.links_of(&page, &base, item.depth, item.page_id);
+            (l, vec![], r)
+        } else {
+            self.links_of(&page, &base, item.depth, item.page_id)
+        };
+
+        snapshot.title = page.title.clone();
+        snapshot.meta_description = page.meta_description.clone();
+        snapshot.h1 = h1;
+        snapshot.canonical = canonical_abs;
+        snapshot.meta_robots = page.meta_robots.clone();
+        snapshot.lang = page.lang.clone();
+        snapshot.word_count = Some(page.word_count as i32);
+        snapshot.content_hash = Some(content_hash);
+        snapshot.simhash = simhash.map(|h| h as i64);
+        snapshot.text_content = Some(page.text.clone());
+        let mut stored = page.clone();
+        stored.text = String::new();
+        snapshot.data = json!({ "page": stored });
+
+        self.record_page(
+            &item,
+            Some(200),
+            false,
+            Some(!noindex),
+            snapshot,
+            signature,
+            etag(resp),
+            last_modified(resp),
+            links,
+            discovered,
+            resources,
+        )
+        .await
+    }
+
+    fn discovered(&self, u: &Url, from_depth: i32, from: Uuid, sitemap: bool) -> Discovered {
+        let depth = from_depth + 1;
+        Discovered {
+            url: u.to_string(),
+            url_hash: url_hash(u.as_str()),
+            depth,
+            priority: (10 + depth * 10).min(i32::from(i16::MAX)) as i16,
+            from_page: Some(from),
+            in_sitemap: sitemap,
+            sitemap_lastmod: None,
+        }
+    }
+
+    /// Normalises a page's links: (links for the graph, URLs to crawl,
+    /// resources to status-check).
+    #[allow(clippy::type_complexity)]
+    fn links_of(
+        &self,
+        page: &PageData,
+        base: &Url,
+        depth: i32,
+        from: Uuid,
+    ) -> (
+        Vec<(String, bool, &'static str, Option<String>)>,
+        Vec<Discovered>,
+        Vec<(String, &'static str, bool)>,
+    ) {
+        let mut links = Vec::new();
+        let mut discovered = Vec::new();
+        let mut resources = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for l in &page.links {
+            let Some(n) = urls::normalize(base, &l.href, &self.rules) else {
+                continue;
+            };
+            if !n.dropped_params.is_empty() {
+                if let Ok(mut m) = self.dropped_params.lock() {
+                    for p in &n.dropped_params {
+                        *m.entry(p.clone()).or_default() += 1;
+                    }
+                }
+            }
+            let internal = self.scope.contains(&n.url);
+            links.push((n.url.to_string(), l.nofollow, "link", Some(l.text.clone())));
+            if internal {
+                if l.nofollow || !seen.insert(n.url.to_string()) {
+                    continue;
+                }
+                if urls::trap_reason(&n.url).is_some() {
+                    self.trap_skips.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                if depth < self.settings.max_depth as i32 {
+                    discovered.push(self.discovered(&n.url, depth, from, false));
+                }
+            } else if self.settings.check_external_links && seen.insert(n.url.to_string()) {
+                resources.push((n.url.to_string(), "external_link", false));
+            }
+        }
+        for img in &page.images {
+            let Some(n) = urls::normalize(
+                base,
+                &img.src,
+                &UrlRules {
+                    keep_params: vec![],
+                },
+            ) else {
+                continue;
+            };
+            let u = n.url.to_string();
+            let internal = self.scope.contains(&n.url);
+            links.push((u.clone(), false, "image", img.alt.clone()));
+            if seen.insert(format!("img:{u}")) {
+                resources.push((u, "image", internal));
+            }
+        }
+        (links, discovered, resources)
+    }
+
+    async fn record_error(&self, item: &FrontierItem, e: &FetchError) -> Result<(), CrawlError> {
+        let redirects = match e {
+            FetchError::RedirectLoop { hops }
+            | FetchError::TooManyRedirects { hops }
+            | FetchError::RedirectBlocked { hops, .. } => hops.clone(),
+            _ => vec![],
+        };
+        let mut conn = self.conn().await?;
+        let snapshot = if redirects.is_empty() {
+            None
+        } else {
+            Some(SnapshotData {
+                status_code: redirects.first().map(|h| i32::from(h.status)),
+                final_url: item.url.clone(),
+                redirect_chain: json!(redirects
+                    .iter()
+                    .map(|h| json!({"url": h.url, "status": h.status}))
+                    .collect::<Vec<_>>()),
+                ..Default::default()
+            })
+        };
+        store::record_fetch(
+            &mut conn,
+            &self.crawl,
+            &FetchRecord {
+                crawl_page_id: item.id,
+                page_id: item.page_id,
+                state: "failed",
+                status_code: None,
+                not_modified: false,
+                indexable: Some(false),
+                error_kind: Some(e.kind().to_string()),
+                error: Some(e.to_string().chars().take(300).collect()),
+                signature: snapshot.as_ref().map(|_| signature(&[e.kind()])),
+                new_snapshot: snapshot,
+                etag: None,
+                last_modified: None,
+                links: vec![],
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_page(
+        &self,
+        item: &FrontierItem,
+        status: Option<i32>,
+        not_modified: bool,
+        indexable: Option<bool>,
+        mut snapshot: SnapshotData,
+        signature: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        links: Vec<(String, bool, &'static str, Option<String>)>,
+        discovered: Vec<Discovered>,
+        resources: Vec<(String, &'static str, bool)>,
+    ) -> Result<(), CrawlError> {
+        let mut conn = self.conn().await?;
+        let changed = item.latest_signature.as_deref() != Some(signature.as_str())
+            || item.latest_snapshot_id.is_none();
+        if changed {
+            if let Some(prev_id) = item.latest_snapshot_id {
+                // Keep what the page looked like before, for regression rules.
+                let prev = store::snapshot_state(&mut conn, prev_id).await?;
+                if let Value::Object(m) = &mut snapshot.data {
+                    m.insert(
+                        "previous".into(),
+                        json!({
+                            "status": prev.status_code,
+                            "noindex": prev.meta_robots.iter().any(|d| d == "noindex" || d == "none")
+                                || prev.x_robots_tag.as_deref().map(|x| x.to_ascii_lowercase().contains("noindex")).unwrap_or(false),
+                            "canonical": prev.canonical,
+                            "title": prev.title,
+                        }),
+                    );
+                } else {
+                    snapshot.data = json!({"previous": {"status": prev.status_code}});
+                }
+            }
+        }
+        let link_rows = self.link_rows(&mut conn, links).await?;
+        store::record_fetch(
+            &mut conn,
+            &self.crawl,
+            &FetchRecord {
+                crawl_page_id: item.id,
+                page_id: item.page_id,
+                state: "done",
+                status_code: status,
+                not_modified,
+                indexable,
+                error_kind: None,
+                error: None,
+                new_snapshot: changed.then_some(snapshot),
+                signature: Some(signature),
+                etag,
+                last_modified,
+                links: link_rows,
+            },
+        )
+        .await?;
+        self.enqueue(&mut conn, discovered, resources).await
+    }
+
+    async fn record_unchanged(
+        &self,
+        item: &FrontierItem,
+        status: Option<i32>,
+        indexable: Option<bool>,
+        links: Vec<(String, bool, &'static str, Option<String>)>,
+        discovered: Vec<Discovered>,
+        resources: Vec<(String, &'static str, bool)>,
+    ) -> Result<(), CrawlError> {
+        let mut conn = self.conn().await?;
+        let link_rows = self.link_rows(&mut conn, links).await?;
+        store::record_fetch(
+            &mut conn,
+            &self.crawl,
+            &FetchRecord {
+                crawl_page_id: item.id,
+                page_id: item.page_id,
+                state: "done",
+                status_code: status,
+                not_modified: true,
+                indexable,
+                error_kind: None,
+                error: None,
+                new_snapshot: None,
+                signature: None,
+                etag: None,
+                last_modified: None,
+                links: link_rows,
+            },
+        )
+        .await?;
+        self.enqueue(&mut conn, discovered, resources).await
+    }
+
+    async fn link_rows(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        links: Vec<(String, bool, &'static str, Option<String>)>,
+    ) -> Result<Vec<LinkRow>, CrawlError> {
+        let internal: Vec<(String, Vec<u8>)> = links
+            .iter()
+            .filter(|(u, _, kind, _)| {
+                *kind == "link"
+                    && Url::parse(u)
+                        .map(|x| self.scope.contains(&x))
+                        .unwrap_or(false)
+            })
+            .map(|(u, ..)| (u.clone(), url_hash(u)))
+            .collect();
+        let ids: HashMap<Vec<u8>, Uuid> = store::page_ids_for(conn, &self.crawl, &internal)
+            .await?
+            .into_iter()
+            .collect();
+        Ok(links
+            .into_iter()
+            .map(|(u, nofollow, kind, anchor)| {
+                let internal = Url::parse(&u)
+                    .map(|x| self.scope.contains(&x))
+                    .unwrap_or(false);
+                let to_page_id = if kind == "link" && internal {
+                    ids.get(&url_hash(&u)).copied()
+                } else {
+                    None
+                };
+                LinkRow {
+                    to_url: u,
+                    to_page_id,
+                    kind,
+                    internal,
+                    nofollow,
+                    anchor: anchor.map(|a| a.chars().take(300).collect()),
+                }
+            })
+            .collect())
+    }
+
+    async fn enqueue(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        discovered: Vec<Discovered>,
+        resources: Vec<(String, &'static str, bool)>,
+    ) -> Result<(), CrawlError> {
+        if !discovered.is_empty() {
+            let offered = discovered.len() as u64;
+            let added = store::discover(
+                conn,
+                &self.crawl,
+                &discovered,
+                i64::from(self.settings.max_pages),
+            )
+            .await?;
+            if added < offered
+                && store::frontier_size(conn, self.crawl.id).await?
+                    >= i64::from(self.settings.max_pages)
+            {
+                self.budget_hit.store(true, Ordering::Relaxed);
+            }
+        }
+        if !resources.is_empty() {
+            let items: Vec<(String, Vec<u8>, &'static str, bool)> = resources
+                .into_iter()
+                .map(|(u, k, i)| {
+                    let h = url_hash(&u);
+                    (u, h, k, i)
+                })
+                .collect();
+            store::add_resources(
+                conn,
+                &self.crawl,
+                &items,
+                i64::from(self.settings.max_resource_checks),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// HEAD requests (GET when HEAD is refused) for images and external links.
+    async fn check_resources(&self, cancel: &CancellationToken) -> Result<(), CrawlError> {
+        loop {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let mut conn = self.conn().await?;
+            let items = store::unchecked_resources(&mut conn, self.crawl.id, 40).await?;
+            drop(conn);
+            if items.is_empty() {
+                return Ok(());
+            }
+            let results: Vec<Result<(), CrawlError>> = futures::stream::iter(items)
+                .map(|r| async move {
+                    let (status, err) = match Url::parse(&r.url) {
+                        Err(_) => (None, Some("invalid_url".to_string())),
+                        Ok(u) => {
+                            let head = RequestOptions {
+                                method_head: true,
+                                max_body_bytes: Some(0),
+                                ..Default::default()
+                            };
+                            match self.fetch(&u, &head).await {
+                                Ok(f) if matches!(f.response.status, 405 | 501) => {
+                                    let get = RequestOptions {
+                                        max_body_bytes: Some(1024),
+                                        ..Default::default()
+                                    };
+                                    match self.fetch(&u, &get).await {
+                                        Ok(f) => (Some(i32::from(f.response.status)), None),
+                                        Err(e) => (None, Some(e.kind().to_string())),
+                                    }
+                                }
+                                Ok(f) => (Some(i32::from(f.response.status)), None),
+                                Err(e) => (None, Some(e.kind().to_string())),
+                            }
+                        }
+                    };
+                    let mut conn = self.conn().await?;
+                    store::record_resource(&mut conn, r.id, status, err.as_deref()).await?;
+                    Ok(())
+                })
+                .buffer_unordered(RESOURCE_CONCURRENCY)
+                .collect()
+                .await;
+            for r in results {
+                r?;
+            }
+        }
+    }
+}
+
+fn signature(parts: &[&str]) -> String {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update(p.as_bytes());
+        h.update([0u8]);
+    }
+    hex::encode(h.finalize())
+}
+
+fn etag(r: &seo_fetch::Response) -> Option<String> {
+    r.header("etag").map(str::to_string)
+}
+
+fn last_modified(r: &seo_fetch::Response) -> Option<String> {
+    r.header("last-modified").map(str::to_string)
+}
+
+/// Response headers kept with snapshots (SEO and security relevant only;
+/// never cookies or anything that could carry secrets).
+fn interesting_headers(r: &seo_fetch::Response) -> Value {
+    const KEEP: &[&str] = &[
+        "content-type",
+        "content-language",
+        "cache-control",
+        "etag",
+        "last-modified",
+        "x-robots-tag",
+        "link",
+        "strict-transport-security",
+        "content-security-policy",
+        "x-frame-options",
+        "x-content-type-options",
+        "referrer-policy",
+        "permissions-policy",
+        "server",
+        "vary",
+    ];
+    let mut m = serde_json::Map::new();
+    for k in KEEP {
+        if let Some(v) = r.header(k) {
+            m.insert(
+                (*k).to_string(),
+                json!(v.chars().take(1000).collect::<String>()),
+            );
+        }
+    }
+    Value::Object(m)
+}
+
+/// Builds the settings of a new crawl from the website record. Fails when
+/// the configuration asks for something this server cannot do honestly.
+pub fn settings_for(t: &seo_db::crawls::CrawlTarget) -> Result<CrawlSettings, String> {
+    let c = &t.crawl_config;
+    let get_u32 = |k: &str, d: u32, min: u32, max: u32| -> u32 {
+        c.get(k)
+            .and_then(Value::as_u64)
+            .map(|v| v.clamp(u64::from(min), u64::from(max)) as u32)
+            .unwrap_or(d)
+    };
+    if c.get("render_javascript").and_then(Value::as_bool) == Some(true) {
+        return Err(
+            "render_javascript is enabled for this website, but browser rendering is not available on this server yet; \
+             disable it to crawl with plain HTTP"
+                .into(),
+        );
+    }
+    let start_url = t
+        .production_url
+        .clone()
+        .unwrap_or_else(|| format!("https://{}/", t.primary_domain));
+    let start = Url::parse(&start_url).map_err(|e| format!("invalid start URL: {e}"))?;
+    let mut hosts = vec![t.primary_domain.to_ascii_lowercase()];
+    hosts.extend(t.domains.iter().map(|d| d.to_ascii_lowercase()));
+    if let Some(h) = start.host_str() {
+        hosts.push(h.to_ascii_lowercase());
+    }
+    hosts.sort();
+    hosts.dedup();
+    Ok(CrawlSettings {
+        start_url: start.to_string(),
+        scope_hosts: hosts,
+        max_pages: get_u32("max_pages", 5000, 1, 100_000),
+        max_depth: get_u32("max_depth", 10, 1, 50),
+        concurrency_per_host: get_u32("concurrency_per_host", 2, 1, 8),
+        min_delay_ms: get_u32("min_delay_ms", 500, 0, 60_000),
+        keep_query_params: c
+            .get("keep_query_params")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        check_external_links: c
+            .get("check_external_links")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        max_resource_checks: get_u32("max_resource_checks", 1000, 0, 20_000),
+    })
+}
+
+/// Job kind that runs (or resumes) a crawl. Payload: `{"crawl_id": ...}`.
+pub const CRAWL_JOB: &str = "crawl.run";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("{0}")]
+    NotCrawlable(String),
+    #[error("the website already has an active crawl")]
+    AlreadyRunning,
+    #[error(transparent)]
+    Db(#[from] seo_db::DbError),
+}
+
+/// Creates a crawl for the website and queues the job that runs it, in the
+/// caller's transaction.
+pub async fn start_crawl(
+    conn: &mut sqlx::PgConnection,
+    website_id: Uuid,
+    trigger: &str,
+    requested_by: Option<Uuid>,
+) -> Result<Crawl, StartError> {
+    let target = store::crawl_target(conn, website_id).await?;
+    if target.archived {
+        return Err(StartError::NotCrawlable("the website is archived".into()));
+    }
+    let settings = settings_for(&target).map_err(StartError::NotCrawlable)?;
+    let config =
+        serde_json::to_value(&settings).map_err(|e| StartError::NotCrawlable(e.to_string()))?;
+    let crawl = match store::create_crawl(
+        conn,
+        target.organization_id,
+        &store::NewCrawl {
+            website_id,
+            trigger,
+            requested_by,
+            start_url: &settings.start_url,
+            config: &config,
+        },
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(seo_db::DbError::Conflict(_)) => return Err(StartError::AlreadyRunning),
+        Err(e) => return Err(e.into()),
+    };
+    enqueue_run(conn, &crawl, "start").await?;
+    Ok(crawl)
+}
+
+/// Queues a run of an existing crawl (start or resume).
+pub async fn enqueue_run(
+    conn: &mut sqlx::PgConnection,
+    crawl: &Crawl,
+    reason: &str,
+) -> Result<(), seo_db::DbError> {
+    let key = format!("crawl:{}:{}:{}", crawl.id, reason, Uuid::now_v7());
+    seo_job_engine::queue::enqueue(
+        conn,
+        &seo_job_engine::NewJob::new(
+            Some(crawl.organization_id),
+            CRAWL_JOB,
+            json!({"crawl_id": crawl.id}),
+        )
+        .idempotency_key(key)
+        .max_attempts(5),
+    )
+    .await?;
+    Ok(())
+}

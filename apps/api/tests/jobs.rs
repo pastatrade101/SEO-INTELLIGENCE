@@ -15,7 +15,7 @@ use serde_json::json;
 fn worker(app: &TestApp) -> Worker {
     Worker::new(
         app.db.worker.clone(),
-        seo_worker::registry(Duration::from_secs(86_400)),
+        seo_worker::registry(common::worker_deps(), Duration::from_secs(86_400)),
         WorkerSettings {
             worker_id: "test-worker".into(),
             concurrency: 2,
@@ -42,10 +42,13 @@ async fn scheduled_maintenance_runs_end_to_end() {
     let enqueued = seo_job_engine::scheduler::tick(&app.db.worker)
         .await
         .unwrap();
-    assert_eq!(enqueued, 3, "three seeded maintenance schedules");
+    assert_eq!(
+        enqueued, 5,
+        "seeded schedules: three prune jobs, history pruning and the ops dispatcher"
+    );
     let mut outcomes = worker(&app).run_once(10).await.unwrap();
     outcomes.sort_by_key(|(id, _)| *id);
-    assert_eq!(outcomes.len(), 3);
+    assert_eq!(outcomes.len(), 5);
     assert!(
         outcomes.iter().all(|(_, o)| *o == Outcome::Succeeded),
         "{outcomes:?}"

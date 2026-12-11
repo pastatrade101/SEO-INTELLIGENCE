@@ -16,6 +16,8 @@ pub struct Graph {
     /// Distinct source pages linking to each node.
     pub inlinks: Vec<u32>,
     pub pagerank: Vec<f64>,
+    /// Clicks from the start page over internal links; None if unreachable.
+    pub depth: Vec<Option<u32>>,
 }
 
 pub const DAMPING: f64 = 0.85;
@@ -52,13 +54,24 @@ impl Graph {
             inlinks[b] += 1;
         }
         let pagerank = pagerank(&out, n);
+        let start = ds
+            .pages
+            .iter()
+            .find(|p| p.state == "done" && (p.url == ds.site.start_url || p.depth == 0))
+            .and_then(|p| index.get(&p.page_id).copied());
+        let depth = bfs(&out, n, start);
         Self {
             nodes,
             index,
             out,
             inlinks,
             pagerank,
+            depth,
         }
+    }
+
+    pub fn depth_of(&self, page: Uuid) -> Option<u32> {
+        self.index.get(&page).and_then(|i| self.depth[*i])
     }
 
     pub fn inlinks_of(&self, page: Uuid) -> Option<u32> {
@@ -86,6 +99,23 @@ impl Graph {
             })
             .collect()
     }
+}
+
+fn bfs(out: &[Vec<usize>], n: usize, start: Option<usize>) -> Vec<Option<u32>> {
+    let mut depth = vec![None; n];
+    let Some(s) = start else { return depth };
+    depth[s] = Some(0);
+    let mut queue = std::collections::VecDeque::from([s]);
+    while let Some(i) = queue.pop_front() {
+        let d = depth[i].unwrap_or(0);
+        for &t in &out[i] {
+            if depth[t].is_none() {
+                depth[t] = Some(d + 1);
+                queue.push_back(t);
+            }
+        }
+    }
+    depth
 }
 
 /// PageRank with uniform teleport; rank of pages without outlinks is

@@ -24,6 +24,9 @@ use crate::AppState;
         (name = "websites", description = "Websites, domains and environments"),
         (name = "agents", description = "Connected agent administration"),
         (name = "agent-protocol", description = "Operations Agent Protocol v1 (called by agents)"),
+        (name = "crawls", description = "Crawls, pages and snapshots"),
+        (name = "findings", description = "Findings, action plan, website report and link suggestions"),
+        (name = "monitoring", description = "Monitors, incidents, notification channels and maintenance windows"),
         (name = "jobs", description = "Background jobs"),
         (name = "audit", description = "Audit log"),
         (name = "admin", description = "Platform administration"),
@@ -57,6 +60,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(routes::hierarchy::router())
         .merge(routes::agents::router())
         .merge(routes::agent_protocol::router())
+        .merge(routes::crawls::router())
+        .merge(routes::findings::router())
+        .merge(routes::monitoring::router())
         .merge(routes::jobs::router())
         .merge(routes::audit::router())
 }

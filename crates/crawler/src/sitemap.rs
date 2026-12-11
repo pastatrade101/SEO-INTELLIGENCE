@@ -104,9 +104,9 @@ pub fn parse(body: &[u8]) -> Result<Sitemap, SitemapError> {
             Ok(Event::Text(t)) => {
                 if let Some(f) = field {
                     let v = t
-                        .xml_content()
-                        .map(|c| c.trim().to_string())
-                        .unwrap_or_default();
+                        .xml_content(quick_xml::XmlVersion::Implicit1_0)
+                        .trim()
+                        .to_string();
                     if f == "loc" {
                         loc.push_str(&v);
                     } else {
@@ -119,12 +119,12 @@ pub fn parse(body: &[u8]) -> Result<Sitemap, SitemapError> {
                 if field.is_some() {
                     let resolved = match r.resolve_char_ref() {
                         Ok(Some(c)) => Some(c),
-                        _ => match r.as_ref() {
-                            b"amp" => Some('&'),
-                            b"lt" => Some('<'),
-                            b"gt" => Some('>'),
-                            b"quot" => Some('"'),
-                            b"apos" => Some('\''),
+                        _ => match &*r {
+                            "amp" => Some('&'),
+                            "lt" => Some('<'),
+                            "gt" => Some('>'),
+                            "quot" => Some('"'),
+                            "apos" => Some('\''),
                             _ => None,
                         },
                     };
@@ -139,7 +139,7 @@ pub fn parse(body: &[u8]) -> Result<Sitemap, SitemapError> {
             }
             Ok(Event::CData(t)) => {
                 if field == Some("loc") {
-                    loc.push_str(String::from_utf8_lossy(&t).trim());
+                    loc.push_str(t.trim());
                 }
             }
             Ok(Event::End(e)) => {
@@ -165,9 +165,9 @@ pub fn parse(body: &[u8]) -> Result<Sitemap, SitemapError> {
     }
 }
 
-fn local(qname: &[u8]) -> String {
-    let s = String::from_utf8_lossy(qname);
-    s.rsplit(':')
+fn local(qname: &str) -> String {
+    qname
+        .rsplit(':')
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase()

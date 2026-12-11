@@ -6,5 +6,6 @@
 
 pub mod html;
 pub mod robots;
+pub mod run;
 pub mod sitemap;
 pub mod urls;

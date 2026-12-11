@@ -24,6 +24,17 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 serde_json.workspace = true
+seo-fetch.workspace = true
+seo-crawler.workspace = true
+seo-audit.workspace = true
+seo-monitoring.workspace = true
+seo-notify.workspace = true
+seo-security.workspace = true
+sqlx.workspace = true
+rustls.workspace = true
+metrics.workspace = true
+url.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

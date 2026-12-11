@@ -16,6 +16,7 @@ path = "src/main.rs"
 seo-core.workspace = true
 seo-config.workspace = true
 seo-db.workspace = true
+seo-crawler.workspace = true
 seo-security.workspace = true
 seo-auth.workspace = true
 seo-job-engine.workspace = true
@@ -39,12 +40,18 @@ tracing.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 base64.workspace = true
+futures.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 seo-test-support.workspace = true
 http-body-util.workspace = true
 tracing-subscriber.workspace = true
 seo-worker = { path = "../worker" }
+seo-fetch.workspace = true
+seo-monitoring.workspace = true
+seo-crawler.workspace = true
+seo-notify.workspace = true
 sqlx.workspace = true
 tower.workspace = true
 

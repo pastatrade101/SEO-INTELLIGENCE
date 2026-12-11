@@ -3,8 +3,30 @@ name = "seo-monitoring"
 version = "0.1.0"
 edition = "2021"
 publish = false
+description = "Website operations checks: HTTP uptime, TLS certificates, DNS changes, robots.txt and sitemap availability"
 
 [dependencies]
+seo-db.workspace = true
+seo-fetch.workspace = true
+seo-crawler.workspace = true
+async-trait.workspace = true
+hickory-resolver.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+x509-parser.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+url.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+axum.workspace = true
 
 [lints]
 workspace = true

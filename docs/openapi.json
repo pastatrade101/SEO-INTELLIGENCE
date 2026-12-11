@@ -976,6 +976,689 @@
         ]
       }
     },
+    "/api/v1/orgs/{org_id}/crawls/{crawl_id}": {
+      "get": {
+        "tags": [
+          "crawls"
+        ],
+        "operationId": "get_crawl",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "crawl_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Crawl"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/crawls/{crawl_id}/cancel": {
+      "post": {
+        "tags": [
+          "crawls"
+        ],
+        "operationId": "cancel_crawl",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "crawl_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Crawl"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/crawls/{crawl_id}/events": {
+      "get": {
+        "tags": [
+          "crawls"
+        ],
+        "summary": "Live progress as server-sent events: a `progress` event with the crawl\nevery 2 seconds while it changes, then `end` once the crawl is finished.",
+        "operationId": "crawl_events",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "crawl_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream of `progress` events (Crawl JSON) and a final `end`"
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/crawls/{crawl_id}/pages": {
+      "get": {
+        "tags": [
+          "crawls"
+        ],
+        "summary": "URLs visited (or queued) by one crawl, with status, depth and link metrics.",
+        "operationId": "list_crawl_pages",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "crawl_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "queued, fetching, done, failed or skipped.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "Page size, 1-200 (default 50).",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "path",
+            "description": "Opaque cursor from a previous page's `next_cursor`.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paged_CrawlPage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/crawls/{crawl_id}/pause": {
+      "post": {
+        "tags": [
+          "crawls"
+        ],
+        "summary": "Pause a running or queued crawl. A running crawl stops at its next\ncheckpoint and can be resumed later from where it stopped.",
+        "operationId": "pause_crawl",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "crawl_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Crawl"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/crawls/{crawl_id}/resume": {
+      "post": {
+        "tags": [
+          "crawls"
+        ],
+        "operationId": "resume_crawl",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "crawl_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Crawl"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/findings/{finding_id}": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "operationId": "get_finding",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "findings"
+        ],
+        "operationId": "update_finding",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateFinding"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/incidents": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "list_incidents",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "open, acknowledged or resolved.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "Page size, 1-200 (default 50).",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "path",
+            "description": "Opaque cursor from a previous page's `next_cursor`.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paged_Incident"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/incidents/{incident_id}": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "get_incident",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "incident_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/incidents/{incident_id}/acknowledge": {
+      "post": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Acknowledge: someone is on it. Stops reminders; recovery still notifies.",
+        "operationId": "acknowledge_incident",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "incident_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/incidents/{incident_id}/resolve": {
+      "post": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Close an incident by hand. If the problem persists, the next failing\ncheck opens a new incident.",
+        "operationId": "resolve_incident",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "incident_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveIncident"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/orgs/{org_id}/jobs": {
       "get": {
         "tags": [
@@ -1158,6 +1841,193 @@
         ]
       }
     },
+    "/api/v1/orgs/{org_id}/link-opportunities/{opportunity_id}": {
+      "patch": {
+        "tags": [
+          "findings"
+        ],
+        "operationId": "update_opportunity",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "opportunity_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOpportunity"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOpportunity"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/maintenance-windows": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Current and upcoming windows.",
+        "operationId": "list_windows",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MaintenanceWindow"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "During a maintenance window incidents are still recorded, but their\nnotifications are suppressed.",
+        "operationId": "create_window",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWindow"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceWindow"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/maintenance-windows/{window_id}": {
+      "delete": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "delete_window",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "window_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/orgs/{org_id}/members": {
       "get": {
         "tags": [
@@ -1305,6 +2175,504 @@
           },
           "409": {
             "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/monitors/{monitor_id}": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "get_monitor",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "monitor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Monitor"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "delete_monitor",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "monitor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "update_monitor",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "monitor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMonitor"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Monitor"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/monitors/{monitor_id}/checks": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Check history of a monitor, newest first.",
+        "operationId": "list_checks",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "monitor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "Page size, 1-200 (default 50).",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "path",
+            "description": "Opaque cursor from a previous page's `next_cursor`.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paged_MonitorCheck"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/notification-channels": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "list_channels",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Channel"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "create_channel",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateChannel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedChannel"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/notification-channels/{channel_id}": {
+      "delete": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "delete_channel",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "update_channel",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "channel_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateChannel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Channel"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/pages/{page_id}": {
+      "get": {
+        "tags": [
+          "crawls"
+        ],
+        "operationId": "page_report",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "page_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageReport"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/pages/{page_id}/snapshots": {
+      "get": {
+        "tags": [
+          "crawls"
+        ],
+        "summary": "Snapshot history of a page, newest first (at most 100).",
+        "operationId": "list_snapshots",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "page_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Snapshot"
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1546,6 +2914,54 @@
             "description": ""
           },
           "422": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/snapshots/{snapshot_id}": {
+      "get": {
+        "tags": [
+          "crawls"
+        ],
+        "operationId": "get_snapshot",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "snapshot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "404": {
             "description": ""
           }
         },
@@ -1813,6 +3229,194 @@
           },
           "422": {
             "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/action-plan": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "\"Fix these first\": open findings grouped by rule and ranked by severity,\nconfidence and how many pages are affected, relative to the effort.",
+        "operationId": "action_plan",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Number of actions, 1-100 (default 20).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ActionItem"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/crawls": {
+      "get": {
+        "tags": [
+          "crawls"
+        ],
+        "summary": "Crawls of a website, oldest first (keyset pagination by id).",
+        "operationId": "list_crawls",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "Page size, 1-200 (default 50).",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "path",
+            "description": "Opaque cursor from a previous page's `next_cursor`.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paged_Crawl"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "crawls"
+        ],
+        "summary": "Start a crawl of the website now. The crawl respects robots.txt and the\nwebsite's crawl settings; it never modifies the website.",
+        "operationId": "start_crawl",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Crawl"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "A crawl is already active"
+          },
+          "422": {
+            "description": "The website cannot be crawled with its current settings"
           }
         },
         "security": [
@@ -2142,6 +3746,459 @@
         ]
       }
     },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/findings": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "Findings of a website. Each one carries evidence, a plain-language\nrecommendation, effort and expected impact, and is classified as a\nconfirmed error, best practice, heuristic or experimental opportunity.",
+        "operationId": "list_findings",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "open, resolved or ignored.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "description": "critical, high, medium, low or info.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "page_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "Page size, 1-200 (default 50).",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "path",
+            "description": "Opaque cursor from a previous page's `next_cursor`.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paged_Finding"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/link-opportunities": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "Suggested internal links: a page that mentions another page's topic but\ndoes not link to it. Suggestions only; nothing is changed on the website.",
+        "operationId": "list_opportunities",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "open, accepted or dismissed.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "Page size, 1-200 (default 50).",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "path",
+            "description": "Opaque cursor from a previous page's `next_cursor`.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paged_LinkOpportunity"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/monitors": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "list_monitors",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Monitor"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "monitoring"
+        ],
+        "operationId": "create_monitor",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMonitor"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Monitor"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/pages": {
+      "get": {
+        "tags": [
+          "crawls"
+        ],
+        "summary": "Every URL of the website the crawler has seen.",
+        "operationId": "list_pages",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "url_contains",
+            "in": "query",
+            "description": "Case-insensitive substring of the URL.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "Page size, 1-200 (default 50).",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "path",
+            "description": "Opaque cursor from a previous page's `next_cursor`.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paged_PageSummary"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/report": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "operationId": "website_report",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebsiteReport"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/orgs/{org_id}/workspaces": {
       "get": {
         "tags": [
@@ -2257,6 +4314,70 @@
   },
   "components": {
     "schemas": {
+      "ActionItem": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "category",
+          "severity",
+          "classification",
+          "title",
+          "recommendation",
+          "effort",
+          "impact",
+          "affected",
+          "regressions",
+          "example_urls",
+          "priority_score"
+        ],
+        "properties": {
+          "affected": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of open occurrences (usually pages) affected."
+          },
+          "category": {
+            "type": "string"
+          },
+          "classification": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "example_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to five affected URLs, as examples."
+          },
+          "impact": {
+            "type": "string"
+          },
+          "priority_score": {
+            "type": "number",
+            "format": "double",
+            "description": "Ordering score: severity weight × confidence × log2(1 + affected) ÷\neffort weight. Only meaningful for ranking within one website."
+          },
+          "recommendation": {
+            "type": "string"
+          },
+          "regressions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "AddDomain": {
         "type": "object",
         "required": [
@@ -2516,6 +4637,56 @@
           "high"
         ]
       },
+      "Channel": {
+        "type": "object",
+        "required": [
+          "id",
+          "organization_id",
+          "name",
+          "kind",
+          "config",
+          "min_severity",
+          "enabled",
+          "created_at"
+        ],
+        "properties": {
+          "config": {
+            "type": "object"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`email` or `webhook`."
+          },
+          "min_severity": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "organization_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "remind_after_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
       "Client": {
         "type": "object",
         "required": [
@@ -2547,10 +4718,142 @@
           }
         }
       },
+      "Crawl": {
+        "type": "object",
+        "required": [
+          "id",
+          "organization_id",
+          "website_id",
+          "status",
+          "trigger",
+          "start_url",
+          "config",
+          "pause_requested",
+          "cancel_requested",
+          "pages_discovered",
+          "pages_crawled",
+          "pages_failed",
+          "pages_not_modified",
+          "pages_changed",
+          "pages_skipped",
+          "stats",
+          "created_at"
+        ],
+        "properties": {
+          "analysis": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Summary written after analysis: findings opened/resolved, graph stats."
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "config": {
+            "type": "object"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "organization_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pages_changed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages_crawled": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages_discovered": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages_failed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages_not_modified": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages_skipped": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pause_requested": {
+            "type": "boolean"
+          },
+          "requested_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "start_url": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "stats": {
+            "type": "object"
+          },
+          "status": {
+            "type": "string",
+            "description": "`queued`, `running`, `paused`, `completed`, `cancelled` or `failed`."
+          },
+          "stop_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the crawl stopped before visiting every URL (`page_budget`,\n`emergency_stop`, `robots_unavailable`, ...)."
+          },
+          "trigger": {
+            "type": "string",
+            "description": "`manual` or `scheduled`."
+          },
+          "website_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "CrawlConfig": {
         "type": "object",
         "description": "Crawl settings. Robots.txt compliance is always on and is not configurable.",
         "properties": {
+          "check_external_links": {
+            "type": "boolean",
+            "description": "HEAD-check outbound links and images on other hosts (default true)."
+          },
           "concurrency_per_host": {
             "type": "integer",
             "format": "int32",
@@ -2582,9 +4885,164 @@
             "description": "Minimum delay between requests to one host, ms, 0-60000 (default 500).",
             "minimum": 0
           },
+          "recrawl_interval_hours": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Re-crawl automatically every N hours, 0 = manual only (default 0;\notherwise 6-2160).",
+            "minimum": 0
+          },
           "render_javascript": {
             "type": "boolean",
             "description": "Use the browser-rendering worker (more expensive; default false)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CrawlPage": {
+        "type": "object",
+        "required": [
+          "id",
+          "page_id",
+          "url",
+          "state",
+          "depth",
+          "in_sitemap",
+          "not_modified",
+          "changed"
+        ],
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "depth": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "error_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fetched_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "in_sitemap": {
+            "type": "boolean"
+          },
+          "indexable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "inlinks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "not_modified": {
+            "type": "boolean"
+          },
+          "outlinks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "page_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pagerank": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Internal importance (PageRank over internal followed links), sums to 1."
+          },
+          "skip_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snapshot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string"
+          },
+          "status_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateChannel": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`email` or `webhook`."
+          },
+          "min_severity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`info`, `warning` or `critical` (default `warning`)."
+          },
+          "name": {
+            "type": "string"
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "email: recipient addresses (1-20)."
+          },
+          "remind_after_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Re-notify every N minutes while an incident stays unacknowledged, 5-10080."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "webhook: an https URL that receives signed JSON POSTs."
           }
         },
         "additionalProperties": false
@@ -2648,6 +5106,51 @@
             "type": "string"
           }
         }
+      },
+      "CreateMonitor": {
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "target"
+        ],
+        "properties": {
+          "config": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Kind-specific options: see HttpCfg, SslCfg, DnsCfg."
+          },
+          "failure_threshold": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Consecutive failures before the monitor is down, 1-10 (default 2)."
+          },
+          "interval_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "60-86400 (default 300)."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`http`, `ssl`, `dns`, `robots` or `sitemap`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "description": "URL for http/robots/sitemap monitors (e.g. `https://example.com/robots.txt`);\nhostname for ssl/dns monitors. Must belong to the website."
+          }
+        },
+        "additionalProperties": false
       },
       "CreateNamed": {
         "type": "object",
@@ -2785,6 +5288,56 @@
           }
         }
       },
+      "CreateWindow": {
+        "type": "object",
+        "required": [
+          "starts_at",
+          "ends_at",
+          "reason"
+        ],
+        "properties": {
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "After `starts_at`, at most 7 days later."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "website_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Limit to one website; omit for the whole organization."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreatedChannel": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Channel"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "signing_secret": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "webhook only: the signing secret. Shown once; store it now. Verify\n`X-SEO-Signature: v1=<hex HMAC-SHA256(secret, \"<X-SEO-Timestamp>.<body>\")>`."
+              }
+            }
+          }
+        ]
+      },
       "EmergencyStop": {
         "type": "object",
         "required": [
@@ -2918,6 +5471,191 @@
           }
         }
       },
+      "Finding": {
+        "type": "object",
+        "required": [
+          "id",
+          "website_id",
+          "rule_id",
+          "category",
+          "severity",
+          "confidence",
+          "classification",
+          "title",
+          "evidence",
+          "recommendation",
+          "effort",
+          "impact",
+          "status",
+          "first_seen_at",
+          "last_seen_at",
+          "detected_at",
+          "regression_count"
+        ],
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "classification": {
+            "type": "string",
+            "description": "`error` (confirmed problem), `best_practice`, `heuristic` or `experimental`."
+          },
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "0-1: how sure the engine is that this is a real problem."
+          },
+          "detected_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effort": {
+            "type": "string",
+            "description": "`low`, `medium` or `high`."
+          },
+          "evidence": {
+            "type": "object"
+          },
+          "first_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "last_crawl_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "page_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "recommendation": {
+            "type": "string"
+          },
+          "regression_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "resolved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "rule_id": {
+            "type": "string",
+            "description": "Stable rule identifier, e.g. `title.missing`."
+          },
+          "severity": {
+            "type": "string",
+            "description": "`critical`, `high`, `medium`, `low` or `info`."
+          },
+          "status": {
+            "type": "string",
+            "description": "`open`, `resolved` or `ignored`."
+          },
+          "status_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "website_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "FindingDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Finding"
+          },
+          {
+            "type": "object",
+            "required": [
+              "history"
+            ],
+            "properties": {
+              "history": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/FindingEvent"
+                },
+                "description": "Lifecycle: opened, resolved (verified by a crawl), regressed,\nignored, reopened."
+              }
+            }
+          }
+        ]
+      },
+      "FindingEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "created_at"
+        ],
+        "properties": {
+          "actor_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "crawl_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`opened`, `resolved`, `regressed`, `ignored` or `reopened`."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "HeartbeatRequest": {
         "type": "object",
         "required": [
@@ -2955,6 +5693,160 @@
           "server_time": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "Incident": {
+        "type": "object",
+        "required": [
+          "id",
+          "organization_id",
+          "dedup_key",
+          "source",
+          "title",
+          "severity",
+          "status",
+          "opened_at",
+          "last_event_at",
+          "event_count"
+        ],
+        "properties": {
+          "acknowledged_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "acknowledged_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "dedup_key": {
+            "type": "string"
+          },
+          "event_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_event_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "opened_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "organization_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resolution": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "resolved_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "severity": {
+            "type": "string",
+            "description": "`info`, `warning` or `critical`."
+          },
+          "source": {
+            "type": "string",
+            "description": "`monitor` or `crawl`."
+          },
+          "status": {
+            "type": "string",
+            "description": "`open`, `acknowledged` or `resolved`."
+          },
+          "title": {
+            "type": "string"
+          },
+          "website_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "IncidentDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Incident"
+          },
+          {
+            "type": "object",
+            "required": [
+              "events",
+              "notifications"
+            ],
+            "properties": {
+              "events": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/IncidentEvent"
+                }
+              },
+              "notifications": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Notification"
+                },
+                "description": "Every delivery attempt, including suppressed and failed ones."
+              }
+            }
+          }
+        ]
+      },
+      "IncidentEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "message",
+          "details",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "details": {
+            "type": "object"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
           }
         }
       },
@@ -3093,6 +5985,75 @@
           }
         ]
       },
+      "LinkOpportunity": {
+        "type": "object",
+        "required": [
+          "id",
+          "website_id",
+          "crawl_id",
+          "source_page_id",
+          "target_page_id",
+          "source_url",
+          "target_url",
+          "anchor_text",
+          "context",
+          "score",
+          "reason",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "anchor_text": {
+            "type": "string",
+            "description": "Phrase already present in the source page's text, to turn into a link."
+          },
+          "context": {
+            "type": "string",
+            "description": "The sentence containing the phrase."
+          },
+          "crawl_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "object"
+          },
+          "score": {
+            "type": "number",
+            "format": "float"
+          },
+          "source_page_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_url": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`open`, `accepted` or `dismissed`."
+          },
+          "target_page_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target_url": {
+            "type": "string"
+          },
+          "website_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -3129,6 +6090,51 @@
           }
         }
       },
+      "MaintenanceWindow": {
+        "type": "object",
+        "required": [
+          "id",
+          "starts_at",
+          "ends_at",
+          "reason",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "website_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
       "Member": {
         "type": "object",
         "required": [
@@ -3155,6 +6161,219 @@
           "user_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "Monitor": {
+        "type": "object",
+        "required": [
+          "id",
+          "organization_id",
+          "website_id",
+          "kind",
+          "name",
+          "target",
+          "config",
+          "interval_seconds",
+          "failure_threshold",
+          "enabled",
+          "state",
+          "consecutive_failures",
+          "next_check_at",
+          "created_at"
+        ],
+        "properties": {
+          "config": {
+            "type": "object"
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "failure_threshold": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Consecutive failed checks before the monitor is considered down."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`http`, `ssl`, `dns`, `robots` or `sitemap`."
+          },
+          "last_checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_state_change_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_check_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "organization_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "description": "`unknown`, `up`, `degraded` or `down`."
+          },
+          "target": {
+            "type": "string"
+          },
+          "website_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "MonitorCheck": {
+        "type": "object",
+        "required": [
+          "id",
+          "monitor_id",
+          "checked_at",
+          "outcome",
+          "details"
+        ],
+        "properties": {
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "details": {
+            "type": "object"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "latency_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "monitor_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`up`, `degraded` or `down`."
+          },
+          "status_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "Notification": {
+        "type": "object",
+        "required": [
+          "id",
+          "incident_id",
+          "channel_kind",
+          "event",
+          "status",
+          "recipients",
+          "attempts",
+          "created_at"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "channel_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "channel_kind": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "event": {
+            "type": "string",
+            "description": "`opened`, `escalated`, `reminder` or `resolved`."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "incident_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sent_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending`, `sent`, `failed` or `suppressed`."
+          },
+          "suppressed_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -3233,6 +6452,73 @@
           },
           "slug": {
             "type": "string"
+          }
+        }
+      },
+      "PageReport": {
+        "type": "object",
+        "description": "Everything known about one page, for the person fixing it: its latest\nsnapshot and its open findings, most severe first, each with a\nrecommendation.",
+        "required": [
+          "page",
+          "open_findings"
+        ],
+        "properties": {
+          "latest_snapshot": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Snapshot"
+              }
+            ]
+          },
+          "open_findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            }
+          },
+          "page": {
+            "$ref": "#/components/schemas/PageSummary"
+          }
+        }
+      },
+      "PageSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "website_id",
+          "url",
+          "first_seen_at",
+          "last_seen_at"
+        ],
+        "properties": {
+          "first_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "latest_snapshot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "url": {
+            "type": "string"
+          },
+          "website_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -3442,6 +6728,530 @@
           }
         }
       },
+      "Paged_Crawl": {
+        "type": "object",
+        "description": "JSON page envelope (documented generically in OpenAPI).",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "organization_id",
+                "website_id",
+                "status",
+                "trigger",
+                "start_url",
+                "config",
+                "pause_requested",
+                "cancel_requested",
+                "pages_discovered",
+                "pages_crawled",
+                "pages_failed",
+                "pages_not_modified",
+                "pages_changed",
+                "pages_skipped",
+                "stats",
+                "created_at"
+              ],
+              "properties": {
+                "analysis": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "Summary written after analysis: findings opened/resolved, graph stats."
+                },
+                "cancel_requested": {
+                  "type": "boolean"
+                },
+                "config": {
+                  "type": "object"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "finished_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "organization_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "pages_changed": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "pages_crawled": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "pages_discovered": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "pages_failed": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "pages_not_modified": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "pages_skipped": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "pause_requested": {
+                  "type": "boolean"
+                },
+                "requested_by": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "start_url": {
+                  "type": "string"
+                },
+                "started_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "stats": {
+                  "type": "object"
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`queued`, `running`, `paused`, `completed`, `cancelled` or `failed`."
+                },
+                "stop_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the crawl stopped before visiting every URL (`page_budget`,\n`emergency_stop`, `robots_unavailable`, ...)."
+                },
+                "trigger": {
+                  "type": "string",
+                  "description": "`manual` or `scheduled`."
+                },
+                "website_id": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to fetch the next page; absent on the last page."
+          }
+        }
+      },
+      "Paged_CrawlPage": {
+        "type": "object",
+        "description": "JSON page envelope (documented generically in OpenAPI).",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "page_id",
+                "url",
+                "state",
+                "depth",
+                "in_sitemap",
+                "not_modified",
+                "changed"
+              ],
+              "properties": {
+                "changed": {
+                  "type": "boolean"
+                },
+                "depth": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "error_kind": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "fetched_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "in_sitemap": {
+                  "type": "boolean"
+                },
+                "indexable": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "inlinks": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "not_modified": {
+                  "type": "boolean"
+                },
+                "outlinks": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "page_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "pagerank": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double",
+                  "description": "Internal importance (PageRank over internal followed links), sums to 1."
+                },
+                "skip_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "snapshot_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "status_code": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "url": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to fetch the next page; absent on the last page."
+          }
+        }
+      },
+      "Paged_Finding": {
+        "type": "object",
+        "description": "JSON page envelope (documented generically in OpenAPI).",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "website_id",
+                "rule_id",
+                "category",
+                "severity",
+                "confidence",
+                "classification",
+                "title",
+                "evidence",
+                "recommendation",
+                "effort",
+                "impact",
+                "status",
+                "first_seen_at",
+                "last_seen_at",
+                "detected_at",
+                "regression_count"
+              ],
+              "properties": {
+                "category": {
+                  "type": "string"
+                },
+                "classification": {
+                  "type": "string",
+                  "description": "`error` (confirmed problem), `best_practice`, `heuristic` or `experimental`."
+                },
+                "confidence": {
+                  "type": "number",
+                  "format": "float",
+                  "description": "0-1: how sure the engine is that this is a real problem."
+                },
+                "detected_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "effort": {
+                  "type": "string",
+                  "description": "`low`, `medium` or `high`."
+                },
+                "evidence": {
+                  "type": "object"
+                },
+                "first_seen_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "impact": {
+                  "type": "string"
+                },
+                "last_crawl_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "last_seen_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "page_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "recommendation": {
+                  "type": "string"
+                },
+                "regression_count": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "resolved_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "rule_id": {
+                  "type": "string",
+                  "description": "Stable rule identifier, e.g. `title.missing`."
+                },
+                "severity": {
+                  "type": "string",
+                  "description": "`critical`, `high`, `medium`, `low` or `info`."
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`open`, `resolved` or `ignored`."
+                },
+                "status_note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "website_id": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to fetch the next page; absent on the last page."
+          }
+        }
+      },
+      "Paged_Incident": {
+        "type": "object",
+        "description": "JSON page envelope (documented generically in OpenAPI).",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "organization_id",
+                "dedup_key",
+                "source",
+                "title",
+                "severity",
+                "status",
+                "opened_at",
+                "last_event_at",
+                "event_count"
+              ],
+              "properties": {
+                "acknowledged_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "acknowledged_by": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "dedup_key": {
+                  "type": "string"
+                },
+                "event_count": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "last_event_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "opened_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "organization_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "resolution": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "resolved_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "resolved_by": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "severity": {
+                  "type": "string",
+                  "description": "`info`, `warning` or `critical`."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "`monitor` or `crawl`."
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`open`, `acknowledged` or `resolved`."
+                },
+                "title": {
+                  "type": "string"
+                },
+                "website_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to fetch the next page; absent on the last page."
+          }
+        }
+      },
       "Paged_Job": {
         "type": "object",
         "description": "JSON page envelope (documented generically in OpenAPI).",
@@ -3535,6 +7345,94 @@
           }
         }
       },
+      "Paged_LinkOpportunity": {
+        "type": "object",
+        "description": "JSON page envelope (documented generically in OpenAPI).",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "website_id",
+                "crawl_id",
+                "source_page_id",
+                "target_page_id",
+                "source_url",
+                "target_url",
+                "anchor_text",
+                "context",
+                "score",
+                "reason",
+                "status",
+                "created_at"
+              ],
+              "properties": {
+                "anchor_text": {
+                  "type": "string",
+                  "description": "Phrase already present in the source page's text, to turn into a link."
+                },
+                "context": {
+                  "type": "string",
+                  "description": "The sentence containing the phrase."
+                },
+                "crawl_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "reason": {
+                  "type": "object"
+                },
+                "score": {
+                  "type": "number",
+                  "format": "float"
+                },
+                "source_page_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "source_url": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`open`, `accepted` or `dismissed`."
+                },
+                "target_page_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "target_url": {
+                  "type": "string"
+                },
+                "website_id": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to fetch the next page; absent on the last page."
+          }
+        }
+      },
       "Paged_Member": {
         "type": "object",
         "description": "JSON page envelope (documented generically in OpenAPI).",
@@ -3583,6 +7481,76 @@
           }
         }
       },
+      "Paged_MonitorCheck": {
+        "type": "object",
+        "description": "JSON page envelope (documented generically in OpenAPI).",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "monitor_id",
+                "checked_at",
+                "outcome",
+                "details"
+              ],
+              "properties": {
+                "checked_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "latency_ms": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "monitor_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "outcome": {
+                  "type": "string",
+                  "description": "`up`, `degraded` or `down`."
+                },
+                "status_code": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to fetch the next page; absent on the last page."
+          }
+        }
+      },
       "Paged_OrganizationWithRole": {
         "type": "object",
         "description": "JSON page envelope (documented generically in OpenAPI).",
@@ -3618,6 +7586,63 @@
                 },
                 "slug": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to fetch the next page; absent on the last page."
+          }
+        }
+      },
+      "Paged_PageSummary": {
+        "type": "object",
+        "description": "JSON page envelope (documented generically in OpenAPI).",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "website_id",
+                "url",
+                "first_seen_at",
+                "last_seen_at"
+              ],
+              "properties": {
+                "first_seen_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "last_seen_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "latest_snapshot_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "website_id": {
+                  "type": "string",
+                  "format": "uuid"
                 }
               }
             }
@@ -3919,6 +7944,19 @@
           }
         }
       },
+      "ResolveIncident": {
+        "type": "object",
+        "required": [
+          "note"
+        ],
+        "properties": {
+          "note": {
+            "type": "string",
+            "description": "What was done (1-1000 characters)."
+          }
+        },
+        "additionalProperties": false
+      },
       "RevokeResult": {
         "type": "object",
         "required": [
@@ -3952,6 +7990,235 @@
             "type": "string"
           }
         }
+      },
+      "SeverityCount": {
+        "type": "object",
+        "required": [
+          "severity",
+          "open"
+        ],
+        "properties": {
+          "open": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "severity": {
+            "type": "string"
+          }
+        }
+      },
+      "Snapshot": {
+        "type": "object",
+        "required": [
+          "id",
+          "page_id",
+          "crawl_id",
+          "fetched_at",
+          "final_url",
+          "redirect_chain",
+          "truncated",
+          "headers",
+          "meta_robots",
+          "data"
+        ],
+        "properties": {
+          "canonical": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "content_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "crawl_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "data": {
+            "type": "object"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "final_url": {
+            "type": "string"
+          },
+          "h1": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headers": {
+            "type": "object"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "lang": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meta_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meta_robots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "page_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "redirect_chain": {
+            "type": "object"
+          },
+          "response_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "status_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "word_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "x_robots_tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateChannel": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateFinding": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why, for the record (max 1000 characters)."
+          },
+          "status": {
+            "type": "string",
+            "description": "`ignored` (accepted risk / not applicable) or `open`. A finding is\nonly marked resolved by a crawl that confirms the fix."
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateMonitor": {
+        "type": "object",
+        "properties": {
+          "config": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "failure_threshold": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "interval_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateOpportunity": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "`accepted` (you will add the link), `dismissed` or `open`."
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateOrg": {
         "type": "object",
@@ -4268,6 +8535,57 @@
           }
         }
       },
+      "WebsiteReport": {
+        "type": "object",
+        "description": "One-page overview of a website's health for its owner.",
+        "required": [
+          "open_by_severity",
+          "top_actions",
+          "basis"
+        ],
+        "properties": {
+          "basis": {
+            "type": "string",
+            "description": "Plain statement of what the numbers are based on."
+          },
+          "last_analysed_crawl": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Crawl",
+                "description": "The most recent crawl that completed analysis; findings reflect it."
+              }
+            ]
+          },
+          "latest_crawl": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Crawl",
+                "description": "The most recent crawl, if any. Its `analysis` summarizes what changed."
+              }
+            ]
+          },
+          "open_by_severity": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeverityCount"
+            },
+            "description": "Open findings per severity."
+          },
+          "top_actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionItem"
+            },
+            "description": "The ten most valuable fixes."
+          }
+        }
+      },
       "Workspace": {
         "type": "object",
         "required": [
@@ -4332,6 +8650,18 @@
     {
       "name": "agent-protocol",
       "description": "Operations Agent Protocol v1 (called by agents)"
+    },
+    {
+      "name": "crawls",
+      "description": "Crawls, pages and snapshots"
+    },
+    {
+      "name": "findings",
+      "description": "Findings, action plan, website report and link suggestions"
+    },
+    {
+      "name": "monitoring",
+      "description": "Monitors, incidents, notification channels and maintenance windows"
     },
     {
       "name": "jobs",

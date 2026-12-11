@@ -9,6 +9,7 @@ description = "Website crawler: URL rules, robots.txt, sitemaps, HTML extraction
 seo-core.workspace = true
 seo-db.workspace = true
 seo-fetch.workspace = true
+seo-job-engine.workspace = true
 url.workspace = true
 scraper.workspace = true
 quick-xml.workspace = true

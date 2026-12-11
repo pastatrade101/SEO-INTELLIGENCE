@@ -25,8 +25,8 @@ Client confidential data (analytics, Search Console data, page content, competit
 | T6 | Agent | Stolen agent secret | Scoped to one website; rotation; revocation; encrypted at rest; capability policy limits what it can do | Mitigated |
 | T7 | Agent | Replay of a signed request | Timestamp window plus nonce store | Mitigated |
 | T8 | Agent | Malicious agent submits poisoned findings or results | Schema validation; findings marked with their source; agent results never authorize changes | Phase 4 |
-| T9 | Crawler | SSRF to internal services or cloud metadata | Resolve DNS then connect to the pinned IP; deny private, loopback, link-local, CGNAT and metadata ranges; re-check on every redirect | Phase 2 |
-| T10 | Crawler | Decompression bombs, oversized responses, crawl traps | Body size cap on decompressed bytes; URL count and depth budgets; per-host rate limit | Phase 2 |
+| T9 | Crawler | SSRF to internal services or cloud metadata | Own resolver plus a check on every resolved IP, with the connection pinned to the checked IPs (no rebinding); IP-literal and IPv4-embedded IPv6 checks; per-hop redirect re-check; port allowlist; env proxies ignored (ADR 0006) | Mitigated: `crates/fetch/tests/fetch.rs` |
+| T10 | Crawler | Decompression bombs, oversized responses, crawl traps | Body cap on decompressed bytes (HTML 5 MB, robots 512 KiB, sitemaps 50 MiB/50k URLs); page and depth budgets; trap heuristics (repeating segments, parameter explosion, calendars); per-host delay plus robots crawl-delay | Mitigated: fetch, sitemap and URL unit tests |
 | T11 | Optimizer | Unauthorized live-site change | Monitor-only default; approval state machine; high-risk list always requires approval; emergency stop; no shell/SQL/free-form code | Phase 5 (emergency-stop flags exist in schema from Phase 1) |
 | T12 | AI | Prompt injection from page or competitor content | Content passed only as data; the model proposes, Rust authorization decides; tool allowlist; budgets | Phase 6 |
 | T13 | Secrets | Secrets in logs | Sensitive headers redacted; `Secret<T>` wrapper; tests assert no token in log output | Mitigated |
@@ -35,4 +35,10 @@ Client confidential data (analytics, Search Console data, page content, competit
 | T16 | Integrations | OAuth token leakage | Encrypted at rest with key ids; least-privilege scopes | Phase 3 |
 | T17 | GitHub | Push to a protected branch | Only branch plus pull request; never the default branch; fine-grained token | Phase 5 |
 | T18 | Availability | Resource exhaustion through the API | Request body limit, timeouts, global concurrency limit, rate limits | Mitigated |
-| T19 | Supply chain | Vulnerable dependency | `cargo audit` in CI | Open: `cargo-audit` is not installed in this container; to be added to CI |
+| T19 | Supply chain | Vulnerable dependency | `cargo audit` | Partial: run on 2026-12-11. hickory and quick-xml were upgraded to clear their advisories. Two remain (`rsa`, `libsqlite3-sys`); they are lockfile-only entries from sqlx's unused MySQL/SQLite backends and are not compiled (`cargo tree -i` prints nothing). Still to be added to CI |
+| T20 | Webhooks | Webhook URL used for SSRF | Delivered through the guarded fetcher (T9); https required at creation | Mitigated |
+| T21 | Webhooks | Forged notifications to a receiver | HMAC-SHA256 over timestamp and body; per-channel secret, encrypted at rest and shown once | Mitigated: `monitoring::downtime_raises_one_incident_notifies_signed_and_recovers` |
+| T22 | Monitoring | Using monitors to probe unrelated hosts | Monitor targets must be the website's domain, a subdomain or an attached domain; minimum interval 60 s | Mitigated (same test) |
+| T23 | Notifications | Alert fatigue or flooding | Dedup key with one active incident per key; notify only on create, escalate, remind or recover; failure thresholds; maintenance windows | Mitigated (same test) |
+| T24 | Crawler | Hostile page content (scripts, huge or malformed HTML) | Content is parsed only, never executed; stored as data; size caps; text is not rendered by the API | Mitigated |
+| T25 | Crawler | Crawling against the site owner's wishes | robots.txt (RFC 9309) always honoured, with a 5xx meaning stop; identifiable user agent; per-host politeness | Mitigated: `crawl::crawl_finds_issues_verifies_fixes_and_detects_regressions` (disallowed URL never fetched) |

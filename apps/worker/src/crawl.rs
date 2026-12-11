@@ -1,0 +1,382 @@
+//! `crawl.run`: runs a crawl, then analyses it (audit, link graph, link
+//! opportunities, findings lifecycle) and raises an incident for new
+//! serious problems.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use seo_audit::{
+    Dataset, Hop, LinkInput, PageInput, PreviousState, ResourceInput, SiteInput, SitemapStatus,
+};
+use seo_crawler::html::PageData;
+use seo_crawler::run::{run_crawl, RunOutcome};
+use seo_db::crawls::{self as store, Crawl};
+use seo_db::findings::{self, Candidate, NewOpportunity};
+use seo_db::incidents::Raise;
+use seo_job_engine::{JobContext, JobError, JobHandler};
+use serde_json::{json, Value};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use crate::{alerts, db_err, Deps};
+
+pub struct CrawlRun {
+    pub deps: Arc<Deps>,
+}
+
+#[async_trait]
+impl JobHandler for CrawlRun {
+    async fn handle(&self, ctx: &JobContext) -> Result<Value, JobError> {
+        let crawl_id: Uuid = ctx
+            .job
+            .payload
+            .get("crawl_id")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| JobError::Permanent("missing crawl_id".into()))?;
+
+        let outcome = run_crawl(&self.deps.crawler, &ctx.pool, crawl_id, &ctx.cancel)
+            .await
+            .map_err(|e| match e {
+                seo_crawler::run::CrawlError::Config(m) => JobError::Permanent(m),
+                other => JobError::Retryable(other.to_string()),
+            })?;
+
+        let mut conn = ctx
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| JobError::Retryable(e.to_string()))?;
+        let crawl = store::load_crawl(&mut conn, crawl_id)
+            .await
+            .map_err(db_err)?;
+        // Analyse completed crawls (also when an earlier attempt crashed
+        // between finishing the crawl and storing the analysis).
+        let analyse = matches!(outcome, RunOutcome::Completed)
+            || (outcome == RunOutcome::NotRunnable
+                && crawl.status == "completed"
+                && crawl.analysis.is_none());
+        if !analyse {
+            return Ok(json!({"outcome": outcome, "status": crawl.status}));
+        }
+        let summary = analyse_crawl(&mut conn, &self.deps, &crawl).await?;
+        Ok(json!({"outcome": outcome, "analysis": summary}))
+    }
+}
+
+fn as_u16(v: Option<i32>) -> Option<u16> {
+    v.and_then(|s| u16::try_from(s).ok())
+}
+
+/// Loads the crawl into an audit dataset.
+pub async fn load_dataset(conn: &mut PgConnection, crawl: &Crawl) -> Result<Dataset, JobError> {
+    let rows = store::analysis_pages(conn, crawl.id)
+        .await
+        .map_err(db_err)?;
+    let links = store::analysis_links(conn, crawl.id)
+        .await
+        .map_err(db_err)?;
+    let resources = store::analysis_resources(conn, crawl.id)
+        .await
+        .map_err(db_err)?;
+    let stats = &crawl.stats;
+
+    let pages = rows
+        .into_iter()
+        .map(|r| {
+            let data = r.data.unwrap_or(Value::Null);
+            let mut html: Option<PageData> = data
+                .get("page")
+                .cloned()
+                .and_then(|p| serde_json::from_value(p).ok());
+            if let Some(h) = html.as_mut() {
+                h.text = r.text_content.clone().unwrap_or_default();
+            }
+            let redirects = r
+                .redirect_chain
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|h| Hop {
+                            url: h["url"].as_str().unwrap_or_default().to_string(),
+                            status: h["status"].as_u64().unwrap_or(0) as u16,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let headers: HashMap<String, String> = r
+                .headers
+                .as_ref()
+                .and_then(Value::as_object)
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| {
+                            v.as_str().map(|s| (k.to_ascii_lowercase(), s.to_string()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let previous = data
+                .get("previous")
+                .filter(|p| p.is_object())
+                .map(|p| PreviousState {
+                    status: p["status"].as_u64().map(|s| s as u16),
+                    noindex: p["noindex"].as_bool().unwrap_or(false),
+                    canonical: p["canonical"].as_str().map(str::to_string),
+                    title: p["title"].as_str().map(str::to_string),
+                });
+            PageInput {
+                page_id: r.page_id,
+                crawl_page_id: r.crawl_page_id,
+                url: r.url,
+                state: r.state,
+                skip_reason: r.skip_reason,
+                depth: r.depth.max(0) as u32,
+                in_sitemap: r.in_sitemap,
+                status: as_u16(r.status_code),
+                error_kind: r.error_kind,
+                final_url: r.final_url,
+                redirects,
+                content_type: r.content_type,
+                headers,
+                x_robots_tag: r.x_robots_tag,
+                // Only pages whose current fetch produced HTML have content.
+                html: if as_u16(r.status_code) == Some(200) {
+                    html
+                } else {
+                    None
+                },
+                canonical_abs: r.canonical,
+                content_hash: r.content_hash,
+                simhash: r.simhash.map(|h| h as u64),
+                previous,
+            }
+        })
+        .collect();
+
+    let links = links
+        .into_iter()
+        .map(|l| LinkInput {
+            from: l.from_page_id,
+            to_url: l.to_url,
+            to_page: l.to_page_id,
+            kind: l.kind,
+            internal: l.internal,
+            nofollow: l.nofollow,
+            anchor: l.anchor,
+        })
+        .collect();
+    let resources = resources
+        .into_iter()
+        .map(|r| ResourceInput {
+            url: r.url,
+            kind: r.kind,
+            internal: r.internal,
+            checked: r.checked,
+            status: as_u16(r.status_code),
+            error_kind: r.error_kind,
+        })
+        .collect();
+    let sitemaps = stats["sitemaps"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|s| SitemapStatus {
+                    url: s["url"].as_str().unwrap_or_default().to_string(),
+                    ok: s["ok"].as_bool().unwrap_or(false),
+                    error: s["error"].as_str().map(str::to_string),
+                    urls: s["urls"].as_u64().unwrap_or(0) as u32,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let dropped_params = stats["dropped_params"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| v.as_u64().map(|n| (k.clone(), n)))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Dataset {
+        site: SiteInput {
+            start_url: crawl.start_url.clone(),
+            robots_status: stats["robots_status"]
+                .as_str()
+                .unwrap_or("fetched")
+                .to_string(),
+            robots_blocks_start: stats["robots_blocks_start"].as_bool().unwrap_or(false),
+            sitemaps,
+            http_redirects_to_https: stats["http_redirects_to_https"].as_bool(),
+            dropped_params,
+            trap_skips: stats["trap_skips"].as_u64().unwrap_or(0),
+            complete: stats["complete"].as_bool().unwrap_or(false),
+        },
+        pages,
+        links,
+        resources,
+    })
+}
+
+pub async fn analyse_crawl(
+    conn: &mut PgConnection,
+    deps: &Deps,
+    crawl: &Crawl,
+) -> Result<Value, JobError> {
+    let ds = load_dataset(conn, crawl).await?;
+    // CPU-bound: keep it off the async executor threads.
+    let result = tokio::task::spawn_blocking(move || {
+        let r = seo_audit::audit(&ds);
+        (ds, r)
+    })
+    .await
+    .map_err(|e| JobError::Retryable(format!("audit task failed: {e}")))?;
+    let (ds, result) = result;
+
+    let graph: Vec<(Uuid, i32, f64)> = result
+        .graph
+        .iter()
+        .map(|g| (g.crawl_page_id, g.inlinks as i32, g.pagerank))
+        .collect();
+    store::store_graph_metrics(conn, crawl.id, &graph)
+        .await
+        .map_err(db_err)?;
+
+    let candidates: Vec<Candidate> = result
+        .issues
+        .iter()
+        .map(|i| Candidate {
+            rule_id: i.rule_id.to_string(),
+            fingerprint: i.fingerprint.clone(),
+            page_id: i.page_id,
+            url: i.url.clone(),
+            category: i.category.to_string(),
+            severity: i.severity.to_string(),
+            confidence: i.confidence,
+            classification: i.classification.to_string(),
+            title: i.title.clone(),
+            evidence: i.evidence.clone(),
+            recommendation: i.recommendation.to_string(),
+            effort: i.effort.to_string(),
+            impact: i.impact.to_string(),
+        })
+        .collect();
+    let covered: Vec<Uuid> = ds
+        .pages
+        .iter()
+        .filter(|p| p.state == "done" || p.state == "failed")
+        .map(|p| p.page_id)
+        .collect();
+    // Site-level findings are only resolved by a crawl that saw everything.
+    let site_covered = ds.site.complete && crawl.stop_reason.is_none();
+    let rec = findings::reconcile(
+        conn,
+        crawl.organization_id,
+        crawl.website_id,
+        crawl.id,
+        &candidates,
+        &covered,
+        site_covered,
+    )
+    .await
+    .map_err(db_err)?;
+
+    let opps: Vec<NewOpportunity> = result
+        .opportunities
+        .iter()
+        .map(|o| NewOpportunity {
+            source_page_id: o.source_page_id,
+            target_page_id: o.target_page_id,
+            source_url: o.source_url.clone(),
+            target_url: o.target_url.clone(),
+            anchor_text: o.anchor_text.clone(),
+            context: o.context.clone(),
+            score: o.score,
+            reason: o.reason.clone(),
+        })
+        .collect();
+    findings::replace_opportunities(
+        conn,
+        crawl.organization_id,
+        crawl.website_id,
+        crawl.id,
+        &opps,
+    )
+    .await
+    .map_err(db_err)?;
+
+    let mut summary = result.summary.clone();
+    summary["findings"] = json!({
+        "opened": rec.opened,
+        "regressed": rec.regressed,
+        "resolved": rec.resolved,
+        "still_open": rec.still_open,
+    });
+    store::set_analysis(conn, crawl.id, &summary)
+        .await
+        .map_err(db_err)?;
+
+    // One incident per website groups serious new problems; it recovers
+    // when no critical or high finding remains open.
+    let key = format!("crawl:{}", crawl.website_id);
+    let serious: Vec<&(Uuid, String, String)> = rec
+        .new_or_regressed
+        .iter()
+        .filter(|(_, sev, _)| sev == "critical" || sev == "high")
+        .collect();
+    if !serious.is_empty() {
+        let critical = serious.iter().any(|(_, s, _)| s == "critical");
+        let titles: Vec<&str> = serious
+            .iter()
+            .take(10)
+            .map(|(_, _, t)| t.as_str())
+            .collect();
+        let host = url::Url::parse(&crawl.start_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        let title = format!("New SEO problems detected on {host}");
+        let message = format!(
+            "{} new or regressed critical/high finding(s)",
+            serious.len()
+        );
+        alerts::raise(
+            conn,
+            deps,
+            &Raise {
+                org_id: crawl.organization_id,
+                website_id: Some(crawl.website_id),
+                dedup_key: &key,
+                source: "crawl",
+                title: &title,
+                severity: if critical { "critical" } else { "warning" },
+                event_kind: "findings",
+                message: &message,
+                details: &json!({"crawl_id": crawl.id, "examples": titles, "count": serious.len()}),
+            },
+        )
+        .await?;
+    } else {
+        let open_serious: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM findings WHERE website_id = $1 AND status = 'open' AND severity IN ('critical', 'high')",
+        )
+        .bind(crawl.website_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| JobError::Retryable(e.to_string()))?;
+        if open_serious == 0 {
+            alerts::recover(
+                conn,
+                deps,
+                crawl.organization_id,
+                &key,
+                "No critical or high findings remain open",
+                &json!({"crawl_id": crawl.id}),
+            )
+            .await?;
+        }
+    }
+    Ok(summary)
+}

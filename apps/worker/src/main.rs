@@ -16,7 +16,12 @@ async fn main() -> anyhow::Result<()> {
 
     let worker = Worker::new(
         pool,
-        seo_worker::registry(cfg.job_retention),
+        seo_worker::registry(
+            std::sync::Arc::new(
+                seo_worker::Deps::from_config(&cfg).context("worker dependencies")?,
+            ),
+            cfg.job_retention,
+        ),
         WorkerSettings {
             worker_id: cfg.worker_id.clone(),
             concurrency: cfg.concurrency,

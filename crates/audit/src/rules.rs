@@ -1084,12 +1084,16 @@ fn indexability(cx: &mut Ctx<'_>) {
                     "Orphan page (only reachable from the sitemap)",
                     json!({"in_sitemap": true, "internal_inlinks": 0}),
                 );
-            } else if p.depth > MAX_CLICK_DEPTH {
+            } else if let Some(depth) = cx
+                .graph
+                .depth_of(p.page_id)
+                .filter(|d| *d > MAX_CLICK_DEPTH)
+            {
                 cx.page(
                     &DEEP_PAGE,
                     p,
-                    format!("Page is {} clicks from the start page", p.depth),
-                    json!({"depth": p.depth, "threshold": MAX_CLICK_DEPTH, "inlinks": inlinks}),
+                    format!("Page is {} clicks from the start page", depth),
+                    json!({"depth": depth, "threshold": MAX_CLICK_DEPTH, "inlinks": inlinks}),
                 );
             }
         }

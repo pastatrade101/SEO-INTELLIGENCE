@@ -36,6 +36,9 @@ pub enum ApiError {
     Forbidden(String),
     NotFound,
     Conflict(String),
+    /// Well-formed, but cannot be carried out in the resource's current
+    /// configuration (422).
+    Unprocessable(String),
     TooManyRequests,
     UpgradeRequired(String),
     Internal(anyhow::Error),
@@ -120,6 +123,9 @@ impl IntoResponse for ApiError {
                 vec![],
             ),
             ApiError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m, vec![]),
+            ApiError::Unprocessable(m) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "unprocessable", m, vec![])
+            }
             ApiError::TooManyRequests => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",

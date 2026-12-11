@@ -1,0 +1,54 @@
+# ADR 0006: Crawler, audit engine and monitoring
+
+Status: Accepted (2026-12-11)
+
+## Context
+Phase 2 adds outbound HTTP to arbitrary customer websites (crawler, monitors, webhooks). It also adds technical SEO findings, which owners act on. Outbound requests to customer-supplied hosts are the platform's largest SSRF surface. Findings that can't be trusted, or that flood people with noise, would undermine the product.
+
+## Decisions
+
+**One guarded fetcher (`crates/fetch`) for all outbound HTTP.** Crawler, monitors and webhook delivery all use it.
+- DNS is resolved by the fetcher's own resolver, and every address is checked against the IP policy. Denied: private, loopback, link-local, CGNAT, multicast, documentation and metadata ranges. IPv6 forms that embed an IPv4 address are judged by that address. The connection is pinned to the checked addresses, so a second DNS answer cannot rebind it.
+- Redirects are followed by hand. Each hop is re-checked; loops and more than 10 hops are refused.
+- Ports default to 80, 443, 8080 and 8443. Environment proxies are ignored. Bodies are capped after decompression (5 MB by default).
+- Private ranges can be allow-listed only by the operator (`SEO_OUTBOUND_ALLOWED_PRIVATE_CIDRS`), for example for an on-premises site.
+- Consequence: the worker needs direct DNS and direct outbound connections. It cannot run behind a forward proxy that does DNS itself, because the platform could no longer check the IP it actually connects to.
+
+**Crawl state lives in PostgreSQL.**
+- A crawl is a `crawls` row plus its frontier (`crawl_pages`). The runner claims URLs in batches with `FOR UPDATE SKIP LOCKED`.
+- Pause, cancel and resume are flags that the runner checks between batches. A worker crash leaves URLs in `fetching`; they are re-queued when the crawl job is reclaimed (ADR 0004).
+- Politeness: per-host concurrency and delay, raised by robots.txt `crawl-delay` (capped at 30 s), plus a global concurrency limit.
+
+**robots.txt follows RFC 9309.** A 4xx means everything is allowed. A 5xx or network failure means nothing is allowed, so the crawl stops with `robots_unavailable` instead of crawling blind. Matching uses the longest rule, with `allow` winning ties.
+
+**Incremental crawling.**
+- Conditional GETs use the stored ETag and Last-Modified validators. A 304 reuses the previous snapshot's parsed data.
+- A change signature (status, title, meta, canonical, robots, content hash) decides whether a new snapshot is stored.
+- History is bounded: only the newest `SEO_CRAWL_HISTORY_KEEP` crawls keep link and resource rows.
+
+**The audit engine (`crates/audit`) is pure and deterministic.**
+- It takes a dataset and returns issues, graph metrics (PageRank, click depth) and link opportunities. There is no I/O and no AI, so it is unit-tested on synthetic sites.
+- Each rule declares a category, severity, confidence, classification (`error`, `best_practice`, `heuristic` or `experimental`), effort, impact and a plain-language recommendation. See `docs/audit-rules.md`.
+
+**Finding lifecycle is verified by crawls.**
+- A finding is resolved only when a crawl covering its page (or the whole site, for site-level rules) no longer detects it. Crawls stopped by budget or emergency stop do not resolve site-level findings.
+- A recurrence reopens the same finding and increments `regression_count`. People can ignore or reopen findings, but not resolve them.
+
+**Owner-facing outputs.**
+- An action plan groups open findings by rule and ranks them by severity × confidence × log2(1+affected) ÷ effort.
+- The website report states what the numbers are based on.
+- Per-page reports show the latest snapshot and the open findings for that page.
+
+**Link suggestions.** Deterministic phrase matching (Aho-Corasick) of each target page's H1 or title in other pages' text. Ambiguous phrases are skipped and existing links are never suggested again. There are at most 5 per target and 500 per crawl. They are suggestions only; nothing is written to the website.
+
+**Monitoring and incidents.**
+- Monitors (`http`, `ssl`, `dns`, `robots`, `sitemap`) are scheduled by the minute-level `ops.dispatch` job. A failure threshold applies before a monitor counts as down. Targets must be the website's own hosts.
+- Incidents are deduplicated by key, with one active incident per key (partial unique index).
+- Notifications go out only on creation, escalation, reminders (if the channel asks for them) and recovery, to avoid alert fatigue. Maintenance windows record deliveries as `suppressed`.
+- Webhooks are HMAC-SHA256 signed (`X-SEO-Timestamp`, `X-SEO-Signature: v1=...`). Secrets are encrypted with the master key and bound to the channel id as AAD; they are shown once.
+- E-mail is sent over SMTP (lettre) only when `SEO_SMTP_URL` is configured. Otherwise e-mail channels are refused, and planned e-mail deliveries are recorded as failed with the reason.
+
+## Not done (honest limits)
+- **JavaScript rendering:** a website with `render_javascript: true` is refused with an explanation. Nothing silently falls back.
+- **WhatsApp and push channels:** not implemented.
+- **Live verification:** real internet crawling, public DNS, real certificates and a real SMTP server are pending. The tests use local fixtures, a static resolver, rcgen certificates and a static DNS table.

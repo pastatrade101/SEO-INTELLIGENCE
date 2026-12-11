@@ -331,6 +331,17 @@ pub struct CrawlConfig {
     /// Query parameters to keep when normalising URLs; all others are dropped.
     #[serde(default)]
     pub keep_query_params: Vec<String>,
+    /// Re-crawl automatically every N hours, 0 = manual only (default 0;
+    /// otherwise 6-2160).
+    #[serde(default)]
+    pub recrawl_interval_hours: u32,
+    /// HEAD-check outbound links and images on other hosts (default true).
+    #[serde(default = "d_true")]
+    pub check_external_links: bool,
+}
+
+fn d_true() -> bool {
+    true
 }
 
 fn d_max_pages() -> u32 {
@@ -355,6 +366,8 @@ impl Default for CrawlConfig {
             min_delay_ms: 500,
             render_javascript: false,
             keep_query_params: vec![],
+            recrawl_interval_hours: 0,
+            check_external_links: true,
         }
     }
 }
@@ -372,6 +385,9 @@ impl CrawlConfig {
         }
         if self.min_delay_ms > 60_000 {
             v.fail("crawl_config.min_delay_ms", "must be 0-60000");
+        }
+        if self.recrawl_interval_hours != 0 && !(6..=2160).contains(&self.recrawl_interval_hours) {
+            v.fail("crawl_config.recrawl_interval_hours", "must be 0 or 6-2160");
         }
         if self.keep_query_params.len() > 50
             || self

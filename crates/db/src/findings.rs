@@ -329,6 +329,17 @@ pub async fn set_status(
     get_finding(tx, id).await
 }
 
+/// Ordering weight of a severity (critical highest).
+pub fn severity_weight(s: &str) -> u8 {
+    match s {
+        "critical" => 5,
+        "high" => 4,
+        "medium" => 3,
+        "low" => 2,
+        _ => 1,
+    }
+}
+
 // ------------------------------------------------------------- action plan
 
 #[derive(Debug, Clone, Serialize, FromRow, ToSchema)]

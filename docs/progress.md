@@ -8,7 +8,8 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 |---|---|
 | 0 Discovery and architecture | **Done**: `phase-0-discovery.md`, ADRs 0001–0005, `threat-model.md`, `database-design.md`, `agent-protocol.md`, `roadmap.md`, `risk-register.md`, `testing-strategy.md`, `openapi.json` |
 | 1 Core foundation | **Done** |
-| 2–7 | **Not started** |
+| 2 Crawler, technical SEO and monitoring | **Done**, with live verification pending (see below) |
+| 3–7 | **Not started** |
 
 ## Phase 1 checklist
 
@@ -30,6 +31,35 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 | OpenAPI specification | Done | `api_flow::openapi_document_lists_every_route`; `docs/openapi.json` (31 paths) |
 | Docker deployment | Done | Image built (distroless `cc-debian12:nonroot`, 69 MB), and the full compose stack (postgres, migrate, api, worker, scheduler) was started and checked. Caddy/TLS was not exercised, because it needs a public hostname. |
 
+## Phase 2 checklist
+
+| Item | Status | Evidence |
+|---|---|---|
+| SSRF-safe fetcher (IP checks on every resolution, pinned connections, redirect re-checks, port allowlist, decompressed-size caps) | Done | `crates/fetch/tests/fetch.rs`, unit tests in `crates/fetch/src/ip.rs`; ADR 0006 |
+| robots.txt (RFC 9309), sitemaps (index, gzip, text), URL normalization, crawl-trap heuristics | Done | `crates/crawler` unit tests (15) |
+| Crawl runner: budgets, per-host politeness, pause / resume / cancel, emergency stop, conditional GET, change detection | Done | `crawl::crawl_finds_issues_verifies_fixes_and_detects_regressions`, `crawl::crawl_can_be_paused_resumed_and_cancelled` |
+| Crash recovery of a crawl | Partial | URLs left `fetching` are re-queued when the job is reclaimed (`crawls::mark_running`); job reclaim is covered by the engine tests, but there is no dedicated crawl-crash test yet |
+| Page snapshots and history | Done | per-page report and snapshot endpoints; 304 reuse asserted (`pages_not_modified ≥ 1`) |
+| Technical SEO rules (57) with evidence, recommendation, effort, impact, classification | Done | `crates/audit/tests/audit.rs`; `docs/audit-rules.md` |
+| Internal link graph (PageRank, click depth, orphans) and link suggestions | Done | audit tests; `/link-opportunities` |
+| Findings lifecycle (resolution verified by crawl, regressions reopen, people can ignore but not resolve) | Done | `crawl::crawl_finds_issues_verifies_fixes_and_detects_regressions` |
+| Site-owner outputs: ranked action plan, website report with an explicit basis, per-page report | Done | same test |
+| Uptime / SSL / DNS / robots / sitemap monitors | Done | `crates/monitoring/tests/checks.rs` (rcgen certificates, static DNS) and `monitoring::downtime_raises_one_incident_notifies_signed_and_recovers` |
+| Incidents (dedup, escalation, acknowledge, resolve, reminders) and maintenance windows | Done | same monitoring test |
+| Notifications: signed webhooks | Done | same monitoring test verifies the HMAC |
+| Notifications: e-mail (SMTP) | Pending live verification | Implemented with lettre; no SMTP server here. Without `SEO_SMTP_URL` e-mail channels are refused with an explanation |
+| JavaScript rendering | Not started | Websites asking for it get a 422 that says so (`crawl::javascript_rendering_is_refused_honestly`) |
+| WhatsApp / push notifications | Not started | |
+| Tenant isolation of all new tables | Done | RLS on every Phase 2 table; cross-organization 404s asserted in the crawl and monitoring tests |
+
+### Phase 2 verification log (2026-12-11)
+- `cargo fmt`, `cargo clippy --workspace --all-targets -D warnings`: clean.
+- `cargo test --workspace` against PostgreSQL 16: **94 passed**, 0 failed.
+- `cargo audit` (first run): upgraded hickory-resolver 0.25→0.26 and quick-xml 0.38→0.42, clearing 19 advisories. Remaining: `rsa` (RUSTSEC-2023-0071) and `libsqlite3-sys` (RUSTSEC-2026-0459) are lockfile entries from sqlx's MySQL/SQLite backends, which are not enabled; `cargo tree -i` shows nothing builds them. Unmaintained warnings: `chrono`, `fxhash` (via scraper), `paste`.
+- The end-to-end tests run the real worker against a local fixture website. Its hostname resolves only through a static resolver to 127.0.0.1, which is allow-listed for tests. Fixture content is labelled as such. No real website was contacted.
+- Bugs found by the tests and fixed: (1) monitor check jobs were deduplicated per second, so two dispatches in the same second ran one check (the key now uses microseconds); (2) SimHash mixing was too weak to catch near-duplicates (splitmix64 finalizer added); (3) sitemap URLs lost `&amp;` entities with quick-xml ≥0.38.
+- **Live verification pending:** crawling real websites, public DNS, real certificates and SMTP. This sandbox's network policy blocks arbitrary hosts, and the crawler deliberately ignores HTTP proxies (ADR 0006), so a real-site crawl has to run on a host with direct outbound access.
+
 ## Verification log (2026-12-11, development container: 4 vCPU, 15 GiB RAM)
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
@@ -43,16 +73,16 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 | # | Criterion | Status |
 |---|---|---|
 | 1 | Register multiple independent websites | **Done**: `register_multiple_independent_websites` |
-| 2 | Concurrent crawling within limits | Not started (Phase 2). Crawl limits are already validated and stored per website. |
-| 3 | Technical SEO findings with evidence | Not started (Phase 2) |
-| 4 | Historical page snapshots | Not started (Phase 2) |
-| 5 | Internal linking opportunities | Not started (Phase 2) |
+| 2 | Concurrent crawling within limits | **Done**: per-host concurrency and delay, global limit, page and depth budgets; live internet crawl pending |
+| 3 | Technical SEO findings with evidence | **Done**: 57 rules, evidence stored per finding |
+| 4 | Historical page snapshots | **Done** |
+| 5 | Internal linking opportunities | **Done** (suggestions only; nothing is written to sites) |
 | 6 | Search Console sync | Not started (Phase 3); live verification will need OAuth credentials |
 | 7 | Search opportunities | Not started (Phase 3) |
 | 8 | Connect an existing SEO agent | **Partial**: enrollment, authentication, heartbeat and capabilities are done. The TypeScript SDK and pilot adapter (Phase 4) are blocked on access to an existing agent's code (risk R1). |
 | 9 | Dispatch authorized jobs securely | **Partial**: durable internal jobs are done; agent job dispatch is Phase 4 |
 | 10–15 | Proposals, approvals, execution, validation, rollback, measurement | Not started (Phase 5). Monitor-only default, autopilot refusal and emergency-stop flags are in place. |
-| 16 | Incident notifications | Not started (Phase 2) |
+| 16 | Incident notifications | **Done** for webhooks; e-mail pending live SMTP verification |
 | 17 | Operate without external AI | **Done so far**: nothing in Phase 1 uses AI |
 | 18 | AI budgets | Not started (Phase 6) |
 | 19 | Strict tenant isolation | **Done** for every Phase 1 table; new tables must add the RLS policy and a test |
@@ -60,7 +90,7 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 
 ## Known limitations and open items
 - **Caddy / automatic HTTPS:** not exercised; it needs a real public hostname and DNS.
-- **cargo-audit:** not installed here. Add `cargo audit` to CI (threat T19).
+- **cargo-audit:** run manually (see Phase 2 log); still to be added to CI (threat T19).
 - **Rate limiting** is per API instance (in memory); see the note in `crates/auth/src/ratelimit.rs`.
 - **Users** are created by platform admins with an initial password. Invitations, password reset, MFA and SSO are not implemented.
 - **Backup restore** is documented but not yet rehearsed.

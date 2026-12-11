@@ -37,6 +37,8 @@ pub struct AppState {
     pub agent_limiter: Arc<RateLimiter>,
     pub trust_forwarded_for: bool,
     pub metrics: Option<PrometheusHandle>,
+    /// SMTP is configured on the worker, so email channels can deliver.
+    pub email_enabled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +60,7 @@ impl AppState {
             agent_limiter: Arc::new(RateLimiter::new(cfg.agent_rate_per_minute)),
             trust_forwarded_for: cfg.trust_forwarded_for,
             metrics,
+            email_enabled: cfg.email_enabled,
         }
     }
 }

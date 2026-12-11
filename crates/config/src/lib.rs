@@ -189,6 +189,8 @@ pub struct ApiConfig {
     pub agent_rate_per_minute: u32,
     /// Only trust `X-Forwarded-For` when the API sits behind the bundled Caddy.
     pub trust_forwarded_for: bool,
+    /// E-mail notification channels can only be created when SMTP is set.
+    pub email_enabled: bool,
 }
 
 pub fn log_format(src: &dyn Source) -> Result<LogFormat, ConfigError> {
@@ -243,6 +245,7 @@ impl ApiConfig {
             login_rate_per_minute: parsed(src, "SEO_LOGIN_RATE_PER_MINUTE", 10u32)?,
             agent_rate_per_minute: parsed(src, "SEO_AGENT_RATE_PER_MINUTE", 600u32)?,
             trust_forwarded_for: parsed(src, "SEO_TRUST_FORWARDED_FOR", false)?,
+            email_enabled: SmtpConfig::load(src)?.is_some(),
         })
     }
 }
@@ -258,6 +261,15 @@ pub struct WorkerConfig {
     pub poll_interval: Duration,
     pub shutdown_grace: Duration,
     pub job_retention: Duration,
+    pub outbound: OutboundConfig,
+    pub smtp: Option<SmtpConfig>,
+    /// Public dashboard URL, used for links in notifications.
+    pub app_url: Option<String>,
+    /// Concurrent outbound crawl requests per worker process.
+    pub crawler_global_concurrency: usize,
+    /// Completed crawls per website whose link data is kept.
+    pub crawl_history_keep: i64,
+    pub monitor_check_retention_days: i64,
 }
 
 impl WorkerConfig {
@@ -296,6 +308,14 @@ impl WorkerConfig {
             job_retention: Duration::from_secs(
                 parsed(src, "SEO_JOB_RETENTION_DAYS", 30u64)? * 86_400,
             ),
+            outbound: OutboundConfig::load(src)?,
+            smtp: SmtpConfig::load(src)?,
+            app_url: src.get("SEO_APP_URL").filter(|s| !s.is_empty()),
+            crawler_global_concurrency: parsed(src, "SEO_CRAWLER_GLOBAL_CONCURRENCY", 32usize)?
+                .clamp(1, 512),
+            crawl_history_keep: parsed(src, "SEO_CRAWL_HISTORY_KEEP", 10i64)?.max(1),
+            monitor_check_retention_days: parsed(src, "SEO_MONITOR_CHECK_RETENTION_DAYS", 90i64)?
+                .max(1),
         })
     }
 }
@@ -378,5 +398,109 @@ mod tests {
         assert!(ring.get("k1").is_some());
         assert!(ring.get("k2").is_some());
         assert!(ring.get("k3").is_none());
+    }
+}
+
+/// Outbound requests to customer sites (crawler, monitors, webhooks).
+#[derive(Debug, Clone)]
+pub struct OutboundConfig {
+    /// Non-public networks the operator explicitly allows (CIDR). Empty by
+    /// default: private, loopback and link-local addresses are blocked.
+    pub allowed_private_cidrs: Vec<String>,
+    /// `None` = any port.
+    pub allowed_ports: Option<Vec<u16>>,
+    pub request_timeout: Duration,
+}
+
+impl OutboundConfig {
+    pub fn load(src: &dyn Source) -> Result<Self, ConfigError> {
+        let cidrs: Vec<String> = src
+            .get("SEO_OUTBOUND_ALLOWED_PRIVATE_CIDRS")
+            .map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for c in &cidrs {
+            if !is_cidr(c) {
+                return Err(ConfigError::Invalid(
+                    "SEO_OUTBOUND_ALLOWED_PRIVATE_CIDRS",
+                    format!("not a CIDR network: {c}"),
+                ));
+            }
+        }
+        let allowed_ports = match src.get("SEO_OUTBOUND_ALLOWED_PORTS").as_deref() {
+            None => Some(vec![80, 443, 8080, 8443]),
+            Some("any") => None,
+            Some(v) => Some(
+                v.split(',')
+                    .map(|p| p.trim().parse::<u16>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| {
+                        ConfigError::Invalid("SEO_OUTBOUND_ALLOWED_PORTS", e.to_string())
+                    })?,
+            ),
+        };
+        Ok(Self {
+            allowed_private_cidrs: cidrs,
+            allowed_ports,
+            request_timeout: Duration::from_secs(
+                parsed(src, "SEO_OUTBOUND_TIMEOUT_SECS", 30u64)?.clamp(1, 300),
+            ),
+        })
+    }
+}
+
+fn is_cidr(s: &str) -> bool {
+    let Some((ip, len)) = s.split_once('/') else {
+        return false;
+    };
+    let Ok(len) = len.parse::<u8>() else {
+        return false;
+    };
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(_)) => len <= 32,
+        Ok(std::net::IpAddr::V6(_)) => len <= 128,
+        Err(_) => false,
+    }
+}
+
+/// `SEO_SMTP_URL` (smtps://user:pass@host:465, smtp://...:587 with
+/// STARTTLS, or smtp+insecure://host:25 for a local relay) and
+/// `SEO_SMTP_FROM`. Both or neither.
+#[derive(Debug, Clone)]
+pub struct SmtpConfig {
+    pub url: seo_core::Secret<String>,
+    pub from: String,
+}
+
+impl SmtpConfig {
+    pub fn load(src: &dyn Source) -> Result<Option<Self>, ConfigError> {
+        let url = src.get("SEO_SMTP_URL").filter(|s| !s.is_empty());
+        let from = src.get("SEO_SMTP_FROM").filter(|s| !s.is_empty());
+        match (url, from) {
+            (None, None) => Ok(None),
+            (Some(url), Some(from)) => {
+                if !["smtps://", "smtp://", "smtp+insecure://"]
+                    .iter()
+                    .any(|p| url.starts_with(p))
+                {
+                    return Err(ConfigError::Invalid(
+                        "SEO_SMTP_URL",
+                        "must start with smtps://, smtp:// or smtp+insecure://".into(),
+                    ));
+                }
+                Ok(Some(Self {
+                    url: seo_core::Secret::new(url),
+                    from,
+                }))
+            }
+            _ => Err(ConfigError::Invalid(
+                "SEO_SMTP_URL",
+                "set both SEO_SMTP_URL and SEO_SMTP_FROM, or neither".into(),
+            )),
+        }
     }
 }

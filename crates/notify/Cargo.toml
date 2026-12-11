@@ -3,8 +3,25 @@ name = "seo-notify"
 version = "0.1.0"
 edition = "2021"
 publish = false
+description = "Incident notification delivery: e-mail (SMTP) and signed webhooks"
 
 [dependencies]
+seo-core.workspace = true
+seo-fetch.workspace = true
+seo-security.workspace = true
+seo-db.workspace = true
+lettre.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+axum.workspace = true
 
 [lints]
 workspace = true
