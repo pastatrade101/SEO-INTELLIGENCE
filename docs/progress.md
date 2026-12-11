@@ -9,7 +9,8 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 | 0 Discovery and architecture | **Done**: `phase-0-discovery.md`, ADRs 0001–0005, `threat-model.md`, `database-design.md`, `agent-protocol.md`, `roadmap.md`, `risk-register.md`, `testing-strategy.md`, `openapi.json` |
 | 1 Core foundation | **Done** |
 | 2 Crawler, technical SEO and monitoring | **Done**, with live verification pending (see below) |
-| 3–7 | **Not started** |
+| 3 Search intelligence | **Partial**: Search Console connection, sync, performance and opportunities are done (live verification pending); GA4, content intelligence, competitor monitoring and the prioritization engine are not started |
+| 4–7 | **Not started** |
 
 ## Phase 1 checklist
 
@@ -28,7 +29,7 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 | Observability (JSON logs, request ids, secret redaction, Prometheus) | Done (OTLP export deferred, ADR 0005) | `log_redaction::secrets_never_appear_in_logs`; manual run below |
 | Health / readiness endpoints | Done | `api_flow::health_endpoints` |
 | Audit log (append-only) | Done | `tenant_isolation::audit_log_is_append_only` |
-| OpenAPI specification | Done | `api_flow::openapi_document_lists_every_route`; `docs/openapi.json` (31 paths) |
+| OpenAPI specification | Done | `api_flow::openapi_document_lists_every_route`; `docs/openapi.json` (70 paths as of Phase 3) |
 | Docker deployment | Done | Image built (distroless `cc-debian12:nonroot`, 69 MB), and the full compose stack (postgres, migrate, api, worker, scheduler) was started and checked. Caddy/TLS was not exercised, because it needs a public hostname. |
 
 ## Phase 2 checklist
@@ -61,6 +62,26 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 - Bugs found by the tests and fixed: (1) monitor check jobs were deduplicated per second, so two dispatches in the same second ran one check (the key now uses microseconds); (2) SimHash mixing was too weak to catch near-duplicates (splitmix64 finalizer added); (3) sitemap URLs lost `&amp;` entities with quick-xml ≥0.38.
 - **Live verification pending:** crawling real websites, public DNS, real certificates and SMTP. This sandbox's network policy blocks arbitrary hosts, and the crawler deliberately ignores HTTP proxies (ADR 0006), so a real-site crawl has to run on a host with direct outbound access.
 
+## Phase 3 checklist (search intelligence)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Google OAuth (PKCE, read-only scope, single-use hashed state, encrypted refresh token, re-authorization detection) | Done; pending live verification | `search_console::search_console_connect_sync_report_and_lifecycle`; `crates/google/tests/client.rs`; ADR 0007 |
+| Search Console sync: totals, pages, queries, countries, devices, search appearance, sitemaps; incremental, final data only, windowed, idempotent; quotas and retries; sync history; daily schedule | Done; pending live verification | same test (asserts no request past the final-data cutoff, re-sync gives the same totals, 429 retry, scheduled sync) |
+| Performance API with period comparison and data notes | Done | same test (totals equal the fixture sums) |
+| Search opportunities (low CTR for position, near first page, declining pages, emerging queries, cannibalization, slipping rankings, mobile CTR gap) | Done | `seo_google::insights` unit tests, plus the same API test |
+| Search section in the website report (JSON, HTML, Markdown) | Done | same test |
+| URL Inspection API | Not started | |
+| Seasonal analysis (needs 13+ months), country gaps, unintended queries | Not started | |
+| GA4 Data API | Not started | |
+| Content intelligence, competitor monitoring, prioritization engine | Not started | |
+
+### Phase 3 verification log (2026-12-11)
+- `cargo fmt`, `cargo clippy --workspace --all-targets -D warnings`: clean.
+- `cargo test --workspace` against PostgreSQL 16: **117 passed**, 0 failed.
+- Google was not contacted. The tests use `seo_google::mock`, a local stand-in for the OAuth token endpoint and the Search Console API. It is enabled only through the `mock` feature in dev-dependencies, and its data is labelled TEST FIXTURE.
+- Bug found by the tests and fixed: a manual sync requested in the same minute as the previous one returned the already finished job instead of starting a new one. Manual syncs are no longer deduplicated by key; overlap is prevented by the running-sync check.
+
 ## Verification log (2026-12-11, development container: 4 vCPU, 15 GiB RAM)
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
@@ -78,8 +99,8 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 | 3 | Technical SEO findings with evidence | **Done**: 57 rules, evidence stored per finding |
 | 4 | Historical page snapshots | **Done** |
 | 5 | Internal linking opportunities | **Done** (suggestions only; nothing is written to sites) |
-| 6 | Search Console sync | Not started (Phase 3); live verification will need OAuth credentials |
-| 7 | Search opportunities | Not started (Phase 3) |
+| 6 | Search Console sync | **Done** against a local mock of Google (OAuth with PKCE, incremental final-data sync, quotas and retries, re-authorization handling); **live verification pending** (needs a Google OAuth client and a verified property) |
+| 7 | Search opportunities | **Done**: 7 deterministic kinds using the site's own baselines, with lifecycle (`search_console` test, `seo_google::insights` unit tests); seasonal and country gaps not yet |
 | 8 | Connect an existing SEO agent | **Partial**: enrollment, authentication, heartbeat and capabilities are done. The TypeScript SDK and pilot adapter (Phase 4) are blocked on access to an existing agent's code (risk R1). |
 | 9 | Dispatch authorized jobs securely | **Partial**: durable internal jobs are done; agent job dispatch is Phase 4 |
 | 10–15 | Proposals, approvals, execution, validation, rollback, measurement | Not started (Phase 5). Monitor-only default, autopilot refusal and emergency-stop flags are in place. |

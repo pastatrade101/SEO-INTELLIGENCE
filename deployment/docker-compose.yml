@@ -19,6 +19,10 @@ x-app: &app
     SEO_SMTP_URL: ${SEO_SMTP_URL:-}
     SEO_SMTP_FROM: ${SEO_SMTP_FROM:-}
     SEO_APP_URL: ${SEO_APP_URL:-}
+    # Optional Google Search Console integration (all three or none).
+    SEO_GOOGLE_CLIENT_ID: ${SEO_GOOGLE_CLIENT_ID:-}
+    SEO_GOOGLE_CLIENT_SECRET: ${SEO_GOOGLE_CLIENT_SECRET:-}
+    SEO_GOOGLE_REDIRECT_URI: ${SEO_GOOGLE_REDIRECT_URI:-}
 
 services:
   postgres:

@@ -32,11 +32,9 @@ pub fn test_keys() -> KeyRing {
 /// Worker dependencies for tests: outbound requests resolve only through
 /// `resolver` (nothing reaches the internet) and loopback is allow-listed so
 /// local fixture servers can be crawled; DNS answers come from `dns`.
-pub fn worker_deps_with(
-    resolver: seo_fetch::StaticResolver,
-    dns: Arc<seo_monitoring::StaticDns>,
-) -> Arc<seo_worker::Deps> {
-    let fetcher = seo_fetch::Fetcher::new(
+/// Guarded fetcher that may reach loopback fixtures named by `resolver`.
+pub fn test_fetcher(resolver: seo_fetch::StaticResolver) -> seo_fetch::Fetcher {
+    seo_fetch::Fetcher::new(
         seo_fetch::FetchConfig {
             ip_policy: seo_fetch::IpPolicy {
                 allowed_private: vec!["127.0.0.0/8".parse().unwrap()],
@@ -46,9 +44,15 @@ pub fn worker_deps_with(
         },
         Arc::new(resolver),
     )
-    .unwrap();
+    .unwrap()
+}
+
+pub fn worker_deps_with(
+    resolver: seo_fetch::StaticResolver,
+    dns: Arc<seo_monitoring::StaticDns>,
+) -> Arc<seo_worker::Deps> {
     Arc::new(seo_worker::Deps::from_parts(
-        fetcher,
+        test_fetcher(resolver),
         dns,
         test_keys(),
         None,
@@ -81,6 +85,10 @@ impl Default for Limits {
 }
 
 pub fn router_for(db: &TestDb, limits: Limits) -> Router {
+    router_with(db, limits, None)
+}
+
+pub fn router_with(db: &TestDb, limits: Limits, google: Option<seo_api::GoogleSettings>) -> Router {
     let state = AppState {
         pool: db.app.clone(),
         keys: Arc::new(test_keys()),
@@ -91,6 +99,7 @@ pub fn router_for(db: &TestDb, limits: Limits) -> Router {
         trust_forwarded_for: false,
         metrics: None,
         email_enabled: false,
+        google: google.map(Arc::new),
     };
     build_router(
         state,
@@ -125,8 +134,16 @@ impl TestApp {
     }
 
     pub async fn with_limits(limits: Limits) -> Self {
+        Self::build(limits, None).await
+    }
+
+    pub async fn with_google(google: seo_api::GoogleSettings) -> Self {
+        Self::build(Limits::default(), Some(google)).await
+    }
+
+    async fn build(limits: Limits, google: Option<seo_api::GoogleSettings>) -> Self {
         let db = TestDb::new().await;
-        let router = router_for(&db, limits);
+        let router = router_with(&db, limits, google);
         let admin_id = insert_user(&db, "admin@example.com", true).await;
         let mut app = TestApp {
             db,

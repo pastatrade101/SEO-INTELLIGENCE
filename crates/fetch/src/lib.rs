@@ -436,18 +436,32 @@ impl Fetcher {
         body: Vec<u8>,
         headers: &[(&str, String)],
     ) -> Result<Response, FetchError> {
+        self.post(url, "application/json", body, headers, 64 * 1024)
+            .await
+    }
+
+    /// POST without following redirects; the response body is capped at
+    /// `max_body` bytes (after decompression).
+    pub async fn post(
+        &self,
+        url: &Url,
+        content_type: &str,
+        body: Vec<u8>,
+        headers: &[(&str, String)],
+        max_body: usize,
+    ) -> Result<Response, FetchError> {
         self.check_url(url)?;
         let mut req = self
             .client
             .post(url.clone())
-            .header(http::header::CONTENT_TYPE, "application/json")
+            .header(http::header::CONTENT_TYPE, content_type)
             .body(body);
         for (k, v) in headers {
             req = req.header(*k, v);
         }
         let started = Instant::now();
         let resp = req.send().await.map_err(map_reqwest)?;
-        read_response(url.clone(), resp, 64 * 1024, started).await
+        read_response(url.clone(), resp, max_body, started).await
     }
 }
 

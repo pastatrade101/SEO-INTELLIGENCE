@@ -11,6 +11,7 @@ pub mod incidents;
 pub mod monitoring;
 pub mod orgs;
 pub mod reports;
+pub mod search;
 pub mod users;
 
 use std::time::Duration;

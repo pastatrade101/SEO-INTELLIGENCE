@@ -4,19 +4,22 @@
 //! print to PDF) or Markdown.
 //!
 //! Honesty rules: every number comes from a stored crawl, finding or
-//! monitor check; the report states its basis and limitations; nothing is
-//! estimated, extrapolated or taken from ranking or traffic data.
+//! monitor check, or (in the search section, when a Search Console property
+//! is linked) from observed Google Search Console data for a stated period;
+//! the report states its basis and limitations; nothing is estimated or
+//! extrapolated.
 
 pub mod html;
 pub mod markdown;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use seo_db::crawls::{self, Crawl};
 use seo_db::findings::{self, ActionItem, LinkOpportunity};
 use seo_db::reports::{
     self as q, Bucket, CoverageCounts, FindingChange, ImportantPage, IncidentSummary,
     MonitorStatus, PageIssues, Timing,
 };
+use seo_db::search::SearchOpportunity;
 use seo_db::{DbResult, TenantTx};
 use serde::Serialize;
 use serde_json::Value;
@@ -47,6 +50,84 @@ pub struct SiteReport {
     pub monitoring: MonitoringSection,
     /// One point per analysed crawl, oldest first (at most 12).
     pub trend: Vec<TrendPoint>,
+    /// Observed Google Search performance and search opportunities; absent
+    /// when no Search Console property is linked or no data is stored yet.
+    pub search: Option<SearchSection>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SearchSection {
+    /// Always "Google Search Console": observed data, not estimates.
+    pub source: String,
+    pub site_url: String,
+    pub period_start: NaiveDate,
+    pub period_end: NaiveDate,
+    pub previous_start: NaiveDate,
+    pub previous_end: NaiveDate,
+    pub current: SearchTotals,
+    pub previous: SearchTotals,
+    pub last_sync_at: Option<DateTime<Utc>>,
+    pub last_sync_status: Option<String>,
+    /// Open search opportunities, highest estimated impact first (at most 10).
+    pub opportunities: Vec<SearchOpportunity>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+pub struct SearchTotals {
+    pub clicks: i64,
+    pub impressions: i64,
+    pub ctr: Option<f64>,
+    pub position: Option<f64>,
+}
+
+impl From<seo_db::search::Totals> for SearchTotals {
+    fn from(t: seo_db::search::Totals) -> Self {
+        Self {
+            clicks: t.clicks,
+            impressions: t.impressions,
+            ctr: t.ctr(),
+            position: t.position(),
+        }
+    }
+}
+
+/// Days in the report's search period.
+pub const SEARCH_PERIOD_DAYS: i64 = 28;
+
+async fn search_section(tx: &mut TenantTx, website_id: Uuid) -> DbResult<Option<SearchSection>> {
+    use seo_db::search as gsc;
+    let Some(prop) = gsc::property_for_website(tx.conn(), website_id).await? else {
+        return Ok(None);
+    };
+    let Some(end) = gsc::latest_data_date(tx.conn(), prop.id).await? else {
+        return Ok(None);
+    };
+    let start = end - chrono::Duration::days(SEARCH_PERIOD_DAYS - 1);
+    let pend = start - chrono::Duration::days(1);
+    let pstart = pend - chrono::Duration::days(SEARCH_PERIOD_DAYS - 1);
+    let current = gsc::totals(tx.conn(), prop.id, start, end).await?.into();
+    let previous = gsc::totals(tx.conn(), prop.id, pstart, pend).await?.into();
+    let opportunities = gsc::top_search_opportunities(tx.conn(), website_id, 10).await?;
+    Ok(Some(SearchSection {
+        source: "Google Search Console".into(),
+        site_url: prop.site_url,
+        period_start: start,
+        period_end: end,
+        previous_start: pstart,
+        previous_end: pend,
+        current,
+        previous,
+        last_sync_at: prop.last_sync_at,
+        last_sync_status: prop.last_sync_status,
+        opportunities,
+        notes: vec![
+            "Observed Google Search data. Google publishes final data with a delay of two to three days, so the period ends at the last final day."
+                .into(),
+            "Search opportunities are heuristics based on this site's own data: they show where to look, not guaranteed results."
+                .into(),
+        ],
+    }))
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -237,6 +318,7 @@ pub async fn generate(
     let monitors = q::monitor_status(tx, website_id).await?;
     let incidents = q::recent_incidents(tx, website_id, 20).await?;
     let history = q::crawl_history(tx, website_id, 12).await?;
+    let search = search_section(tx, website_id).await?;
 
     let (coverage, changes, change_counts, pages_checked, serious_pages, top_pages) = match &crawl {
         Some(c) => {
@@ -280,6 +362,7 @@ pub async fn generate(
         pages_checked,
         serious_pages,
         top_pages,
+        search,
     }))
 }
 
@@ -303,6 +386,7 @@ pub struct Parts {
     pub pages_checked: i64,
     pub serious_pages: i64,
     pub top_pages: Vec<ImportantPage>,
+    pub search: Option<SearchSection>,
 }
 
 fn change_counts(b: &[Bucket]) -> ChangeCounts {
@@ -499,6 +583,7 @@ pub fn assemble(mut p: Parts) -> SiteReport {
             incidents: p.incidents,
         },
         trend,
+        search: p.search,
     }
 }
 

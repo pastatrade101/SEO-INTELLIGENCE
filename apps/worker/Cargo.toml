@@ -35,6 +35,9 @@ rustls.workspace = true
 metrics.workspace = true
 url.workspace = true
 uuid.workspace = true
+seo-google.workspace = true
+seo-core.workspace = true
+chrono.workspace = true
 
 [lints]
 workspace = true

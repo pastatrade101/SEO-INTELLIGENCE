@@ -21,6 +21,7 @@ seo-report.workspace = true
 seo-security.workspace = true
 seo-auth.workspace = true
 seo-job-engine.workspace = true
+seo-google.workspace = true
 seo-agent-protocol.workspace = true
 seo-observability.workspace = true
 anyhow.workspace = true
@@ -53,6 +54,7 @@ seo-fetch.workspace = true
 seo-monitoring.workspace = true
 seo-crawler.workspace = true
 seo-notify.workspace = true
+seo-google = { workspace = true, features = ["mock"] }
 sqlx.workspace = true
 tower.workspace = true
 

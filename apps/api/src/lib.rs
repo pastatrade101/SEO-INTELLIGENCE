@@ -39,6 +39,17 @@ pub struct AppState {
     pub metrics: Option<PrometheusHandle>,
     /// SMTP is configured on the worker, so email channels can deliver.
     pub email_enabled: bool,
+    /// Google OAuth client settings, when the integration is configured.
+    pub google: Option<Arc<GoogleSettings>>,
+}
+
+/// What the API needs to start a Google authorization (it never calls
+/// Google itself; the worker exchanges the code).
+#[derive(Debug, Clone)]
+pub struct GoogleSettings {
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub endpoints: seo_google::Endpoints,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +72,13 @@ impl AppState {
             trust_forwarded_for: cfg.trust_forwarded_for,
             metrics,
             email_enabled: cfg.email_enabled,
+            google: cfg.google.as_ref().map(|g| {
+                Arc::new(GoogleSettings {
+                    client_id: g.client_id.clone(),
+                    redirect_uri: g.redirect_uri.clone(),
+                    endpoints: seo_google::Endpoints::google(),
+                })
+            }),
         }
     }
 }

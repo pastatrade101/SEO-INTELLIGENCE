@@ -4,6 +4,7 @@
 pub mod alerts;
 pub mod crawl;
 pub mod ops;
+pub mod search;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +29,8 @@ pub struct Deps {
     pub app_url: Option<String>,
     pub crawl_history_keep: i64,
     pub monitor_check_retention_days: i64,
+    /// Google OAuth / Search Console client, when configured.
+    pub google: Option<Arc<seo_google::GoogleClient>>,
 }
 
 impl Deps {
@@ -54,7 +57,17 @@ impl Deps {
         };
         let dns: Arc<dyn seo_monitoring::DnsLookup> =
             Arc::new(seo_monitoring::HickoryLookup::from_system().map_err(anyhow::Error::msg)?);
+        let google = cfg.google.as_ref().map(|g| {
+            Arc::new(seo_google::GoogleClient::new(
+                fetcher.clone(),
+                seo_google::Endpoints::google(),
+                g.client_id.clone(),
+                g.client_secret.clone(),
+                g.redirect_uri.clone(),
+            ))
+        });
         Ok(Self {
+            google,
             crawler: seo_crawler::run::CrawlerDeps::new(
                 fetcher.clone(),
                 cfg.crawler_global_concurrency,
@@ -90,7 +103,14 @@ impl Deps {
             app_url: None,
             crawl_history_keep: 10,
             monitor_check_retention_days: 90,
+            google: None,
         }
+    }
+
+    /// Uses this Google client (tests point it at a local mock).
+    pub fn with_google(mut self, client: seo_google::GoogleClient) -> Self {
+        self.google = Some(Arc::new(client));
+        self
     }
 }
 
@@ -182,6 +202,12 @@ pub fn registry(deps: Arc<Deps>, job_retention: Duration) -> Registry {
         )
         .register(ops::DISPATCH, ops::Dispatch { deps: deps.clone() })
         .register(ops::MONITOR_CHECK, ops::MonitorCheck { deps: deps.clone() })
+        .register(search::CONNECT, search::Connect { deps: deps.clone() })
+        .register(
+            search::REFRESH_SITES,
+            search::RefreshSites { deps: deps.clone() },
+        )
+        .register(search::SYNC, search::Sync { deps: deps.clone() })
         .register(alerts::DELIVER, alerts::Deliver { deps: deps.clone() })
         .register(PRUNE_HISTORY, PruneHistory { deps })
         .register(PRUNE_NONCES, PruneNonces)

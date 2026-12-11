@@ -228,6 +228,61 @@ pub fn render(r: &SiteReport) -> String {
         m.push('\n');
     }
 
+    if let Some(sr) = &r.search {
+        let _ = writeln!(
+            m,
+            "## Google Search performance\n\nObserved data from {} for {}: {} to {}, compared with {} to {}.\n",
+            escape(&sr.source),
+            url(&sr.site_url),
+            sr.period_start,
+            sr.period_end,
+            sr.previous_start,
+            sr.previous_end
+        );
+        m.push_str("| | Clicks | Impressions | Click-through | Avg. position |\n|---|---:|---:|---:|---:|\n");
+        for (label, t) in [
+            ("This period", &sr.current),
+            ("Previous period", &sr.previous),
+        ] {
+            let _ = writeln!(
+                m,
+                "| {label} | {} | {} | {} | {} |",
+                t.clicks,
+                t.impressions,
+                t.ctr
+                    .map(|c| format!("{:.2}%", c * 100.0))
+                    .unwrap_or_else(|| "–".into()),
+                t.position
+                    .map(|p| format!("{p:.1}"))
+                    .unwrap_or_else(|| "–".into())
+            );
+        }
+        m.push('\n');
+        if !sr.opportunities.is_empty() {
+            m.push_str("### Search opportunities\n\n");
+            for o in &sr.opportunities {
+                let mut target = Vec::new();
+                if let Some(q) = &o.query {
+                    target.push(format!("“{}”", escape(q)));
+                }
+                if let Some(p) = &o.page {
+                    target.push(url(p));
+                }
+                let _ = writeln!(
+                    m,
+                    "- **{}** ({}): {}",
+                    escape(&o.title),
+                    target.join(", "),
+                    escape(&o.recommendation)
+                );
+            }
+            m.push('\n');
+        }
+        for n in &sr.notes {
+            let _ = writeln!(m, "_{}_\n", escape(n));
+        }
+    }
+
     m.push_str("## Availability monitoring\n\n");
     if r.monitoring.monitors.is_empty() {
         m.push_str("No monitors are set up for this website.\n\n");
@@ -259,7 +314,7 @@ pub fn render(r: &SiteReport) -> String {
     }
 
     m.push_str(
-        "\n---\nNumbers come only from this platform's crawls and monitors; no traffic, ranking or third-party data is used or estimated.\n",
+        "\n---\nTechnical findings come only from this platform's crawls and monitors. Search figures, when shown, are observed Google Search Console data for the stated period. Nothing is estimated.\n",
     );
     m
 }

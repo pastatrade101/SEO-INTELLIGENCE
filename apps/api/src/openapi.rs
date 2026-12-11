@@ -27,6 +27,7 @@ use crate::AppState;
         (name = "crawls", description = "Crawls, pages and snapshots"),
         (name = "findings", description = "Findings, action plan, website report and link suggestions"),
         (name = "monitoring", description = "Monitors, incidents, notification channels and maintenance windows"),
+        (name = "search", description = "Google Search Console connection, performance and search opportunities"),
         (name = "jobs", description = "Background jobs"),
         (name = "audit", description = "Audit log"),
         (name = "admin", description = "Platform administration"),
@@ -63,6 +64,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .merge(routes::crawls::router())
         .merge(routes::findings::router())
         .merge(routes::monitoring::router())
+        .merge(routes::search::router())
         .merge(routes::jobs::router())
         .merge(routes::audit::router())
 }

@@ -1,5 +1,5 @@
 //! `ops.dispatch` (every minute): queues due monitor checks and scheduled
-//! crawls, and sends reminders for unacknowledged critical incidents.
+//! crawls and daily Search Console syncs, and sends reminders for unacknowledged critical incidents.
 //! `monitor.check`: runs one monitor and turns state changes into
 //! incidents and recoveries.
 
@@ -57,13 +57,32 @@ impl JobHandler for Dispatch {
             }
         }
 
+        let mut syncs = 0;
+        for (property_id, org) in seo_db::search::due_syncs(&mut conn, 50)
+            .await
+            .map_err(db_err)?
+        {
+            seo_job_engine::queue::enqueue(
+                &mut conn,
+                &crate::search::sync_job(org, property_id, "scheduled"),
+            )
+            .await
+            .map_err(db_err)?;
+            syncs += 1;
+        }
+        seo_db::search::prune_oauth_states(&mut conn)
+            .await
+            .map_err(db_err)?;
+
         let reminders = seo_db::incidents::claim_reminders(&mut conn)
             .await
             .map_err(db_err)?;
         for inc in &reminders {
             alerts::notify(&mut conn, &self.deps, inc, "reminder").await?;
         }
-        Ok(json!({"monitors": due.len(), "crawls": crawls_started, "reminders": reminders.len()}))
+        Ok(
+            json!({"monitors": due.len(), "crawls": crawls_started, "search_syncs": syncs, "reminders": reminders.len()}),
+        )
     }
 }
 

@@ -2704,6 +2704,7 @@ dependencies = [
  "seo-crawler",
  "seo-db",
  "seo-fetch",
+ "seo-google",
  "seo-job-engine",
  "seo-monitoring",
  "seo-notify",
@@ -2849,6 +2850,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "seo-google"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "rand 0.8.8",
+ "seo-core",
+ "seo-fetch",
+ "seo-google",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "seo-job-engine"
 version = "0.1.0"
 dependencies = [
@@ -2986,14 +3007,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "chrono",
  "metrics",
  "rustls",
  "seo-agent-protocol",
  "seo-audit",
  "seo-config",
+ "seo-core",
  "seo-crawler",
  "seo-db",
  "seo-fetch",
+ "seo-google",
  "seo-job-engine",
  "seo-monitoring",
  "seo-notify",

@@ -398,6 +398,63 @@ pub fn render(r: &SiteReport) -> String {
         h.push_str("</table>");
     }
 
+    // Search (observed Search Console data)
+    if let Some(sr) = &r.search {
+        let _ = write!(
+            h,
+            "<h2>Google Search performance</h2><p class=\"muted small\">Observed data from {} for {} · {} to {}, compared with {} to {}.</p>",
+            escape(&sr.source),
+            escape(&sr.site_url),
+            sr.period_start,
+            sr.period_end,
+            sr.previous_start,
+            sr.previous_end
+        );
+        h.push_str("<table><tr><th></th><th class=\"n\">Clicks</th><th class=\"n\">Impressions</th><th class=\"n\">Click-through</th><th class=\"n\">Avg. position</th></tr>");
+        for (label, t) in [
+            ("This period", &sr.current),
+            ("Previous period", &sr.previous),
+        ] {
+            let _ = write!(
+                h,
+                "<tr><td>{label}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td></tr>",
+                t.clicks,
+                t.impressions,
+                t.ctr.map(|c| format!("{:.2}%", c * 100.0)).unwrap_or_else(|| "–".into()),
+                t.position.map(|p| format!("{p:.1}")).unwrap_or_else(|| "–".into())
+            );
+        }
+        h.push_str("</table>");
+        if !sr.opportunities.is_empty() {
+            h.push_str("<h3>Search opportunities</h3><table><tr><th>Opportunity</th><th>Page / search</th><th>What to do</th></tr>");
+            for o in &sr.opportunities {
+                let mut target = String::new();
+                if let Some(q) = &o.query {
+                    let _ = write!(target, "“{}”", escape(q));
+                }
+                if let Some(p) = &o.page {
+                    if !target.is_empty() {
+                        target.push_str("<br>");
+                    }
+                    target.push_str(&link(p));
+                }
+                let _ = write!(
+                    h,
+                    "<tr><td>{}</td><td class=\"small\">{}</td><td class=\"small\">{}</td></tr>",
+                    escape(&o.title),
+                    target,
+                    escape(&o.recommendation)
+                );
+            }
+            h.push_str("</table>");
+        }
+        h.push_str("<ul class=\"small muted\">");
+        for n in &sr.notes {
+            let _ = write!(h, "<li>{}</li>", escape(n));
+        }
+        h.push_str("</ul>");
+    }
+
     // Monitoring
     let m = &r.monitoring;
     h.push_str("<h2>Availability monitoring</h2>");
@@ -469,7 +526,7 @@ pub fn render(r: &SiteReport) -> String {
          <li><b>Type</b>: <i>error</i> = confirmed technical fault; <i>best practice</i> = widely accepted recommendation; \
          <i>heuristic</i> = inference that can be wrong; <i>experimental</i> = idea worth testing.</li>\
          <li>An issue counts as <b>fixed</b> only when a later crawl confirms it is gone. If it returns, it is reported as <b>came back</b>.</li>\
-         <li>Numbers come only from this platform's crawls and monitors. No traffic, ranking or third-party data is used or estimated.</li></ul>",
+         <li>Technical findings come only from this platform's crawls and monitors. Search figures, when shown, are observed Google Search Console data for the stated period. Nothing is estimated.</li></ul>",
     );
     h.push_str("</body></html>");
     h

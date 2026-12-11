@@ -9,6 +9,7 @@ pub mod hierarchy;
 pub mod jobs;
 pub mod monitoring;
 pub mod orgs;
+pub mod search;
 
 use seo_core::Page;
 use seo_db::audit::{Actor, AuditEntry};

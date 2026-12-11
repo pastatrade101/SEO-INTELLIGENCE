@@ -339,6 +339,59 @@
         ]
       }
     },
+    "/api/v1/integrations/google/callback": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Google redirects the browser here after the user decides. The `state`\nvalue (single use, 10 minutes) identifies the request; the code is\nstored encrypted and exchanged by a background job.",
+        "operationId": "oauth_callback",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Set by Google when the user declined or an error occurred.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "HTML page: connection is being verified"
+          },
+          "400": {
+            "description": "HTML page: link invalid, expired or declined"
+          }
+        }
+      }
+    },
     "/api/v1/orgs": {
       "get": {
         "tags": [
@@ -1401,6 +1454,235 @@
             "description": ""
           },
           "422": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/google/connections": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "operationId": "list_connections",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GoogleConnection"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/google/connections/authorize": {
+      "post": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Start connecting a Google account (read-only Search Console access).",
+        "operationId": "authorize",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Google integration not configured"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/google/connections/{connection_id}": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "operationId": "get_connection",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleConnection"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Removes the connection, its stored refresh token, the properties linked\nthrough it and their synchronized data. To also revoke the platform's\naccess at Google, remove it in the Google account's security settings.",
+        "operationId": "delete_connection",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/google/connections/{connection_id}/refresh-sites": {
+      "post": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Re-list the Search Console properties the Google account can read.",
+        "operationId": "refresh_sites",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
             "description": ""
           }
         },
@@ -2924,6 +3206,67 @@
         ]
       }
     },
+    "/api/v1/orgs/{org_id}/search-opportunities/{opportunity_id}": {
+      "patch": {
+        "tags": [
+          "search"
+        ],
+        "operationId": "update_opportunity",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "opportunity_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSearchOpportunity"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchOpportunity"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/orgs/{org_id}/snapshots/{snapshot_id}": {
       "get": {
         "tags": [
@@ -4269,6 +4612,389 @@
         ]
       }
     },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/search-console": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "operationId": "get_search_console",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchConsoleStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No property linked"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Link a website to a Search Console property and start the first sync.",
+        "operationId": "link_property",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkProperty"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GscProperty"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Unlink the property and delete its synchronized data. Search\nopportunities already detected are kept with their status.",
+        "operationId": "unlink_property",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/search-console/sync": {
+      "post": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Sync now (normally daily). Fetches final data for new days and\nre-checks the last three.",
+        "operationId": "start_sync",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/search/opportunities": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Search opportunities found in Search Console data. Each states the\nnumbers it is based on and the comparison baseline (always this site's\nown data). They are heuristics: where to look, not guaranteed results.",
+        "operationId": "list_opportunities",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "`open`, `dismissed`, `done` or `expired`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "e.g. `low_ctr`, `near_first_page`, `declining_page`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`score` (default: highest estimated impact first, open only, up to\n`limit`) or `detected` (cursor-paginated in detection order).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "Page size, 1-200 (default 50).",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "path",
+            "description": "Opaque cursor from a previous page's `next_cursor`.",
+            "required": true,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paged_SearchOpportunity"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/search/performance": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Observed Google Search performance from Search Console (clicks,\nimpressions, click-through rate, position), compared with the previous\nperiod of the same length.",
+        "operationId": "performance",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "SearchPeriod length in days, 7-180 (default 28).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Rows per breakdown, 1-100 (default 25).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchPerformance"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No property linked or no data yet"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/orgs/{org_id}/workspaces": {
       "get": {
         "tags": [
@@ -4631,6 +5357,43 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "AuthorizeRequest": {
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "A name for this Google account connection (1-200 characters)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AuthorizeResponse": {
+        "type": "object",
+        "required": [
+          "authorization_url",
+          "expires_at",
+          "scopes"
+        ],
+        "properties": {
+          "authorization_url": {
+            "type": "string",
+            "description": "Send the user's browser here. Google asks them to sign in and allow\nread-only Search Console access, then redirects back to the platform."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -6055,6 +6818,205 @@
           }
         }
       },
+      "GoogleConnection": {
+        "type": "object",
+        "required": [
+          "id",
+          "organization_id",
+          "label",
+          "status",
+          "scopes",
+          "available_sites",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "available_sites": {
+            "type": "object",
+            "description": "Search Console properties the Google account can read:\n`[{\"site_url\": ..., \"permission_level\": ...}]`."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "organization_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sites_refreshed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending` (being verified), `active`, `needs_reauth` (Google no longer\naccepts the authorization; reconnect) or `failed`."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "GscProperty": {
+        "type": "object",
+        "required": [
+          "id",
+          "organization_id",
+          "website_id",
+          "connection_id",
+          "site_url",
+          "sync_enabled",
+          "history_days",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "history_days": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_sync_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_sync_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "organization_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "site_url": {
+            "type": "string"
+          },
+          "sync_enabled": {
+            "type": "boolean"
+          },
+          "synced_through": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Last date (inclusive) for which final data is stored."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "website_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "GscSitemap": {
+        "type": "object",
+        "required": [
+          "path",
+          "contents",
+          "fetched_at"
+        ],
+        "properties": {
+          "contents": {
+            "type": "object"
+          },
+          "errors": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "is_pending": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "is_sitemaps_index": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "last_downloaded": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_submitted": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "path": {
+            "type": "string"
+          },
+          "warnings": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "HeartbeatRequest": {
         "type": "object",
         "required": [
@@ -6521,6 +7483,39 @@
             "format": "uuid"
           }
         }
+      },
+      "LinkProperty": {
+        "type": "object",
+        "required": [
+          "connection_id",
+          "site_url"
+        ],
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "history_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Days of history to import on the first sync, 7-480 (default 90)."
+          },
+          "site_url": {
+            "type": "string",
+            "description": "The property as Search Console names it, from the connection's\n`available_sites` (`sc-domain:example.com` or `https://www.example.com/`)."
+          },
+          "sync_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Daily automatic sync (default true)."
+          }
+        },
+        "additionalProperties": false
       },
       "LinkStructure": {
         "type": "object",
@@ -8348,6 +9343,102 @@
           }
         }
       },
+      "Paged_SearchOpportunity": {
+        "type": "object",
+        "description": "JSON page envelope (documented generically in OpenAPI).",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "website_id",
+                "kind",
+                "title",
+                "recommendation",
+                "evidence",
+                "score",
+                "period_start",
+                "period_end",
+                "status",
+                "first_detected_at",
+                "last_detected_at"
+              ],
+              "properties": {
+                "evidence": {
+                  "type": "object",
+                  "description": "Observed numbers, the comparison baseline, and `score_basis`."
+                },
+                "first_detected_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "kind": {
+                  "type": "string",
+                  "description": "`low_ctr`, `near_first_page`, `declining_page`, `emerging_query`,\n`cannibalization`, `content_refresh` or `device_gap`."
+                },
+                "last_detected_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "page": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "period_end": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "period_start": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "query": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "recommendation": {
+                  "type": "string"
+                },
+                "score": {
+                  "type": "number",
+                  "format": "double"
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`open`, `dismissed`, `done` or `expired` (no longer detected)."
+                },
+                "title": {
+                  "type": "string"
+                },
+                "website_id": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to fetch the next page; absent on the last page."
+          }
+        }
+      },
       "Paged_Website": {
         "type": "object",
         "description": "JSON page envelope (documented generically in OpenAPI).",
@@ -8559,6 +9650,18 @@
           }
         }
       },
+      "QueuedJob": {
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "ResolveIncident": {
         "type": "object",
         "required": [
@@ -8631,6 +9734,437 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "SearchBreakdownRow": {
+        "type": "object",
+        "required": [
+          "key",
+          "current",
+          "previous",
+          "change"
+        ],
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/SearchChange"
+          },
+          "current": {
+            "$ref": "#/components/schemas/SearchMetrics"
+          },
+          "key": {
+            "type": "string",
+            "description": "The page URL, query, country code, device or search appearance."
+          },
+          "previous": {
+            "$ref": "#/components/schemas/SearchMetrics"
+          }
+        }
+      },
+      "SearchChange": {
+        "type": "object",
+        "properties": {
+          "clicks_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Percentage change in clicks; absent when the previous period had none."
+          },
+          "ctr_points": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Difference in click-through rate, in percentage points."
+          },
+          "impressions_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "position_delta": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Difference in average position (negative = better)."
+          }
+        }
+      },
+      "SearchConsoleStatus": {
+        "type": "object",
+        "required": [
+          "property",
+          "connection_status",
+          "recent_syncs",
+          "sitemaps"
+        ],
+        "properties": {
+          "connection_status": {
+            "type": "string"
+          },
+          "latest_data_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Last date with stored data."
+          },
+          "property": {
+            "$ref": "#/components/schemas/GscProperty"
+          },
+          "recent_syncs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncRun"
+            },
+            "description": "Most recent syncs, newest first."
+          },
+          "sitemaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GscSitemap"
+            },
+            "description": "Sitemaps as Search Console reports them."
+          }
+        }
+      },
+      "SearchDay": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SearchMetrics"
+          },
+          {
+            "type": "object",
+            "required": [
+              "date"
+            ],
+            "properties": {
+              "date": {
+                "type": "string",
+                "format": "date"
+              }
+            }
+          }
+        ]
+      },
+      "SearchMetrics": {
+        "type": "object",
+        "required": [
+          "clicks",
+          "impressions"
+        ],
+        "properties": {
+          "clicks": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ctr": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "clicks ÷ impressions; absent without impressions."
+          },
+          "impressions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "position": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Impression-weighted average position (1 = top); absent without impressions."
+          }
+        }
+      },
+      "SearchOpportunity": {
+        "type": "object",
+        "required": [
+          "id",
+          "website_id",
+          "kind",
+          "title",
+          "recommendation",
+          "evidence",
+          "score",
+          "period_start",
+          "period_end",
+          "status",
+          "first_detected_at",
+          "last_detected_at"
+        ],
+        "properties": {
+          "evidence": {
+            "type": "object",
+            "description": "Observed numbers, the comparison baseline, and `score_basis`."
+          },
+          "first_detected_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`low_ctr`, `near_first_page`, `declining_page`, `emerging_query`,\n`cannibalization`, `content_refresh` or `device_gap`."
+          },
+          "last_detected_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "page": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "period_end": {
+            "type": "string",
+            "format": "date"
+          },
+          "period_start": {
+            "type": "string",
+            "format": "date"
+          },
+          "query": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recommendation": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number",
+            "format": "double"
+          },
+          "status": {
+            "type": "string",
+            "description": "`open`, `dismissed`, `done` or `expired` (no longer detected)."
+          },
+          "title": {
+            "type": "string"
+          },
+          "website_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "SearchPerformance": {
+        "type": "object",
+        "required": [
+          "site_url",
+          "period",
+          "previous_period",
+          "totals",
+          "previous_totals",
+          "change",
+          "daily",
+          "top_pages",
+          "top_queries",
+          "countries",
+          "devices",
+          "search_appearance",
+          "notes"
+        ],
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/SearchChange"
+          },
+          "countries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchBreakdownRow"
+            }
+          },
+          "daily": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchDay"
+            }
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchBreakdownRow"
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "How to read these numbers (data delay, anonymized queries, sampling)."
+          },
+          "period": {
+            "$ref": "#/components/schemas/SearchPeriod",
+            "description": "The current period ends at the last day with final data."
+          },
+          "previous_period": {
+            "$ref": "#/components/schemas/SearchPeriod",
+            "description": "The same number of days immediately before."
+          },
+          "previous_totals": {
+            "$ref": "#/components/schemas/SearchMetrics"
+          },
+          "search_appearance": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchBreakdownRow"
+            }
+          },
+          "site_url": {
+            "type": "string"
+          },
+          "top_pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchBreakdownRow"
+            }
+          },
+          "top_queries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchBreakdownRow"
+            }
+          },
+          "totals": {
+            "$ref": "#/components/schemas/SearchMetrics"
+          }
+        }
+      },
+      "SearchPeriod": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "type": "string",
+            "format": "date"
+          },
+          "start": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      },
+      "SearchSection": {
+        "type": "object",
+        "required": [
+          "source",
+          "site_url",
+          "period_start",
+          "period_end",
+          "previous_start",
+          "previous_end",
+          "current",
+          "previous",
+          "opportunities",
+          "notes"
+        ],
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/SearchTotals"
+          },
+          "last_sync_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_sync_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "opportunities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchOpportunity"
+            },
+            "description": "Open search opportunities, highest estimated impact first (at most 10)."
+          },
+          "period_end": {
+            "type": "string",
+            "format": "date"
+          },
+          "period_start": {
+            "type": "string",
+            "format": "date"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/SearchTotals"
+          },
+          "previous_end": {
+            "type": "string",
+            "format": "date"
+          },
+          "previous_start": {
+            "type": "string",
+            "format": "date"
+          },
+          "site_url": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "Always \"Google Search Console\": observed data, not estimates."
+          }
+        }
+      },
+      "SearchTotals": {
+        "type": "object",
+        "required": [
+          "clicks",
+          "impressions"
+        ],
+        "properties": {
+          "clicks": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ctr": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "impressions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "position": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
           }
         }
       },
@@ -8751,6 +10285,17 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "search": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SearchSection",
+                "description": "Observed Google Search performance and search opportunities; absent\nwhen no Search Console property is linked or no data is stored yet."
+              }
+            ]
           },
           "summary": {
             "$ref": "#/components/schemas/Summary"
@@ -8946,6 +10491,70 @@
             ],
             "format": "double",
             "description": "Share of checked pages with no open critical or high finding (0-1).\nA transparent ratio, not a score: it says nothing about rankings."
+          }
+        }
+      },
+      "SyncRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "property_id",
+          "status",
+          "rows_stored",
+          "api_calls",
+          "started_at"
+        ],
+        "properties": {
+          "api_calls": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "date_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "date_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "property_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rows_stored": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "description": "`running`, `succeeded` or `failed`."
           }
         }
       },
@@ -9167,6 +10776,19 @@
             ]
           }
         }
+      },
+      "UpdateSearchOpportunity": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "`open`, `dismissed` (not relevant) or `done` (acted on)."
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateWebsite": {
         "type": "object",
@@ -9575,6 +11197,10 @@
     {
       "name": "monitoring",
       "description": "Monitors, incidents, notification channels and maintenance windows"
+    },
+    {
+      "name": "search",
+      "description": "Google Search Console connection, performance and search opportunities"
     },
     {
       "name": "jobs",

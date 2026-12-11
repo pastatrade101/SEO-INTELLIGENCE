@@ -191,6 +191,8 @@ pub struct ApiConfig {
     pub trust_forwarded_for: bool,
     /// E-mail notification channels can only be created when SMTP is set.
     pub email_enabled: bool,
+    /// Google OAuth (Search Console, GA4); `None` when not configured.
+    pub google: Option<GoogleOAuthConfig>,
 }
 
 pub fn log_format(src: &dyn Source) -> Result<LogFormat, ConfigError> {
@@ -246,6 +248,7 @@ impl ApiConfig {
             agent_rate_per_minute: parsed(src, "SEO_AGENT_RATE_PER_MINUTE", 600u32)?,
             trust_forwarded_for: parsed(src, "SEO_TRUST_FORWARDED_FOR", false)?,
             email_enabled: SmtpConfig::load(src)?.is_some(),
+            google: GoogleOAuthConfig::load(src)?,
         })
     }
 }
@@ -270,6 +273,7 @@ pub struct WorkerConfig {
     /// Completed crawls per website whose link data is kept.
     pub crawl_history_keep: i64,
     pub monitor_check_retention_days: i64,
+    pub google: Option<GoogleOAuthConfig>,
 }
 
 impl WorkerConfig {
@@ -316,6 +320,7 @@ impl WorkerConfig {
             crawl_history_keep: parsed(src, "SEO_CRAWL_HISTORY_KEEP", 10i64)?.max(1),
             monitor_check_retention_days: parsed(src, "SEO_MONITOR_CHECK_RETENTION_DAYS", 90i64)?
                 .max(1),
+            google: GoogleOAuthConfig::load(src)?,
         })
     }
 }
@@ -464,6 +469,47 @@ fn is_cidr(s: &str) -> bool {
         Ok(std::net::IpAddr::V4(_)) => len <= 32,
         Ok(std::net::IpAddr::V6(_)) => len <= 128,
         Err(_) => false,
+    }
+}
+
+/// Google OAuth client for Search Console and GA4 (`SEO_GOOGLE_CLIENT_ID`,
+/// `SEO_GOOGLE_CLIENT_SECRET`, `SEO_GOOGLE_REDIRECT_URI`): all or none. The
+/// redirect URI is the API's `/api/v1/integrations/google/callback` on the
+/// public host, registered in the Google Cloud console.
+#[derive(Debug, Clone)]
+pub struct GoogleOAuthConfig {
+    pub client_id: String,
+    pub client_secret: seo_core::Secret<String>,
+    pub redirect_uri: String,
+}
+
+impl GoogleOAuthConfig {
+    pub fn load(src: &dyn Source) -> Result<Option<Self>, ConfigError> {
+        let id = src.get("SEO_GOOGLE_CLIENT_ID").filter(|s| !s.is_empty());
+        let secret = src
+            .get("SEO_GOOGLE_CLIENT_SECRET")
+            .filter(|s| !s.is_empty());
+        let redirect = src.get("SEO_GOOGLE_REDIRECT_URI").filter(|s| !s.is_empty());
+        match (id, secret, redirect) {
+            (None, None, None) => Ok(None),
+            (Some(client_id), Some(secret), Some(redirect_uri)) => {
+                if !redirect_uri.starts_with("https://") && !redirect_uri.starts_with("http://localhost") {
+                    return Err(ConfigError::Invalid(
+                        "SEO_GOOGLE_REDIRECT_URI",
+                        "must be https:// (or http://localhost for development)".into(),
+                    ));
+                }
+                Ok(Some(Self {
+                    client_id,
+                    client_secret: seo_core::Secret::new(secret),
+                    redirect_uri,
+                }))
+            }
+            _ => Err(ConfigError::Invalid(
+                "SEO_GOOGLE_CLIENT_ID",
+                "set SEO_GOOGLE_CLIENT_ID, SEO_GOOGLE_CLIENT_SECRET and SEO_GOOGLE_REDIRECT_URI together, or none".into(),
+            )),
+        }
     }
 }
 
