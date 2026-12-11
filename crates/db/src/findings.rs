@@ -416,6 +416,30 @@ pub async fn open_counts(tx: &mut TenantTx, website_id: Uuid) -> DbResult<Vec<Se
     .await?)
 }
 
+/// Open findings per severity as a JSON object (`{"critical": 1, ...}`,
+/// every severity present), for trend snapshots taken after each crawl.
+pub async fn open_counts_snapshot(
+    conn: &mut PgConnection,
+    website_id: Uuid,
+) -> DbResult<serde_json::Value> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT severity, count(*) FROM findings WHERE website_id = $1 AND status = 'open' GROUP BY severity",
+    )
+    .bind(website_id)
+    .fetch_all(conn)
+    .await?;
+    let mut m = serde_json::Map::new();
+    for s in ["critical", "high", "medium", "low", "info"] {
+        let n = rows
+            .iter()
+            .find(|(k, _)| k == s)
+            .map(|(_, n)| *n)
+            .unwrap_or(0);
+        m.insert(s.into(), n.into());
+    }
+    Ok(serde_json::Value::Object(m))
+}
+
 // -------------------------------------------------------- link opportunities
 
 #[derive(Debug, Clone)]

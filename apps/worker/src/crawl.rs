@@ -313,6 +313,7 @@ pub async fn analyse_crawl(
         "regressed": rec.regressed,
         "resolved": rec.resolved,
         "still_open": rec.still_open,
+        "open_by_severity": findings::open_counts_snapshot(conn, crawl.website_id).await.map_err(db_err)?,
     });
     store::set_analysis(conn, crawl.id, &summary)
         .await

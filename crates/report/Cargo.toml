@@ -1,0 +1,22 @@
+[package]
+name = "seo-report"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Website report: assembled from stored crawl, finding and monitoring data; rendered as JSON, HTML or Markdown"
+
+[dependencies]
+seo-core.workspace = true
+seo-db.workspace = true
+seo-audit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+utoipa.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

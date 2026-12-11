@@ -19,6 +19,7 @@ members = [
     "crates/audit",
     "crates/monitoring",
     "crates/notify",
+    "crates/report",
 ]
 
 [workspace.package]
@@ -44,6 +45,7 @@ seo-crawler = { path = "crates/crawler" }
 seo-audit = { path = "crates/audit" }
 seo-monitoring = { path = "crates/monitoring" }
 seo-notify = { path = "crates/notify" }
+seo-report = { path = "crates/report" }
 seo-worker = { path = "apps/worker" }
 
 anyhow = "1"

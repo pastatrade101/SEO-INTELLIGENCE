@@ -29,6 +29,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(get_finding, update_finding))
         .routes(routes!(action_plan))
         .routes(routes!(website_report))
+        .routes(routes!(full_report))
         .routes(routes!(list_opportunities))
         .routes(routes!(update_opportunity))
 }
@@ -189,7 +190,9 @@ async fn action_plan(
     a.require(Permission::ProjectsRead)?;
     let limit = i64::from(q.limit.unwrap_or(20).clamp(1, 100));
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
-    Ok(Json(store::action_plan(&mut tx, website_id, limit).await?))
+    let mut plan = store::action_plan(&mut tx, website_id, limit).await?;
+    seo_report::name_actions(&mut plan);
+    Ok(Json(plan))
 }
 
 /// One-page overview of a website's health for its owner.
@@ -223,7 +226,8 @@ async fn website_report(
     let latest_crawl = crawls::latest_crawl(tx.conn(), website_id).await?;
     let last_analysed_crawl = crawls::latest_analysed_crawl(tx.conn(), website_id).await?;
     let open_by_severity = store::open_counts(&mut tx, website_id).await?;
-    let top_actions = store::action_plan(&mut tx, website_id, 10).await?;
+    let mut top_actions = store::action_plan(&mut tx, website_id, 10).await?;
+    seo_report::name_actions(&mut top_actions);
     let basis = match &last_analysed_crawl {
         Some(c) => format!(
             "Findings come from the crawl of {} ({} pages fetched){}. They are checks of what the crawler \
@@ -313,4 +317,98 @@ async fn update_opportunity(
     .await?;
     tx.commit().await?;
     Ok(Json(o))
+}
+
+#[derive(Deserialize, IntoParams)]
+pub struct FullReportQuery {
+    /// `json` (default), `html` (self-contained, printable) or `markdown`.
+    pub format: Option<String>,
+    /// html/markdown: send as a file download.
+    #[serde(default)]
+    pub download: bool,
+}
+
+/// Locks the HTML report down: no scripts, no remote loads, no forms, no
+/// framing. Crawled text in it is untrusted.
+const REPORT_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; \
+                          form-action 'none'; frame-ancestors 'none'; sandbox allow-popups allow-popups-to-escape-sandbox";
+
+/// The complete website report: summary and headline, basis and
+/// limitations, ranked action plan and quick wins, changes since the
+/// previous crawl, issues by area, worst pages, crawl coverage and response
+/// times, internal linking and suggestions, monitoring and incidents, trend.
+/// Built from stored data only; generating it fetches nothing.
+#[utoipa::path(get, path = "/api/v1/orgs/{org_id}/websites/{website_id}/report/full", tag = "findings",
+    security(("session" = [])), params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path), FullReportQuery),
+    responses((status = 200, body = seo_report::SiteReport, description = "JSON, or text/html / text/markdown per `format`"),
+              (status = 404)))]
+async fn full_report(
+    State(s): State<AppState>,
+    Org(a): Org,
+    path: Path<(Uuid, Uuid)>,
+    Query(q): Query<FullReportQuery>,
+) -> ApiResult<axum::response::Response> {
+    use axum::http::header;
+    use axum::response::IntoResponse;
+    let Path((_, website_id)) = path;
+    a.require(Permission::ProjectsRead)?;
+    let format = q.format.as_deref().unwrap_or("json");
+    if !matches!(format, "json" | "html" | "markdown") {
+        return Err(ApiError::BadRequest(
+            "format must be json, html or markdown".into(),
+        ));
+    }
+    let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
+    let report = seo_report::generate(&mut tx, website_id, chrono::Utc::now()).await?;
+    drop(tx);
+    let file = |ext: &str| {
+        let domain: String = report
+            .website
+            .primary_domain
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        format!(
+            "attachment; filename=\"seo-report-{domain}-{}.{ext}\"",
+            report.generated_at.format("%Y%m%d")
+        )
+    };
+    Ok(match format {
+        "html" => {
+            let mut res = (
+                [
+                    (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+                    (header::CONTENT_SECURITY_POLICY, REPORT_CSP.to_string()),
+                ],
+                seo_report::html::render(&report),
+            )
+                .into_response();
+            if q.download {
+                if let Ok(v) = file("html").parse() {
+                    res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+                }
+            }
+            res
+        }
+        "markdown" => {
+            let mut res = (
+                [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+                seo_report::markdown::render(&report),
+            )
+                .into_response();
+            if q.download {
+                if let Ok(v) = file("md").parse() {
+                    res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+                }
+            }
+            res
+        }
+        _ => Json(report).into_response(),
+    })
 }

@@ -4199,6 +4199,76 @@
         ]
       }
     },
+    "/api/v1/orgs/{org_id}/websites/{website_id}/report/full": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "The complete website report: summary and headline, basis and\nlimitations, ranked action plan and quick wins, changes since the\nprevious crawl, issues by area, worst pages, crawl coverage and response\ntimes, internal linking and suggestions, monitoring and incidents, trend.\nBuilt from stored data only; generating it fetches nothing.",
+        "operationId": "full_report",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "`json` (default), `html` (self-contained, printable) or `markdown`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "description": "html/markdown: send as a file download.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON, or text/html / text/markdown per `format`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteReport"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/orgs/{org_id}/workspaces": {
       "get": {
         "tags": [
@@ -4564,6 +4634,58 @@
           }
         }
       },
+      "Basis": {
+        "type": "object",
+        "required": [
+          "statement",
+          "complete",
+          "limitations"
+        ],
+        "properties": {
+          "complete": {
+            "type": "boolean",
+            "description": "True when the latest analysed crawl visited every URL it found."
+          },
+          "crawl": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CrawlInfo"
+              }
+            ]
+          },
+          "limitations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the reader should keep in mind when reading the numbers."
+          },
+          "statement": {
+            "type": "string",
+            "description": "One sentence on what the report is based on."
+          }
+        }
+      },
+      "Bucket": {
+        "type": "object",
+        "description": "Count of crawled URLs per HTTP status class (`2xx`, `3xx`, `4xx`, `5xx`)\nor `failed` when no response was received.",
+        "required": [
+          "key",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "key": {
+            "type": "string"
+          }
+        }
+      },
       "CancelOutcome": {
         "type": "string",
         "enum": [
@@ -4636,6 +4758,56 @@
           "low",
           "high"
         ]
+      },
+      "CategorySummary": {
+        "type": "object",
+        "required": [
+          "category",
+          "label",
+          "open",
+          "rules"
+        ],
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable category name."
+          },
+          "open": {
+            "$ref": "#/components/schemas/SeverityTotals"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuleSummary"
+            },
+            "description": "Rules with open findings in this category, most severe first."
+          }
+        }
+      },
+      "ChangeCounts": {
+        "type": "object",
+        "required": [
+          "opened",
+          "resolved",
+          "regressed"
+        ],
+        "properties": {
+          "opened": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "regressed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "resolved": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "Channel": {
         "type": "object",
@@ -4715,6 +4887,86 @@
           "workspace_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "Coverage": {
+        "type": "object",
+        "required": [
+          "status_classes",
+          "skipped",
+          "counts",
+          "depth",
+          "timing"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/CoverageCounts"
+          },
+          "depth": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            }
+          },
+          "status_classes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            }
+          },
+          "timing": {
+            "$ref": "#/components/schemas/Timing"
+          }
+        }
+      },
+      "CoverageCounts": {
+        "type": "object",
+        "required": [
+          "html_ok",
+          "indexable",
+          "non_indexable",
+          "in_sitemap",
+          "indexable_not_in_sitemap",
+          "not_modified",
+          "changed"
+        ],
+        "properties": {
+          "changed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "html_ok": {
+            "type": "integer",
+            "format": "int64",
+            "description": "URLs fetched with a 2xx HTML response."
+          },
+          "in_sitemap": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "indexable": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "indexable_not_in_sitemap": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Indexable pages that are not listed in any sitemap."
+          },
+          "non_indexable": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "not_modified": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -4897,6 +5149,83 @@
           }
         },
         "additionalProperties": false
+      },
+      "CrawlInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "trigger",
+          "start_url",
+          "pages_discovered",
+          "pages_crawled",
+          "pages_failed",
+          "pages_skipped",
+          "pages_not_modified",
+          "pages_changed"
+        ],
+        "properties": {
+          "duration_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pages_changed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages_crawled": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages_discovered": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages_failed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages_not_modified": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pages_skipped": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "start_url": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "stop_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trigger": {
+            "type": "string"
+          }
+        }
       },
       "CrawlPage": {
         "type": "object",
@@ -5592,6 +5921,42 @@
           }
         }
       },
+      "FindingChange": {
+        "type": "object",
+        "description": "A finding that changed state in a given crawl.",
+        "required": [
+          "finding_id",
+          "kind",
+          "rule_id",
+          "severity",
+          "title"
+        ],
+        "properties": {
+          "finding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`opened`, `resolved` or `regressed`."
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "FindingDetail": {
         "allOf": [
           {
@@ -5656,6 +6021,40 @@
           }
         }
       },
+      "FindingsSection": {
+        "type": "object",
+        "required": [
+          "open_by_severity",
+          "by_category",
+          "by_classification",
+          "by_status"
+        ],
+        "properties": {
+          "by_category": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CategorySummary"
+            }
+          },
+          "by_classification": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            },
+            "description": "Open findings per classification (error, best_practice, heuristic, experimental)."
+          },
+          "by_status": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            },
+            "description": "All findings of the website per status (open, resolved, ignored)."
+          },
+          "open_by_severity": {
+            "$ref": "#/components/schemas/SeverityTotals"
+          }
+        }
+      },
       "HeartbeatRequest": {
         "type": "object",
         "required": [
@@ -5693,6 +6092,39 @@
           "server_time": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "ImportantPage": {
+        "type": "object",
+        "required": [
+          "page_id",
+          "url",
+          "pagerank",
+          "depth"
+        ],
+        "properties": {
+          "depth": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "inlinks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "page_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pagerank": {
+            "type": "number",
+            "format": "double"
+          },
+          "url": {
+            "type": "string"
           }
         }
       },
@@ -5846,6 +6278,42 @@
             "type": "string"
           },
           "message": {
+            "type": "string"
+          }
+        }
+      },
+      "IncidentSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "severity",
+          "status",
+          "opened_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "opened_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resolved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
             "type": "string"
           }
         }
@@ -6051,6 +6519,41 @@
           "website_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "LinkStructure": {
+        "type": "object",
+        "required": [
+          "top_pages",
+          "orphan_pages",
+          "deep_pages",
+          "suggestions"
+        ],
+        "properties": {
+          "deep_pages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Pages more than three clicks from the start page."
+          },
+          "orphan_pages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Indexable pages that no crawled page links to."
+          },
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkOpportunity"
+            },
+            "description": "Best open internal link suggestions (at most 10)."
+          },
+          "top_pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportantPage"
+            },
+            "description": "Pages receiving the most internal link equity (PageRank, at most 10)."
           }
         }
       },
@@ -6303,6 +6806,80 @@
           }
         }
       },
+      "MonitorStatus": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "target",
+          "state",
+          "enabled",
+          "checks_30d"
+        ],
+        "properties": {
+          "checks_30d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "up_ratio_30d": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Share of checks in the last 30 days whose outcome was `up`."
+          }
+        }
+      },
+      "MonitoringSection": {
+        "type": "object",
+        "required": [
+          "monitors",
+          "incidents"
+        ],
+        "properties": {
+          "incidents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IncidentSummary"
+            },
+            "description": "Active incidents and those resolved in the last 30 days."
+          },
+          "monitors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorStatus"
+            }
+          }
+        }
+      },
       "Notification": {
         "type": "object",
         "required": [
@@ -6452,6 +7029,44 @@
           },
           "slug": {
             "type": "string"
+          }
+        }
+      },
+      "PageIssues": {
+        "type": "object",
+        "description": "Pages ranked by the weight of their open findings.",
+        "required": [
+          "page_id",
+          "url",
+          "open_findings",
+          "critical",
+          "high",
+          "weight"
+        ],
+        "properties": {
+          "critical": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "high": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "open_findings": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "page_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "url": {
+            "type": "string"
+          },
+          "weight": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sum of severity weights (critical 16, high 8, medium 4, low 2, info 1)."
           }
         }
       },
@@ -7991,6 +8606,34 @@
           }
         }
       },
+      "RuleSummary": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "title",
+          "severity",
+          "classification",
+          "affected"
+        ],
+        "properties": {
+          "affected": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "classification": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "SeverityCount": {
         "type": "object",
         "required": [
@@ -8004,6 +8647,130 @@
           },
           "severity": {
             "type": "string"
+          }
+        }
+      },
+      "SeverityTotals": {
+        "type": "object",
+        "required": [
+          "critical",
+          "high",
+          "medium",
+          "low",
+          "info"
+        ],
+        "properties": {
+          "critical": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "high": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "info": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "low": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "medium": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "SiteReport": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "generated_at",
+          "website",
+          "basis",
+          "summary",
+          "findings",
+          "action_plan",
+          "quick_wins",
+          "changes",
+          "worst_pages",
+          "link_structure",
+          "monitoring",
+          "trend"
+        ],
+        "properties": {
+          "action_plan": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionItem"
+            },
+            "description": "Fixes ranked by value for effort (highest first, at most 15)."
+          },
+          "basis": {
+            "$ref": "#/components/schemas/Basis"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingChange"
+            },
+            "description": "Findings opened, resolved or regressed by the latest analysed crawl."
+          },
+          "coverage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Coverage"
+              }
+            ]
+          },
+          "findings": {
+            "$ref": "#/components/schemas/FindingsSection"
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "link_structure": {
+            "$ref": "#/components/schemas/LinkStructure"
+          },
+          "monitoring": {
+            "$ref": "#/components/schemas/MonitoringSection"
+          },
+          "quick_wins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionItem"
+            },
+            "description": "Low-effort fixes of medium severity or higher (at most 5)."
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "summary": {
+            "$ref": "#/components/schemas/Summary"
+          },
+          "trend": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrendPoint"
+            },
+            "description": "One point per analysed crawl, oldest first (at most 12)."
+          },
+          "website": {
+            "$ref": "#/components/schemas/WebsiteInfo"
+          },
+          "worst_pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageIssues"
+            },
+            "description": "Pages with the heaviest open findings (at most 10)."
           }
         }
       },
@@ -8134,6 +8901,132 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "Summary": {
+        "type": "object",
+        "required": [
+          "headline",
+          "pages_checked",
+          "pages_with_serious_issues",
+          "open_findings",
+          "changes_since_previous_crawl",
+          "active_incidents"
+        ],
+        "properties": {
+          "active_incidents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "changes_since_previous_crawl": {
+            "$ref": "#/components/schemas/ChangeCounts"
+          },
+          "headline": {
+            "type": "string",
+            "description": "Plain-language overview, derived only from the numbers below."
+          },
+          "open_findings": {
+            "$ref": "#/components/schemas/SeverityTotals"
+          },
+          "pages_checked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "HTML pages fetched successfully in the latest analysed crawl."
+          },
+          "pages_with_serious_issues": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of those, pages with at least one open critical or high finding."
+          },
+          "share_without_serious_issues": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Share of checked pages with no open critical or high finding (0-1).\nA transparent ratio, not a score: it says nothing about rankings."
+          }
+        }
+      },
+      "Timing": {
+        "type": "object",
+        "description": "Server response times of the snapshots taken by this crawl (pages\nanswered with 304 are not re-measured and are excluded).",
+        "required": [
+          "samples"
+        ],
+        "properties": {
+          "avg_words": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Average word count of the HTML pages in this crawl."
+          },
+          "max_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "p50_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "p90_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "samples": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "TrendPoint": {
+        "type": "object",
+        "required": [
+          "crawl_id",
+          "pages_crawled",
+          "changes"
+        ],
+        "properties": {
+          "changes": {
+            "$ref": "#/components/schemas/ChangeCounts"
+          },
+          "crawl_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "open_by_severity": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SeverityTotals",
+                "description": "Open findings right after this crawl's analysis (absent for crawls\nanalysed before this was recorded)."
+              }
+            ]
+          },
+          "pages_crawled": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },
@@ -8532,6 +9425,26 @@
           "website_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "WebsiteInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "primary_domain"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "primary_domain": {
+            "type": "string"
           }
         }
       },

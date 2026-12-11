@@ -381,8 +381,7 @@ async fn page_report(
         &mut tx,
         page.website_id,
         &filter,
-        &seo_core::PageRequest::new(Some(200), None)
-            .ok_or_else(|| ApiError::internal(anyhow::anyhow!("page size")))?,
+        &seo_core::PageRequest::first(200),
     )
     .await?;
     open_findings.truncate(200);

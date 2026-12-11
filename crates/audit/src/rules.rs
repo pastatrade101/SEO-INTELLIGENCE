@@ -1529,3 +1529,147 @@ mod tests {
         assert!(!is_broken(None, Some("timeout")));
     }
 }
+
+/// Generic, page-independent name of each rule, for grouped views (a
+/// finding's own title carries page-specific details such as counts).
+pub const RULE_NAMES: &[(&str, &str)] = &[
+    ("canonical.conflict", "Conflicting canonical tags"),
+    (
+        "canonical.invalid_target",
+        "Canonical points to a URL that is not indexable",
+    ),
+    ("content.duplicate", "Duplicate page content"),
+    ("content.near_duplicate", "Near-duplicate page content"),
+    (
+        "content.soft_404",
+        "Page looks like an error page but returns 200 (soft 404)",
+    ),
+    ("content.thin", "Thin content"),
+    ("crawl.budget_waste", "Crawl budget spent on low-value URLs"),
+    ("crawl.trap_suspected", "Possible crawl trap"),
+    ("headings.h1_missing", "Missing H1 heading"),
+    ("headings.h1_multiple", "Several H1 headings"),
+    ("headings.skipped_level", "Heading levels skipped"),
+    ("hreflang.invalid_code", "Invalid hreflang language code"),
+    ("hreflang.missing_return", "hreflang without a return link"),
+    (
+        "hreflang.missing_self",
+        "hreflang set without a self-reference",
+    ),
+    (
+        "hreflang.target_not_indexable",
+        "hreflang points to a URL that is not indexable",
+    ),
+    ("html.lang_missing", "Missing language attribute"),
+    ("http.client_error", "Pages returning 4xx errors"),
+    ("http.fetch_failed", "Pages that could not be fetched"),
+    ("http.server_error", "Pages returning 5xx server errors"),
+    ("images.broken", "Broken images"),
+    ("images.missing_alt", "Images without alt text"),
+    (
+        "images.missing_dimensions",
+        "Images without width and height",
+    ),
+    (
+        "indexability.homepage_noindex",
+        "Home page is marked noindex",
+    ),
+    (
+        "indexability.noindex_linked",
+        "Important-looking pages marked noindex",
+    ),
+    ("links.broken_external", "Broken links to other websites"),
+    ("links.broken_internal", "Broken internal links"),
+    ("links.click_depth", "Pages buried deep in the site"),
+    ("links.nofollow_internal", "Internal links marked nofollow"),
+    ("links.orphan", "Orphan pages (no internal links in)"),
+    ("links.to_redirect", "Internal links pointing at redirects"),
+    ("meta_description.duplicate", "Duplicate meta descriptions"),
+    (
+        "meta_description.length",
+        "Meta description too short or too long",
+    ),
+    ("meta_description.missing", "Missing meta description"),
+    ("mobile.viewport_missing", "No viewport meta tag"),
+    ("mobile.zoom_disabled", "Zoom disabled on mobile"),
+    ("pagination.broken", "Broken pagination links"),
+    ("redirects.chain", "Redirect chains"),
+    ("redirects.loop", "Redirect loops"),
+    (
+        "regression.canonical_changed",
+        "Canonical changed since the last crawl",
+    ),
+    (
+        "regression.noindex_added",
+        "Noindex added since the last crawl",
+    ),
+    ("regression.page_broken", "Page broke since the last crawl"),
+    ("robots.blocked_linked", "Linked URLs blocked by robots.txt"),
+    ("robots.blocks_start", "robots.txt blocks the start page"),
+    ("robots.unavailable", "robots.txt unavailable"),
+    ("security.headers", "Missing security headers"),
+    (
+        "security.http_not_redirected",
+        "HTTP not redirected to HTTPS",
+    ),
+    ("security.mixed_content", "Mixed content on HTTPS pages"),
+    ("sitemap.fetch_error", "Sitemap cannot be fetched or parsed"),
+    ("sitemap.missing", "No XML sitemap"),
+    (
+        "sitemap.non_indexable_url",
+        "Sitemap lists non-indexable URLs",
+    ),
+    ("structured_data.invalid", "Invalid structured data"),
+    (
+        "structured_data.missing_site_identity",
+        "No Organization or WebSite structured data",
+    ),
+    ("title.duplicate", "Duplicate titles"),
+    ("title.length", "Title too short or too long"),
+    ("title.missing", "Missing title"),
+    ("title.multiple", "Several title tags"),
+    (
+        "urls.parameter_duplication",
+        "Same page reachable through URL parameters",
+    ),
+];
+
+pub fn rule_name(rule_id: &str) -> Option<&'static str> {
+    RULE_NAMES
+        .iter()
+        .find(|(id, _)| *id == rule_id)
+        .map(|(_, n)| *n)
+}
+
+/// Readable label of a finding category.
+pub fn category_label(category: &str) -> String {
+    let s = category.replace('_', " ");
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => s,
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn every_rule_has_a_name() {
+        let src = include_str!("rules.rs");
+        let ids: std::collections::BTreeSet<&str> = src
+            .split("rule!(")
+            .skip(1)
+            .filter_map(|chunk| chunk.split('"').nth(1))
+            .filter(|id| {
+                id.contains('.')
+                    && id.chars().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.'
+                    })
+            })
+            .collect();
+        assert!(ids.len() >= 50, "{ids:?}");
+        for id in ids {
+            assert!(super::rule_name(id).is_some(), "missing name for {id}");
+        }
+    }
+}

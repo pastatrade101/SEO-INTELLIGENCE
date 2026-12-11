@@ -50,6 +50,7 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 | Notifications: e-mail (SMTP) | Pending live verification | Implemented with lettre; no SMTP server here. Without `SEO_SMTP_URL` e-mail channels are refused with an explanation |
 | JavaScript rendering | Not started | Websites asking for it get a 422 that says so (`crawl::javascript_rendering_is_refused_honestly`) |
 | WhatsApp / push notifications | Not started | |
+| Full website report (JSON for the dashboard; HTML and Markdown exports) with headline, basis and limitations, quick wins, ranked plan, changes, issues by area, worst pages, coverage and response times, internal linking, monitoring and trend | Done | `crawl::crawl_finds_issues_verifies_fixes_and_detects_regressions` (all three formats; hostile page content stays escaped; CSP and download headers), `seo-report` unit tests; guide in `docs/reports.md` |
 | Tenant isolation of all new tables | Done | RLS on every Phase 2 table; cross-organization 404s asserted in the crawl and monitoring tests |
 
 ### Phase 2 verification log (2026-12-11)

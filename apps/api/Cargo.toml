@@ -17,6 +17,7 @@ seo-core.workspace = true
 seo-config.workspace = true
 seo-db.workspace = true
 seo-crawler.workspace = true
+seo-report.workspace = true
 seo-security.workspace = true
 seo-auth.workspace = true
 seo-job-engine.workspace = true

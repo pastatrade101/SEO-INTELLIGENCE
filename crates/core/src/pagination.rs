@@ -44,6 +44,14 @@ impl PageRequest {
         })
     }
 
+    /// The first page of `limit` rows (clamped like [`PageRequest::new`]).
+    pub fn first(limit: u32) -> Self {
+        Self {
+            limit: limit.clamp(1, MAX_LIMIT),
+            after: None,
+        }
+    }
+
     /// Value to bind as the SQL `LIMIT`: one extra row to detect a next page.
     pub fn fetch_limit(&self) -> i64 {
         i64::from(self.limit) + 1

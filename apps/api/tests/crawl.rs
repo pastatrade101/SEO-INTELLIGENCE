@@ -19,6 +19,7 @@ use axum::Router;
 use common::TestApp;
 use seo_job_engine::{Worker, WorkerSettings};
 use serde_json::{json, Value};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 pub const HOST: &str = "crawl-fixture.net";
@@ -69,7 +70,7 @@ async fn about(headers: HeaderMap) -> Response {
         "About | Fixture",
         "Who we are and how our local guides plan coastal trips.",
         "Our local guides",
-        &format!("{FILLER}<a href=\"/\">Home</a> <a href=\"/guides/harbour-walk\">Walk</a>"),
+        &format!("{FILLER}<a href=\"/\">Home</a> <a href=\"/guides/harbour-walk\">Walk</a> <a href=\"/hostile\">Notes</a>"),
     );
     (
         [("content-type", "text/html; charset=utf-8"), ("etag", ETAG)],
@@ -108,6 +109,15 @@ async fn noindex() -> Response {
     )
 }
 
+/// Hostile content: the report must show it as text, never as markup.
+async fn hostile() -> Response {
+    page(
+        "<!doctype html><html lang=\"en\"><head><title><script>alert(1)</script> Notes</title></head>\
+         <body><h1>\"><img src=x onerror=alert(2)></h1><p>short</p></body></html>"
+            .into(),
+    )
+}
+
 async fn orphan() -> Response {
     page(html(
         "Ferry timetable | Fixture",
@@ -139,6 +149,7 @@ pub async fn start_fixture(f: Arc<Fixture>) -> SocketAddr {
         )
         .route("/draft", get(noindex))
         .route("/ferry", get(orphan))
+        .route("/hostile", get(hostile))
         .route(
             "/logo.png",
             get(|| async { ([("content-type", "image/png")], vec![0u8; 16]) }),
@@ -362,6 +373,137 @@ async fn crawl_finds_issues_verifies_fixes_and_detects_regressions() {
     );
     assert!(!report["top_actions"].as_array().unwrap().is_empty());
 
+    // Full report: JSON for the dashboard, HTML and Markdown exports.
+    let (s, full) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/websites/{website}/report/full"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{full}");
+    assert_eq!(full["schema_version"], 1);
+    assert_eq!(full["basis"]["complete"], true, "{}", full["basis"]);
+    assert!(
+        full["summary"]["pages_checked"].as_i64().unwrap() >= 6,
+        "{}",
+        full["summary"]
+    );
+    assert!(
+        full["summary"]["headline"]
+            .as_str()
+            .unwrap()
+            .contains("need attention"),
+        "{}",
+        full["summary"]
+    );
+    assert!(
+        full["summary"]["changes_since_previous_crawl"]["opened"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    assert!(!full["action_plan"].as_array().unwrap().is_empty());
+    assert!(!full["findings"]["by_category"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!full["worst_pages"].as_array().unwrap().is_empty());
+    assert!(full["link_structure"]["orphan_pages"].as_i64().unwrap() >= 1);
+    assert!(!full["link_structure"]["top_pages"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let classes = full["coverage"]["status_classes"].as_array().unwrap();
+    assert!(classes.iter().any(|b| b["key"] == "4xx"), "{classes:?}");
+    assert!(full["coverage"]["timing"]["samples"].as_i64().unwrap() >= 6);
+    assert_eq!(full["trend"].as_array().unwrap().len(), 1);
+    assert!(
+        full["trend"][0]["open_by_severity"]["high"]
+            .as_i64()
+            .unwrap()
+            >= 1,
+        "{}",
+        full["trend"]
+    );
+    assert!(
+        full["basis"]["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l.as_str().unwrap().contains("JavaScript")),
+        "limitations state what was not analysed"
+    );
+
+    let res = app
+        .send(
+            axum::http::Request::get(format!(
+                "/api/v1/orgs/{org}/websites/{website}/report/full?format=html&download=true"
+            ))
+            .header("authorization", format!("Bearer {}", app.admin_token))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        )
+        .await;
+    let html = res.1.as_str().unwrap().to_string();
+    assert_eq!(res.0, StatusCode::OK);
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("Fix these first"));
+    // Optional: keep a sample for visual review (fixture data, not a real site).
+    if let Ok(path) = std::env::var("SEO_REPORT_SAMPLE") {
+        std::fs::write(path, &html).unwrap();
+    }
+    assert!(
+        !html.contains("<script"),
+        "no script tags, even from hostile page content"
+    );
+    assert!(!html.contains("<img"), "no injected images");
+    let raw = app
+        .router
+        .clone()
+        .oneshot(
+            axum::http::Request::get(format!(
+                "/api/v1/orgs/{org}/websites/{website}/report/full?format=html&download=true"
+            ))
+            .header("authorization", format!("Bearer {}", app.admin_token))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let csp = raw.headers()["content-security-policy"].to_str().unwrap();
+    assert!(
+        csp.contains("default-src 'none'") && csp.contains("sandbox"),
+        "{csp}"
+    );
+    assert!(raw.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .contains("seo-report-crawl-fixture.net"));
+
+    let (s, md) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/websites/{website}/report/full?format=markdown"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let md = md.as_str().unwrap();
+    assert!(md.starts_with("# Technical SEO report"), "{md}");
+    assert!(!md.contains("<script") && !md.contains("<img"));
+    let (s, _) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/websites/{website}/report/full?format=pdf"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
     // Per-page report with snapshot.
     let home_finding = open
         .iter()
@@ -514,6 +656,7 @@ async fn crawl_finds_issues_verifies_fixes_and_detects_regressions() {
         format!("/api/v1/orgs/{other}/findings/{fid}"),
         format!("/api/v1/orgs/{other}/pages/{page_id}"),
         format!("/api/v1/orgs/{other}/websites/{website}/report"),
+        format!("/api/v1/orgs/{other}/websites/{website}/report/full"),
     ] {
         let (s, _) = app.call("GET", &path, Some(&outsider), None).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{path}");

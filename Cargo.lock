@@ -2708,6 +2708,7 @@ dependencies = [
  "seo-monitoring",
  "seo-notify",
  "seo-observability",
+ "seo-report",
  "seo-security",
  "seo-test-support",
  "seo-worker",
@@ -2923,6 +2924,20 @@ dependencies = [
  "metrics-exporter-prometheus",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "seo-report"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "seo-audit",
+ "seo-core",
+ "seo-db",
+ "serde",
+ "serde_json",
+ "utoipa",
+ "uuid",
 ]
 
 [[package]]
