@@ -7,7 +7,7 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 | Phase | Status |
 |---|---|
 | 0 Discovery and architecture | **Done**: `phase-0-discovery.md`, ADRs 0001–0005, `threat-model.md`, `database-design.md`, `agent-protocol.md`, `roadmap.md`, `risk-register.md`, `testing-strategy.md`, `openapi.json` |
-| 1 Core foundation | **Done**, with one item pending verification (container image build, see below) |
+| 1 Core foundation | **Done** |
 | 2–7 | **Not started** |
 
 ## Phase 1 checklist
@@ -28,13 +28,14 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 | Health / readiness endpoints | Done | `api_flow::health_endpoints` |
 | Audit log (append-only) | Done | `tenant_isolation::audit_log_is_append_only` |
 | OpenAPI specification | Done | `api_flow::openapi_document_lists_every_route`; `docs/openapi.json` (31 paths) |
-| Docker deployment | Partial | `docker compose config` validates. The image build could not be completed in the development sandbox, which blocks Debian mirrors (see the verification log). It must be built once on a normal network before it is relied on. |
+| Docker deployment | Done | Image built (distroless `cc-debian12:nonroot`, 69 MB), and the full compose stack (postgres, migrate, api, worker, scheduler) was started and checked. Caddy/TLS was not exercised, because it needs a public hostname. |
 
 ## Verification log (2026-12-11, development container: 4 vCPU, 15 GiB RAM)
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - `cargo test --workspace` with `TEST_DATABASE_ADMIN_URL` set to PostgreSQL 16.15: **56 tests passed**, 0 failed (23 unit, 33 integration). Integration tests were run repeatedly to check for flakiness. One test (log redaction) was flaky because of shared tracing state and was moved to its own binary.
 - Manual end-to-end run of the real binaries: `scripts/setup-db.sh` → `seo-cli migrate` → `seo-cli bootstrap` (a second bootstrap is refused) → API refuses to start with the `BYPASSRLS` role → API, worker and scheduler started → login, workspace, project and website created over HTTP (website defaulted to `monitor`) → the scheduler enqueued the 3 maintenance jobs and the worker completed them → `/metrics` labelled by route → SIGTERM: all three processes stopped cleanly, the worker reported "drained cleanly" → no tokens or passwords found in any log.
+- Container build and compose smoke test: `docker build -f deployment/docker/Dockerfile` succeeded. The sandbox needed its proxy CA and proxy variables passed into the build, through a variant Dockerfile that is not committed, because the committed one needs no proxy. With throwaway secrets, `docker compose up` brought up postgres (roles created by `init.sh`), `migrate` (exit 0), api, worker and scheduler. The scheduler took leadership and enqueued 3 jobs, all 3 succeeded, and `/health/ready` returned 200 `{"database":"ok"}` from inside the compose network. The stack and its volume were then removed.
 - Bugs found by the tests and fixed: (1) `notification_preferences` defaulted `min_severity` to an empty string when the object was omitted, which rejected valid requests; (2) a tracing span guard was held across `.await` in the worker.
 
 ## Acceptance criteria (brief, section 34)
@@ -58,7 +59,7 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 | 20 | Recover from interrupted jobs and worker failures | **Done**: `crashed_worker_job_is_reclaimed_and_stale_worker_cannot_overwrite`, `lease_expiry_on_final_attempt_dead_letters`, `graceful_shutdown_drains_in_flight_work` |
 
 ## Known limitations and open items
-- **Docker image:** not built successfully in this environment (blocked Debian mirrors, and in-container access to crates.io needs the sandbox proxy). Must be built once on a normal network.
+- **Caddy / automatic HTTPS:** not exercised; it needs a real public hostname and DNS.
 - **cargo-audit:** not installed here. Add `cargo audit` to CI (threat T19).
 - **Rate limiting** is per API instance (in memory); see the note in `crates/auth/src/ratelimit.rs`.
 - **Users** are created by platform admins with an initial password. Invitations, password reset, MFA and SSO are not implemented.
