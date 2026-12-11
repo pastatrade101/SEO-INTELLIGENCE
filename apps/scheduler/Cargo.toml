@@ -1,0 +1,19 @@
+[package]
+name = "seo-scheduler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+seo-config.workspace = true
+seo-db.workspace = true
+seo-job-engine.workspace = true
+seo-observability.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

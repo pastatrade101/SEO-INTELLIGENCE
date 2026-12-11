@@ -1,0 +1,29 @@
+[package]
+name = "seo-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "seo-worker"
+path = "src/main.rs"
+
+[dependencies]
+seo-config.workspace = true
+seo-db.workspace = true
+seo-job-engine.workspace = true
+seo-agent-protocol.workspace = true
+seo-observability.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
