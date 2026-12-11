@@ -1,0 +1,20 @@
+{$SEO_PUBLIC_HOST} {
+	encode zstd gzip
+
+	# Metrics are for the internal network only (scrape api:8080/metrics).
+	@metrics path /metrics
+	respond @metrics 404
+
+	reverse_proxy api:8080 {
+		# Caddy appends the real client address; the API reads the last entry.
+		header_up X-Forwarded-For {remote_host}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		-Server
+	}
+}

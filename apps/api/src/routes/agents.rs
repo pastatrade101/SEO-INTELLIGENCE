@@ -67,11 +67,35 @@ async fn create_enrollment_token(
     let token = seo_security::generate_token("enr");
     let expires_at = Utc::now() + chrono::Duration::seconds(ttl);
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
-    let id = seo_db::agents::create_enrollment_token(&mut tx, req.website_id, &name.unwrap_or_default(), &seo_security::token_hash(&token), expires_at, a.user_id).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "agent.enrollment_token_created", Some("website"), Some(req.website_id),
-        json!({ "token_id": id, "expires_at": expires_at }), &rid).await?;
+    let id = seo_db::agents::create_enrollment_token(
+        &mut tx,
+        req.website_id,
+        &name.unwrap_or_default(),
+        &seo_security::token_hash(&token),
+        expires_at,
+        a.user_id,
+    )
+    .await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "agent.enrollment_token_created",
+        Some("website"),
+        Some(req.website_id),
+        json!({ "token_id": id, "expires_at": expires_at }),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(EnrollmentToken { id, enrollment_token: token, expires_at })))
+    Ok((
+        StatusCode::CREATED,
+        Json(EnrollmentToken {
+            id,
+            enrollment_token: token,
+            expires_at,
+        }),
+    ))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -81,7 +105,12 @@ pub struct AgentQuery {
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/agents", tag = "agents", security(("session" = [])),
     params(("org_id" = Uuid, Path), AgentQuery, PageQuery), responses((status = 200, body = Paged<Agent>)))]
-async fn list_agents(State(s): State<AppState>, Org(a): Org, Query(f): Query<AgentQuery>, q: PageParams) -> ApiResult<Json<Paged<Agent>>> {
+async fn list_agents(
+    State(s): State<AppState>,
+    Org(a): Org,
+    Query(f): Query<AgentQuery>,
+    q: PageParams,
+) -> ApiResult<Json<Paged<Agent>>> {
     a.require(Permission::AgentsRead)?;
     let page = q.page()?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
@@ -98,13 +127,20 @@ pub struct AgentDetail {
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/agents/{agent_id}", tag = "agents", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("agent_id" = Uuid, Path)), responses((status = 200, body = AgentDetail), (status = 404)))]
-async fn get_agent(State(s): State<AppState>, Org(a): Org, path: Path<(Uuid, Uuid)>) -> ApiResult<Json<AgentDetail>> {
+async fn get_agent(
+    State(s): State<AppState>,
+    Org(a): Org,
+    path: Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<AgentDetail>> {
     let Path((_, id)) = path;
     a.require(Permission::AgentsRead)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     let agent = seo_db::agents::get_agent(&mut tx, id).await?;
     let capabilities = seo_db::agents::list_capabilities(&mut tx, id).await?;
-    Ok(Json(AgentDetail { agent, capabilities }))
+    Ok(Json(AgentDetail {
+        agent,
+        capabilities,
+    }))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -115,13 +151,30 @@ pub struct RevokeResult {
 /// Immediately revoke every credential of the agent and disable it.
 #[utoipa::path(post, path = "/api/v1/orgs/{org_id}/agents/{agent_id}/revoke", tag = "agents", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("agent_id" = Uuid, Path)), responses((status = 200, body = RevokeResult), (status = 404)))]
-async fn revoke_agent(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, path: Path<(Uuid, Uuid)>) -> ApiResult<Json<RevokeResult>> {
+async fn revoke_agent(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    path: Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<RevokeResult>> {
     let Path((_, id)) = path;
     a.require(Permission::AgentsManage)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     seo_db::agents::set_agent_status(&mut tx, id, "disabled").await?;
     let n = seo_db::agents::revoke_agent_credentials(&mut tx, id).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "agent.revoked", Some("agent"), Some(id), json!({ "credentials_revoked": n }), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "agent.revoked",
+        Some("agent"),
+        Some(id),
+        json!({ "credentials_revoked": n }),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
-    Ok(Json(RevokeResult { credentials_revoked: n }))
+    Ok(Json(RevokeResult {
+        credentials_revoked: n,
+    }))
 }

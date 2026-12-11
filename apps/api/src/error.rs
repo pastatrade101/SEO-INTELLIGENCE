@@ -66,7 +66,9 @@ impl From<DbError> for ApiError {
             DbError::InvalidReference(_) => {
                 ApiError::BadRequest("a referenced resource does not exist".into())
             }
-            DbError::Constraint(_) => ApiError::BadRequest("a value is outside its allowed range".into()),
+            DbError::Constraint(_) => {
+                ApiError::BadRequest("a value is outside its allowed range".into())
+            }
             DbError::Sqlx(e) => ApiError::Internal(e.into()),
         }
     }
@@ -82,8 +84,12 @@ fn conflict_message(constraint: &str) -> String {
     match constraint {
         "organizations_slug_key" => "an organization with this slug already exists",
         "users_email_key" => "a user with this email already exists",
-        "websites_organization_id_primary_domain_key" => "this domain is already registered in the organization",
-        "website_domains_website_id_hostname_key" => "this hostname is already attached to the website",
+        "websites_organization_id_primary_domain_key" => {
+            "this domain is already registered in the organization"
+        }
+        "website_domains_website_id_hostname_key" => {
+            "this hostname is already attached to the website"
+        }
         c if c.ends_with("_name_key") => "a resource with this name already exists",
         _ => "the resource already exists",
     }
@@ -93,20 +99,60 @@ fn conflict_message(constraint: &str) -> String {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message, fields) = match self {
-            ApiError::Validation(f) => (StatusCode::UNPROCESSABLE_ENTITY, "validation_failed", "request validation failed".to_string(), f),
+            ApiError::Validation(f) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "validation_failed",
+                "request validation failed".to_string(),
+                f,
+            ),
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m, vec![]),
-            ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", "authentication required".into(), vec![]),
+            ApiError::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "authentication required".into(),
+                vec![],
+            ),
             ApiError::Forbidden(m) => (StatusCode::FORBIDDEN, "forbidden", m, vec![]),
-            ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found", "resource not found".into(), vec![]),
+            ApiError::NotFound => (
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "resource not found".into(),
+                vec![],
+            ),
             ApiError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m, vec![]),
-            ApiError::TooManyRequests => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", "too many requests".into(), vec![]),
-            ApiError::UpgradeRequired(m) => (StatusCode::UPGRADE_REQUIRED, "unsupported_protocol_version", m, vec![]),
+            ApiError::TooManyRequests => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "too many requests".into(),
+                vec![],
+            ),
+            ApiError::UpgradeRequired(m) => (
+                StatusCode::UPGRADE_REQUIRED,
+                "unsupported_protocol_version",
+                m,
+                vec![],
+            ),
             ApiError::Internal(e) => {
                 tracing::error!(error = ?e, "internal error");
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal", "internal server error".into(), vec![])
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    "internal server error".into(),
+                    vec![],
+                )
             }
         };
-        (status, Json(ErrorBody { error: ErrorDetail { code, message, fields } })).into_response()
+        (
+            status,
+            Json(ErrorBody {
+                error: ErrorDetail {
+                    code,
+                    message,
+                    fields,
+                },
+            }),
+        )
+            .into_response()
     }
 }
 

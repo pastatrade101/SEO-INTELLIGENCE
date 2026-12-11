@@ -41,17 +41,20 @@ fn admin_options() -> PgConnectOptions {
 async fn ensure_roles(admin: &PgPool) {
     // Serialise role creation across concurrently starting tests.
     let mut tx = admin.begin().await.expect("begin");
-    tx.execute("SELECT pg_advisory_xact_lock(727274)").await.expect("lock");
+    tx.execute("SELECT pg_advisory_xact_lock(727274)")
+        .await
+        .expect("lock");
     for (role, attrs) in [
         (OWNER, "LOGIN NOSUPERUSER NOBYPASSRLS"),
         (APP, "LOGIN NOSUPERUSER NOBYPASSRLS"),
         (WORKER, "LOGIN NOSUPERUSER BYPASSRLS"),
     ] {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)")
-            .bind(role)
-            .fetch_one(&mut *tx)
-            .await
-            .expect("role check");
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)")
+                .bind(role)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("role check");
         if !exists {
             tx.execute(format!("CREATE ROLE {role} {attrs} PASSWORD '{PASSWORD}'").as_str())
                 .await
@@ -95,7 +98,13 @@ impl TestDb {
         }
         db_admin.close().await;
 
-        let as_role = |role: &str| admin_opts.clone().database(&name).username(role).password(PASSWORD);
+        let as_role = |role: &str| {
+            admin_opts
+                .clone()
+                .database(&name)
+                .username(role)
+                .password(PASSWORD)
+        };
         let owner = PgPoolOptions::new()
             .max_connections(2)
             .connect_with(as_role(OWNER))
@@ -130,9 +139,16 @@ impl Drop for TestDb {
         let admin = self.admin.clone();
         // WITH (FORCE) terminates this test's remaining connections.
         let _ = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
             rt.block_on(async move {
-                if let Ok(pool) = PgPoolOptions::new().max_connections(1).connect_with(admin).await {
+                if let Ok(pool) = PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_with(admin)
+                    .await
+                {
                     let _ = pool
                         .execute(format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)").as_str())
                         .await;

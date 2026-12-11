@@ -94,7 +94,10 @@ pub struct ConsumedEnrollment {
 }
 
 /// Atomically mark a token used. Returns None if unknown, used or expired.
-pub async fn consume_enrollment_token(conn: &mut PgConnection, token_hash: &[u8]) -> DbResult<Option<ConsumedEnrollment>> {
+pub async fn consume_enrollment_token(
+    conn: &mut PgConnection,
+    token_hash: &[u8],
+) -> DbResult<Option<ConsumedEnrollment>> {
     Ok(sqlx::query_as(
         "UPDATE agent_enrollment_tokens SET used_at = now()
          WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
@@ -182,7 +185,11 @@ pub async fn active_credential(pool: &PgPool, key_id: &str) -> DbResult<Option<A
 
 /// Give a credential a deadline (used for the rotation overlap window).
 /// An earlier existing deadline is kept.
-pub async fn expire_credential(tx: &mut TenantTx, credential_id: Uuid, at: DateTime<Utc>) -> DbResult<DateTime<Utc>> {
+pub async fn expire_credential(
+    tx: &mut TenantTx,
+    credential_id: Uuid,
+    at: DateTime<Utc>,
+) -> DbResult<DateTime<Utc>> {
     let org = tx.org_id();
     Ok(sqlx::query_scalar(
         "UPDATE agent_credentials SET expires_at = least(coalesce(expires_at, $3), $3)
@@ -222,11 +229,13 @@ pub async fn record_nonce(pool: &PgPool, key_id: &str, nonce: &str) -> DbResult<
 }
 
 pub async fn prune_nonces(conn: &mut PgConnection, older_than_secs: i64) -> DbResult<u64> {
-    Ok(sqlx::query("DELETE FROM agent_nonces WHERE seen_at < now() - make_interval(secs => $1)")
-        .bind(older_than_secs as f64)
-        .execute(conn)
-        .await?
-        .rows_affected())
+    Ok(
+        sqlx::query("DELETE FROM agent_nonces WHERE seen_at < now() - make_interval(secs => $1)")
+            .bind(older_than_secs as f64)
+            .execute(conn)
+            .await?
+            .rows_affected(),
+    )
 }
 
 // ----------------------------------------------------------- agent records
@@ -278,7 +287,11 @@ pub struct CapabilityInput<'a> {
 }
 
 /// Replace the agent's declared capability set.
-pub async fn replace_capabilities(tx: &mut TenantTx, agent_id: Uuid, caps: &[CapabilityInput<'_>]) -> DbResult<()> {
+pub async fn replace_capabilities(
+    tx: &mut TenantTx,
+    agent_id: Uuid,
+    caps: &[CapabilityInput<'_>],
+) -> DbResult<()> {
     let org = tx.org_id();
     sqlx::query("DELETE FROM agent_capabilities WHERE agent_id = $1")
         .bind(agent_id)
@@ -305,7 +318,11 @@ pub async fn replace_capabilities(tx: &mut TenantTx, agent_id: Uuid, caps: &[Cap
     Ok(())
 }
 
-pub async fn list_agents(tx: &mut TenantTx, website_id: Option<Uuid>, page: &PageRequest) -> DbResult<Vec<Agent>> {
+pub async fn list_agents(
+    tx: &mut TenantTx,
+    website_id: Option<Uuid>,
+    page: &PageRequest,
+) -> DbResult<Vec<Agent>> {
     Ok(sqlx::query_as(&format!(
         "{} WHERE id > $1 AND ($2::uuid IS NULL OR website_id = $2) ORDER BY id LIMIT $3",
         agent_select(DISCONNECT_AFTER_SECS)
@@ -318,14 +335,20 @@ pub async fn list_agents(tx: &mut TenantTx, website_id: Option<Uuid>, page: &Pag
 }
 
 pub async fn get_agent(tx: &mut TenantTx, id: Uuid) -> DbResult<Agent> {
-    sqlx::query_as(&format!("{} WHERE id = $1", agent_select(DISCONNECT_AFTER_SECS)))
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await?
-        .ok_or(DbError::NotFound)
+    sqlx::query_as(&format!(
+        "{} WHERE id = $1",
+        agent_select(DISCONNECT_AFTER_SECS)
+    ))
+    .bind(id)
+    .fetch_optional(tx.conn())
+    .await?
+    .ok_or(DbError::NotFound)
 }
 
-pub async fn list_capabilities(tx: &mut TenantTx, agent_id: Uuid) -> DbResult<Vec<AgentCapabilityRow>> {
+pub async fn list_capabilities(
+    tx: &mut TenantTx,
+    agent_id: Uuid,
+) -> DbResult<Vec<AgentCapabilityRow>> {
     Ok(sqlx::query_as(
         "SELECT name, version, risk, declared_at FROM agent_capabilities WHERE agent_id = $1 ORDER BY name",
     )

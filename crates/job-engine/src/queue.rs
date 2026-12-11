@@ -117,7 +117,13 @@ pub struct ClaimedJob {
 /// Claim up to `limit` runnable jobs of the given kinds. Also reclaims jobs
 /// whose lease expired (worker crash) and dead-letters expired jobs that had
 /// already used their final attempt.
-pub async fn claim(pool: &PgPool, worker_id: &str, lease: Duration, limit: i64, kinds: &[String]) -> DbResult<Vec<ClaimedJob>> {
+pub async fn claim(
+    pool: &PgPool,
+    worker_id: &str,
+    lease: Duration,
+    limit: i64,
+    kinds: &[String],
+) -> DbResult<Vec<ClaimedJob>> {
     let mut tx = pool.begin().await?;
     let lost: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE jobs SET status = 'dead', finished_at = now(), lease_owner = NULL, lease_expires_at = NULL,
@@ -200,7 +206,12 @@ pub enum LeaseStatus {
     Lost,
 }
 
-pub async fn heartbeat(pool: &PgPool, job: &ClaimedJob, worker_id: &str, lease: Duration) -> DbResult<LeaseStatus> {
+pub async fn heartbeat(
+    pool: &PgPool,
+    job: &ClaimedJob,
+    worker_id: &str,
+    lease: Duration,
+) -> DbResult<LeaseStatus> {
     let row: Option<bool> = sqlx::query_scalar(
         "UPDATE jobs SET lease_expires_at = now() + make_interval(secs => $4)
          WHERE id = $1 AND lease_owner = $2 AND attempts = $3 AND status = 'running'
@@ -218,7 +229,12 @@ pub async fn heartbeat(pool: &PgPool, job: &ClaimedJob, worker_id: &str, lease: 
     })
 }
 
-async fn finish_attempt(conn: &mut PgConnection, job: &ClaimedJob, outcome: &str, error: Option<&str>) -> DbResult<()> {
+async fn finish_attempt(
+    conn: &mut PgConnection,
+    job: &ClaimedJob,
+    outcome: &str,
+    error: Option<&str>,
+) -> DbResult<()> {
     sqlx::query(
         "UPDATE job_attempts SET finished_at = now(), outcome = $3, error = $4
          WHERE job_id = $1 AND attempt = $2 AND finished_at IS NULL",
@@ -233,7 +249,12 @@ async fn finish_attempt(conn: &mut PgConnection, job: &ClaimedJob, outcome: &str
 }
 
 /// Returns false if the lease was lost (the result is discarded).
-pub async fn complete(pool: &PgPool, job: &ClaimedJob, worker_id: &str, result: &Value) -> DbResult<bool> {
+pub async fn complete(
+    pool: &PgPool,
+    job: &ClaimedJob,
+    worker_id: &str,
+    result: &Value,
+) -> DbResult<bool> {
     let mut tx = pool.begin().await?;
     let n = sqlx::query(
         "UPDATE jobs SET status = 'succeeded', result = $4, finished_at = now(),
@@ -258,7 +279,9 @@ pub async fn complete(pool: &PgPool, job: &ClaimedJob, worker_id: &str, result: 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailOutcome {
-    Retrying { run_at: DateTime<Utc> },
+    Retrying {
+        run_at: DateTime<Utc>,
+    },
     /// Non-retryable error.
     Failed,
     /// Retries exhausted: dead-lettered.
@@ -274,7 +297,13 @@ pub fn backoff(attempt: i32) -> Duration {
     Duration::from_secs_f64(base as f64 * jitter)
 }
 
-pub async fn fail(pool: &PgPool, job: &ClaimedJob, worker_id: &str, error: &str, retryable: bool) -> DbResult<FailOutcome> {
+pub async fn fail(
+    pool: &PgPool,
+    job: &ClaimedJob,
+    worker_id: &str,
+    error: &str,
+    retryable: bool,
+) -> DbResult<FailOutcome> {
     let error: String = error.chars().take(4000).collect();
     let exhausted = job.attempts >= job.max_attempts;
     let (status, outcome_hint) = match (retryable, exhausted) {
@@ -349,10 +378,11 @@ pub enum CancelOutcome {
 }
 
 pub async fn cancel(tx: &mut TenantTx, job_id: Uuid) -> DbResult<CancelOutcome> {
-    let status: Option<String> = sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1 FOR UPDATE")
-        .bind(job_id)
-        .fetch_optional(tx.conn())
-        .await?;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1 FOR UPDATE")
+            .bind(job_id)
+            .fetch_optional(tx.conn())
+            .await?;
     match status.as_deref() {
         None => Err(DbError::NotFound),
         Some("queued") => {
@@ -403,7 +433,8 @@ pub struct JobAttempt {
     pub error: Option<String>,
 }
 
-const JOB_COLS: &str = "id, kind, status, priority, run_at, attempts, max_attempts, idempotency_key,
+const JOB_COLS: &str =
+    "id, kind, status, priority, run_at, attempts, max_attempts, idempotency_key,
     cancel_requested, last_error, result, created_at, finished_at";
 
 pub struct JobFilter {

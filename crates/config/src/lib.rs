@@ -89,7 +89,11 @@ impl DatabaseConfig {
         Ok(Self {
             url: Secret::new(url),
             max_connections,
-            acquire_timeout: Duration::from_secs(parsed(src, "SEO_DATABASE_ACQUIRE_TIMEOUT_SECS", 5u64)?),
+            acquire_timeout: Duration::from_secs(parsed(
+                src,
+                "SEO_DATABASE_ACQUIRE_TIMEOUT_SECS",
+                5u64,
+            )?),
         })
     }
 }
@@ -125,8 +129,12 @@ fn parse_key(id: &str, b64: &str, var: &'static str) -> Result<MasterKey, Config
     let key: [u8; 32] = bytes
         .try_into()
         .map_err(|_| ConfigError::Invalid(var, "must decode to exactly 32 bytes".into()))?;
-    if id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return Err(ConfigError::Invalid(var, "key id must be 1-32 chars of [A-Za-z0-9-]".into()));
+    if id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(ConfigError::Invalid(
+            var,
+            "key id must be 1-32 chars of [A-Za-z0-9-]".into(),
+        ));
     }
     Ok(MasterKey {
         id: id.to_string(),
@@ -187,7 +195,10 @@ pub fn log_format(src: &dyn Source) -> Result<LogFormat, ConfigError> {
     match src.get("SEO_LOG_FORMAT").as_deref() {
         None | Some("json") => Ok(LogFormat::Json),
         Some("pretty") => Ok(LogFormat::Pretty),
-        Some(other) => Err(ConfigError::Invalid("SEO_LOG_FORMAT", format!("unknown format {other}"))),
+        Some(other) => Err(ConfigError::Invalid(
+            "SEO_LOG_FORMAT",
+            format!("unknown format {other}"),
+        )),
     }
 }
 
@@ -216,9 +227,17 @@ impl ApiConfig {
             keys: KeyRing::load(src)?,
             log_format: log_format(src)?,
             session_ttl: Duration::from_secs(parsed(src, "SEO_SESSION_TTL_SECS", 12 * 3600u64)?),
-            session_idle_timeout: Duration::from_secs(parsed(src, "SEO_SESSION_IDLE_SECS", 2 * 3600u64)?),
+            session_idle_timeout: Duration::from_secs(parsed(
+                src,
+                "SEO_SESSION_IDLE_SECS",
+                2 * 3600u64,
+            )?),
             cors_allowed_origins: origins,
-            request_body_limit_bytes: parsed(src, "SEO_REQUEST_BODY_LIMIT_BYTES", 1024 * 1024usize)?,
+            request_body_limit_bytes: parsed(
+                src,
+                "SEO_REQUEST_BODY_LIMIT_BYTES",
+                1024 * 1024usize,
+            )?,
             request_timeout: Duration::from_secs(parsed(src, "SEO_REQUEST_TIMEOUT_SECS", 30u64)?),
             max_concurrent_requests: parsed(src, "SEO_MAX_CONCURRENT_REQUESTS", 512usize)?,
             login_rate_per_minute: parsed(src, "SEO_LOGIN_RATE_PER_MINUTE", 10u32)?,
@@ -245,11 +264,17 @@ impl WorkerConfig {
     pub fn load(src: &dyn Source) -> Result<Self, ConfigError> {
         let concurrency = parsed(src, "SEO_WORKER_CONCURRENCY", 8usize)?;
         if !(1..=256).contains(&concurrency) {
-            return Err(ConfigError::Invalid("SEO_WORKER_CONCURRENCY", "must be 1-256".into()));
+            return Err(ConfigError::Invalid(
+                "SEO_WORKER_CONCURRENCY",
+                "must be 1-256".into(),
+            ));
         }
         let lease = Duration::from_secs(parsed(src, "SEO_WORKER_LEASE_SECS", 60u64)?);
         if lease < Duration::from_secs(15) {
-            return Err(ConfigError::Invalid("SEO_WORKER_LEASE_SECS", "must be at least 15".into()));
+            return Err(ConfigError::Invalid(
+                "SEO_WORKER_LEASE_SECS",
+                "must be at least 15".into(),
+            ));
         }
         let default_id = format!(
             "worker-{}",
@@ -263,7 +288,11 @@ impl WorkerConfig {
             concurrency,
             lease,
             poll_interval: Duration::from_millis(parsed(src, "SEO_WORKER_POLL_MS", 1000u64)?),
-            shutdown_grace: Duration::from_secs(parsed(src, "SEO_WORKER_SHUTDOWN_GRACE_SECS", 30u64)?),
+            shutdown_grace: Duration::from_secs(parsed(
+                src,
+                "SEO_WORKER_SHUTDOWN_GRACE_SECS",
+                30u64,
+            )?),
             job_retention: Duration::from_secs(
                 parsed(src, "SEO_JOB_RETENTION_DAYS", 30u64)? * 86_400,
             ),
@@ -294,7 +323,10 @@ mod tests {
 
     fn base() -> HashMap<String, String> {
         HashMap::from([
-            ("SEO_DATABASE_URL".into(), "postgres://u:p@localhost/db".into()),
+            (
+                "SEO_DATABASE_URL".into(),
+                "postgres://u:p@localhost/db".into(),
+            ),
             ("SEO_MASTER_KEY".into(), STANDARD.encode([7u8; 32])),
         ])
     }
@@ -313,7 +345,10 @@ mod tests {
     fn rejects_bad_values() {
         let mut m = base();
         m.insert("SEO_MASTER_KEY".into(), STANDARD.encode([1u8; 16]));
-        assert!(matches!(ApiConfig::load(&m), Err(ConfigError::Invalid("SEO_MASTER_KEY", _))));
+        assert!(matches!(
+            ApiConfig::load(&m),
+            Err(ConfigError::Invalid("SEO_MASTER_KEY", _))
+        ));
 
         let mut m = base();
         m.insert("SEO_CORS_ALLOWED_ORIGINS".into(), "*".into());
@@ -321,7 +356,10 @@ mod tests {
 
         let mut m = base();
         m.remove("SEO_DATABASE_URL");
-        assert!(matches!(ApiConfig::load(&m), Err(ConfigError::Missing("SEO_DATABASE_URL"))));
+        assert!(matches!(
+            ApiConfig::load(&m),
+            Err(ConfigError::Missing("SEO_DATABASE_URL"))
+        ));
 
         let mut m = base();
         m.insert("SEO_WORKER_LEASE_SECS".into(), "5".into());
@@ -332,7 +370,10 @@ mod tests {
     fn keyring_with_retired_keys() {
         let mut m = base();
         m.insert("SEO_MASTER_KEY_ID".into(), "k2".into());
-        m.insert("SEO_RETIRED_KEYS".into(), format!("k1:{}", STANDARD.encode([9u8; 32])));
+        m.insert(
+            "SEO_RETIRED_KEYS".into(),
+            format!("k1:{}", STANDARD.encode([9u8; 32])),
+        );
         let ring = KeyRing::load(&m).expect("valid");
         assert!(ring.get("k1").is_some());
         assert!(ring.get("k2").is_some());

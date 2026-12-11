@@ -34,7 +34,11 @@ pub fn router() -> OpenApiRouter<AppState> {
 #[utoipa::path(get, path = "/api/v1/orgs", tag = "organizations", security(("session" = [])),
     params(crate::extract::PageQuery),
     responses((status = 200, body = Paged<OrganizationWithRole>)))]
-async fn list_orgs(State(state): State<AppState>, user: AuthUser, q: PageParams) -> ApiResult<Json<Paged<OrganizationWithRole>>> {
+async fn list_orgs(
+    State(state): State<AppState>,
+    user: AuthUser,
+    q: PageParams,
+) -> ApiResult<Json<Paged<OrganizationWithRole>>> {
     let page = q.page()?;
     let rows = seo_db::orgs::list_for_user(&state.pool, user.user_id, &page).await?;
     Ok(Json(Page::from_rows(rows, &page, |o| o.id).into()))
@@ -58,7 +62,9 @@ async fn create_org(
     Json(req): Json<CreateOrg>,
 ) -> ApiResult<(StatusCode, Json<Organization>)> {
     if !user.is_platform_admin {
-        return Err(ApiError::Forbidden("only platform administrators can create organizations".into()));
+        return Err(ApiError::Forbidden(
+            "only platform administrators can create organizations".into(),
+        ));
     }
     let mut v = Validator::default();
     let name = v.check(validate::name("name", &req.name, 200));
@@ -70,7 +76,17 @@ async fn create_org(
     let org = seo_db::orgs::create_organization(&mut tx, &name, &slug).await?;
     seo_db::orgs::upsert_membership(&mut tx, org.id, user.user_id, "owner").await?;
     let mut ttx = TenantTx::from_tx(tx, org.id).await?;
-    audit(ttx.conn(), Some(org.id), Actor::User(user.user_id), "organization.created", Some("organization"), Some(org.id), json!({ "slug": slug }), &rid).await?;
+    audit(
+        ttx.conn(),
+        Some(org.id),
+        Actor::User(user.user_id),
+        "organization.created",
+        Some("organization"),
+        Some(org.id),
+        json!({ "slug": slug }),
+        &rid,
+    )
+    .await?;
     ttx.commit().await?;
     Ok((StatusCode::CREATED, Json(org)))
 }
@@ -111,7 +127,14 @@ async fn update_org(
         None => None,
     };
     v.finish()?;
-    let org = seo_db::orgs::update_organization(&state.pool, access.org_id, name.as_deref(), req.shared_learning_enabled, req.emergency_stop).await?;
+    let org = seo_db::orgs::update_organization(
+        &state.pool,
+        access.org_id,
+        name.as_deref(),
+        req.shared_learning_enabled,
+        req.emergency_stop,
+    )
+    .await?;
     let mut tx = TenantTx::begin(&state.pool, access.org_id).await?;
     audit(
         tx.conn(),
@@ -131,7 +154,11 @@ async fn update_org(
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/members", tag = "organizations", security(("session" = [])),
     params(("org_id" = Uuid, Path), crate::extract::PageQuery),
     responses((status = 200, body = Paged<Member>)))]
-async fn list_members(State(state): State<AppState>, Org(access): Org, q: PageParams) -> ApiResult<Json<Paged<Member>>> {
+async fn list_members(
+    State(state): State<AppState>,
+    Org(access): Org,
+    q: PageParams,
+) -> ApiResult<Json<Paged<Member>>> {
     access.require(Permission::MembersRead)?;
     let page = q.page()?;
     let rows = seo_db::orgs::list_members(&state.pool, access.org_id, &page).await?;
@@ -167,22 +194,48 @@ async fn upsert_member(
     v.finish()?;
     let (email, target_rank) = (email.unwrap_or_default(), target_rank.unwrap_or(i32::MAX));
     if !access.can_assign_rank(target_rank) {
-        return Err(ApiError::Forbidden("you cannot grant a role above your own".into()));
+        return Err(ApiError::Forbidden(
+            "you cannot grant a role above your own".into(),
+        ));
     }
     let user_id = seo_db::users::user_id_by_email(&state.pool, &email)
         .await?
-        .ok_or_else(|| ApiError::Validation(vec![crate::error::FieldError { field: "email".into(), message: "no user with this email".into() }]))?;
-    if let Some(existing) = seo_db::orgs::membership_grant(&state.pool, user_id, access.org_id).await? {
+        .ok_or_else(|| {
+            ApiError::Validation(vec![crate::error::FieldError {
+                field: "email".into(),
+                message: "no user with this email".into(),
+            }])
+        })?;
+    if let Some(existing) =
+        seo_db::orgs::membership_grant(&state.pool, user_id, access.org_id).await?
+    {
         if existing.rank > access.rank {
-            return Err(ApiError::Forbidden("you cannot change a member ranked above you".into()));
+            return Err(ApiError::Forbidden(
+                "you cannot change a member ranked above you".into(),
+            ));
         }
-        if existing.rank >= OWNER_RANK && target_rank < OWNER_RANK && seo_db::orgs::count_owners(&state.pool, access.org_id).await? <= 1 {
-            return Err(ApiError::Conflict("an organization must keep at least one owner".into()));
+        if existing.rank >= OWNER_RANK
+            && target_rank < OWNER_RANK
+            && seo_db::orgs::count_owners(&state.pool, access.org_id).await? <= 1
+        {
+            return Err(ApiError::Conflict(
+                "an organization must keep at least one owner".into(),
+            ));
         }
     }
     let mut tx = TenantTx::begin(&state.pool, access.org_id).await?;
     seo_db::orgs::upsert_membership(tx.conn(), access.org_id, user_id, &req.role).await?;
-    audit(tx.conn(), Some(access.org_id), Actor::User(access.user_id), "member.upserted", Some("user"), Some(user_id), json!({ "role": req.role }), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(access.org_id),
+        Actor::User(access.user_id),
+        "member.upserted",
+        Some("user"),
+        Some(user_id),
+        json!({ "role": req.role }),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -202,14 +255,30 @@ async fn remove_member(
         .await?
         .ok_or(ApiError::NotFound)?;
     if existing.rank > access.rank {
-        return Err(ApiError::Forbidden("you cannot remove a member ranked above you".into()));
+        return Err(ApiError::Forbidden(
+            "you cannot remove a member ranked above you".into(),
+        ));
     }
-    if existing.rank >= OWNER_RANK && seo_db::orgs::count_owners(&state.pool, access.org_id).await? <= 1 {
-        return Err(ApiError::Conflict("an organization must keep at least one owner".into()));
+    if existing.rank >= OWNER_RANK
+        && seo_db::orgs::count_owners(&state.pool, access.org_id).await? <= 1
+    {
+        return Err(ApiError::Conflict(
+            "an organization must keep at least one owner".into(),
+        ));
     }
     seo_db::orgs::remove_membership(&state.pool, access.org_id, user_id).await?;
     let mut tx = TenantTx::begin(&state.pool, access.org_id).await?;
-    audit(tx.conn(), Some(access.org_id), Actor::User(access.user_id), "member.removed", Some("user"), Some(user_id), json!({}), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(access.org_id),
+        Actor::User(access.user_id),
+        "member.removed",
+        Some("user"),
+        Some(user_id),
+        json!({}),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -234,7 +303,9 @@ async fn create_user(
     Json(req): Json<CreateUser>,
 ) -> ApiResult<(StatusCode, Json<User>)> {
     if !user.is_platform_admin {
-        return Err(ApiError::Forbidden("only platform administrators can create users".into()));
+        return Err(ApiError::Forbidden(
+            "only platform administrators can create users".into(),
+        ));
     }
     let mut v = Validator::default();
     let email = normalized_email(&mut v, &req.email);
@@ -247,8 +318,25 @@ async fn create_user(
         .map_err(ApiError::internal)?
         .map_err(ApiError::internal)?;
     let mut conn = state.pool.acquire().await.map_err(ApiError::internal)?;
-    let created = seo_db::users::create_user(&mut conn, &email.unwrap_or_default(), &display_name.unwrap_or_default(), &hash, false).await?;
-    audit(&mut conn, None, Actor::User(user.user_id), "user.created", Some("user"), Some(created.id), json!({}), &rid).await?;
+    let created = seo_db::users::create_user(
+        &mut conn,
+        &email.unwrap_or_default(),
+        &display_name.unwrap_or_default(),
+        &hash,
+        false,
+    )
+    .await?;
+    audit(
+        &mut conn,
+        None,
+        Actor::User(user.user_id),
+        "user.created",
+        Some("user"),
+        Some(created.id),
+        json!({}),
+        &rid,
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -267,11 +355,23 @@ async fn set_emergency_stop(
     Json(req): Json<EmergencyStop>,
 ) -> ApiResult<StatusCode> {
     if !user.is_platform_admin {
-        return Err(ApiError::Forbidden("only platform administrators can change the global emergency stop".into()));
+        return Err(ApiError::Forbidden(
+            "only platform administrators can change the global emergency stop".into(),
+        ));
     }
     seo_db::orgs::set_global_emergency_stop(&state.pool, req.active).await?;
     let mut conn = state.pool.acquire().await.map_err(ApiError::internal)?;
-    audit(&mut conn, None, Actor::User(user.user_id), "system.emergency_stop", None, None, json!({ "active": req.active }), &rid).await?;
+    audit(
+        &mut conn,
+        None,
+        Actor::User(user.user_id),
+        "system.emergency_stop",
+        None,
+        None,
+        json!({ "active": req.active }),
+        &rid,
+    )
+    .await?;
     tracing::warn!(active = req.active, "global emergency stop changed");
     Ok(StatusCode::NO_CONTENT)
 }

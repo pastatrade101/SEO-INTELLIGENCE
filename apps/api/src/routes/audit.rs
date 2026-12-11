@@ -32,11 +32,20 @@ pub struct AuditQuery {
 /// Audit events for this organization, newest first.
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/audit-logs", tag = "audit", security(("session" = [])),
     params(("org_id" = Uuid, Path), AuditQuery, PageQuery), responses((status = 200, body = Paged<AuditLog>)))]
-async fn list_audit_logs(State(s): State<AppState>, Org(a): Org, Query(f): Query<AuditQuery>, q: PageParams) -> ApiResult<Json<Paged<AuditLog>>> {
+async fn list_audit_logs(
+    State(s): State<AppState>,
+    Org(a): Org,
+    Query(f): Query<AuditQuery>,
+    q: PageParams,
+) -> ApiResult<Json<Paged<AuditLog>>> {
     a.require(Permission::AuditRead)?;
     let page = q.page()?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
-    let filter = AuditFilter { action_prefix: f.action.map(|a| a.chars().take(100).collect()), since: f.since, until: f.until };
+    let filter = AuditFilter {
+        action_prefix: f.action.map(|a| a.chars().take(100).collect()),
+        since: f.since,
+        until: f.until,
+    };
     let rows = seo_db::audit::list(&mut tx, &filter, &page).await?;
     Ok(Json(Page::from_rows(rows, &page, |r| r.id).into()))
 }

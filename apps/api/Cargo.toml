@@ -43,6 +43,9 @@ base64.workspace = true
 [dev-dependencies]
 seo-test-support.workspace = true
 http-body-util.workspace = true
+tracing-subscriber.workspace = true
+seo-worker = { path = "../worker" }
+sqlx.workspace = true
 tower.workspace = true
 
 [lints]

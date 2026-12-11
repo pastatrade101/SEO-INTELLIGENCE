@@ -25,7 +25,14 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(cancel_job))
 }
 
-const STATUSES: &[&str] = &["queued", "running", "succeeded", "failed", "dead", "cancelled"];
+const STATUSES: &[&str] = &[
+    "queued",
+    "running",
+    "succeeded",
+    "failed",
+    "dead",
+    "cancelled",
+];
 
 #[derive(Deserialize, IntoParams)]
 pub struct JobQuery {
@@ -37,16 +44,32 @@ pub struct JobQuery {
 /// Jobs for this organization, newest first.
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/jobs", tag = "jobs", security(("session" = [])),
     params(("org_id" = Uuid, Path), JobQuery, PageQuery), responses((status = 200, body = Paged<Job>)))]
-async fn list_jobs(State(s): State<AppState>, Org(a): Org, Query(f): Query<JobQuery>, q: PageParams) -> ApiResult<Json<Paged<Job>>> {
+async fn list_jobs(
+    State(s): State<AppState>,
+    Org(a): Org,
+    Query(f): Query<JobQuery>,
+    q: PageParams,
+) -> ApiResult<Json<Paged<Job>>> {
     a.require(Permission::JobsRead)?;
     if let Some(st) = &f.status {
         if !STATUSES.contains(&st.as_str()) {
-            return Err(ApiError::BadRequest(format!("status must be one of {}", STATUSES.join(", "))));
+            return Err(ApiError::BadRequest(format!(
+                "status must be one of {}",
+                STATUSES.join(", ")
+            )));
         }
     }
     let page = q.page()?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
-    let rows = queue::list_jobs(&mut tx, &JobFilter { status: f.status, kind: f.kind }, &page).await?;
+    let rows = queue::list_jobs(
+        &mut tx,
+        &JobFilter {
+            status: f.status,
+            kind: f.kind,
+        },
+        &page,
+    )
+    .await?;
     Ok(Json(Page::from_rows(rows, &page, |j| j.id).into()))
 }
 
@@ -59,12 +82,19 @@ pub struct JobDetail {
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/jobs/{job_id}", tag = "jobs", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("job_id" = Uuid, Path)), responses((status = 200, body = JobDetail), (status = 404)))]
-async fn get_job(State(s): State<AppState>, Org(a): Org, path: Path<(Uuid, Uuid)>) -> ApiResult<Json<JobDetail>> {
+async fn get_job(
+    State(s): State<AppState>,
+    Org(a): Org,
+    path: Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<JobDetail>> {
     let Path((_, id)) = path;
     a.require(Permission::JobsRead)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     let (job, attempt_history) = queue::get_job(&mut tx, id).await?;
-    Ok(Json(JobDetail { job, attempt_history }))
+    Ok(Json(JobDetail {
+        job,
+        attempt_history,
+    }))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -74,12 +104,27 @@ pub struct CancelResult {
 
 #[utoipa::path(post, path = "/api/v1/orgs/{org_id}/jobs/{job_id}/cancel", tag = "jobs", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("job_id" = Uuid, Path)), responses((status = 200, body = CancelResult), (status = 404)))]
-async fn cancel_job(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, path: Path<(Uuid, Uuid)>) -> ApiResult<Json<CancelResult>> {
+async fn cancel_job(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    path: Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<CancelResult>> {
     let Path((_, id)) = path;
     a.require(Permission::JobsManage)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     let outcome = queue::cancel(&mut tx, id).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "job.cancel", Some("job"), Some(id), json!({ "outcome": outcome }), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "job.cancel",
+        Some("job"),
+        Some(id),
+        json!({ "outcome": outcome }),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(CancelResult { outcome }))
 }

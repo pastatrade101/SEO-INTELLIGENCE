@@ -7,7 +7,9 @@ use tokio_util::sync::CancellationToken;
 async fn main() -> anyhow::Result<()> {
     let cfg = WorkerConfig::load(&Env).context("invalid configuration")?;
     seo_observability::init_tracing("seo-worker", cfg.log_format == LogFormat::Json);
-    let pool = seo_db::connect(&cfg.database).await.context("database connection")?;
+    let pool = seo_db::connect(&cfg.database)
+        .await
+        .context("database connection")?;
     seo_db::check_runtime_role(&pool, seo_db::RuntimeRole::Worker)
         .await
         .map_err(anyhow::Error::msg)?;
@@ -40,7 +42,8 @@ async fn wait_for_signal() {
     };
     #[cfg(unix)]
     let term = async {
-        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
             s.recv().await;
         }
     };

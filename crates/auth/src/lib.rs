@@ -87,13 +87,22 @@ pub struct OrgAccess {
 pub const OWNER_RANK: i32 = 400;
 
 impl OrgAccess {
-    pub fn from_membership(org_id: Uuid, user_id: Uuid, role: String, rank: i32, permissions: &[String]) -> Self {
+    pub fn from_membership(
+        org_id: Uuid,
+        user_id: Uuid,
+        role: String,
+        rank: i32,
+        permissions: &[String],
+    ) -> Self {
         Self {
             org_id,
             user_id,
             role,
             rank,
-            permissions: permissions.iter().filter_map(|p| Permission::parse(p)).collect(),
+            permissions: permissions
+                .iter()
+                .filter_map(|p| Permission::parse(p))
+                .collect(),
         }
     }
 
@@ -155,12 +164,27 @@ mod tests {
             &["projects.read".into(), "bogus".into()],
         );
         assert!(viewer.require(Permission::ProjectsRead).is_ok());
-        assert_eq!(viewer.require(Permission::ProjectsManage), Err(Forbidden(Permission::ProjectsManage)));
-        assert!(!viewer.can_assign_rank(100), "viewer cannot manage members at all");
+        assert_eq!(
+            viewer.require(Permission::ProjectsManage),
+            Err(Forbidden(Permission::ProjectsManage))
+        );
+        assert!(
+            !viewer.can_assign_rank(100),
+            "viewer cannot manage members at all"
+        );
 
-        let admin = OrgAccess::from_membership(Uuid::nil(), Uuid::nil(), "admin".into(), 300, &["members.manage".into()]);
+        let admin = OrgAccess::from_membership(
+            Uuid::nil(),
+            Uuid::nil(),
+            "admin".into(),
+            300,
+            &["members.manage".into()],
+        );
         assert!(admin.can_assign_rank(300));
-        assert!(!admin.can_assign_rank(OWNER_RANK), "admin cannot create owners");
+        assert!(
+            !admin.can_assign_rank(OWNER_RANK),
+            "admin cannot create owners"
+        );
 
         let pa = OrgAccess::platform_admin(Uuid::nil(), Uuid::nil());
         assert!(Permission::ALL.iter().all(|p| pa.has(*p)));

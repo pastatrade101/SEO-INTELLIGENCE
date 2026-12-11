@@ -1,7 +1,9 @@
 //! Cryptographic primitives: password hashing, opaque tokens, secret
 //! encryption at rest and HMAC request signatures.
 
-use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{
+    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+};
 use argon2::Argon2;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -105,7 +107,13 @@ pub fn encrypt(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, 
     let cipher = XChaCha20Poly1305::new(key.into());
     let nonce = XChaCha20Poly1305::generate_nonce(&mut chacha20poly1305::aead::OsRng);
     let ct = cipher
-        .encrypt(&nonce, Payload { msg: plaintext, aad })
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .map_err(|_| CryptoError::Encrypt)?;
     let mut out = nonce.to_vec();
     out.extend_from_slice(&ct);
@@ -178,8 +186,14 @@ mod tests {
     fn encryption_round_trip_and_tamper_detection() {
         let key = [3u8; 32];
         let ct = encrypt(&key, b"agent secret", b"key-1").expect("encrypt");
-        assert_eq!(decrypt(&key, &ct, b"key-1").expect("decrypt"), b"agent secret");
-        assert!(decrypt(&key, &ct, b"key-2").is_err(), "aad must bind context");
+        assert_eq!(
+            decrypt(&key, &ct, b"key-1").expect("decrypt"),
+            b"agent secret"
+        );
+        assert!(
+            decrypt(&key, &ct, b"key-2").is_err(),
+            "aad must bind context"
+        );
         assert!(decrypt(&[4u8; 32], &ct, b"key-1").is_err(), "wrong key");
         let mut tampered = ct.clone();
         let last = tampered.len() - 1;

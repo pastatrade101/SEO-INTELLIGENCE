@@ -1,0 +1,98 @@
+# Single-host deployment: PostgreSQL, a one-shot migration, API, worker,
+# scheduler and Caddy (TLS + reverse proxy).
+#   cp deployment/env.example deployment/.env   # then fill in every secret
+#   docker compose -f deployment/docker-compose.yml --env-file deployment/.env up -d --build
+name: seo-intelligence
+
+x-app: &app
+  image: seo-intelligence:${SEO_IMAGE_TAG:-local}
+  restart: unless-stopped
+  read_only: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  environment: &app-env
+    SEO_LOG_FORMAT: json
+    SEO_MASTER_KEY: ${SEO_MASTER_KEY:?set SEO_MASTER_KEY}
+    SEO_MASTER_KEY_ID: ${SEO_MASTER_KEY_ID:-k1}
+    SEO_RETIRED_KEYS: ${SEO_RETIRED_KEYS:-}
+
+services:
+  postgres:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD}
+      SEO_DB_NAME: seo
+      SEO_OWNER_PASSWORD: ${SEO_OWNER_PASSWORD:?}
+      SEO_APP_PASSWORD: ${SEO_APP_PASSWORD:?}
+      SEO_WORKER_PASSWORD: ${SEO_WORKER_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sh:/docker-entrypoint-initdb.d/10-seo.sh:ro
+      - ./postgres/roles.sql:/seo-sql/roles.sql:ro
+      - ./postgres/database-grants.sql:/seo-sql/database-grants.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d seo"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Not published to the host: only reachable on the compose network.
+
+  migrate:
+    <<: *app
+    build:
+      context: ..
+      dockerfile: deployment/docker/Dockerfile
+    restart: "no"
+    command: ["seo-cli", "migrate"]
+    environment:
+      SEO_DATABASE_URL: postgres://seo_owner:${SEO_OWNER_PASSWORD}@postgres:5432/seo
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    command: ["seo-api"]
+    environment:
+      <<: *app-env
+      SEO_DATABASE_URL: postgres://seo_app:${SEO_APP_PASSWORD}@postgres:5432/seo
+      SEO_API_BIND: 0.0.0.0:8080
+      SEO_TRUST_FORWARDED_FOR: "true"
+      SEO_CORS_ALLOWED_ORIGINS: ${SEO_CORS_ALLOWED_ORIGINS:-}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *app
+    command: ["seo-worker"]
+    environment:
+      <<: *app-env
+      SEO_DATABASE_URL: postgres://seo_worker:${SEO_WORKER_PASSWORD}@postgres:5432/seo
+      SEO_WORKER_CONCURRENCY: ${SEO_WORKER_CONCURRENCY:-8}
+    stop_grace_period: 40s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  scheduler:
+    <<: *app
+    command: ["seo-scheduler"]
+    environment:
+      <<: *app-env
+      SEO_DATABASE_URL: postgres://seo_worker:${SEO_WORKER_PASSWORD}@postgres:5432/seo
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      SEO_PUBLIC_HOST: ${SEO_PUBLIC_HOST:?set SEO_PUBLIC_HOST}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  caddy_data:

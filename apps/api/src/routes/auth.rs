@@ -46,7 +46,9 @@ async fn login(
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<Json<LoginResponse>> {
     let email = req.email.trim().to_lowercase();
-    if !state.login_limiter.check(&format!("ip:{ip}")) || !state.login_limiter.check(&format!("email:{email}")) {
+    if !state.login_limiter.check(&format!("ip:{ip}"))
+        || !state.login_limiter.check(&format!("email:{email}"))
+    {
         return Err(ApiError::TooManyRequests);
     }
     if email.len() > 320 || req.password.len() > seo_security::MAX_PASSWORD_LEN * 4 {
@@ -59,16 +61,19 @@ async fn login(
         Some(c) => {
             let hash = c.password_hash.clone();
             let pw = password.clone();
-            let valid = tokio::task::spawn_blocking(move || seo_security::verify_password(&pw, &hash))
-                .await
-                .map_err(ApiError::internal)?;
+            let valid =
+                tokio::task::spawn_blocking(move || seo_security::verify_password(&pw, &hash))
+                    .await
+                    .map_err(ApiError::internal)?;
             (valid && !c.disabled, Some(c.id))
         }
         None => {
             let pw = password.clone();
-            tokio::task::spawn_blocking(move || seo_security::verify_password(&pw, seo_security::dummy_password_hash()))
-                .await
-                .map_err(ApiError::internal)?;
+            tokio::task::spawn_blocking(move || {
+                seo_security::verify_password(&pw, seo_security::dummy_password_hash())
+            })
+            .await
+            .map_err(ApiError::internal)?;
             (false, None)
         }
     };
@@ -78,13 +83,36 @@ async fn login(
     };
 
     let token = seo_security::generate_token("ses");
-    let expires_at = Utc::now() + chrono::Duration::from_std(state.session_ttl).map_err(ApiError::internal)?;
-    let session_id = seo_db::users::create_session(&state.pool, user_id, &seo_security::token_hash(&token), expires_at).await?;
+    let expires_at =
+        Utc::now() + chrono::Duration::from_std(state.session_ttl).map_err(ApiError::internal)?;
+    let session_id = seo_db::users::create_session(
+        &state.pool,
+        user_id,
+        &seo_security::token_hash(&token),
+        expires_at,
+    )
+    .await?;
     seo_db::users::record_login(&state.pool, user_id).await?;
     let mut conn = state.pool.acquire().await.map_err(ApiError::internal)?;
-    audit(&mut conn, None, Actor::User(user_id), "auth.login", Some("session"), Some(session_id), json!({}), &req_id).await?;
-    let user = seo_db::users::get_user(&state.pool, user_id).await?.ok_or(ApiError::Unauthorized)?;
-    Ok(Json(LoginResponse { token, expires_at, user }))
+    audit(
+        &mut conn,
+        None,
+        Actor::User(user_id),
+        "auth.login",
+        Some("session"),
+        Some(session_id),
+        json!({}),
+        &req_id,
+    )
+    .await?;
+    let user = seo_db::users::get_user(&state.pool, user_id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    Ok(Json(LoginResponse {
+        token,
+        expires_at,
+        user,
+    }))
 }
 
 /// Revoke the current session.
@@ -113,5 +141,6 @@ pub fn check_password(v: &mut crate::error::Validator, password: &str) {
 }
 
 pub fn normalized_email(v: &mut crate::error::Validator, email: &str) -> Option<String> {
-    v.check(validate::email("email", email)).map(|e| e.to_lowercase())
+    v.check(validate::email("email", email))
+        .map(|e| e.to_lowercase())
 }

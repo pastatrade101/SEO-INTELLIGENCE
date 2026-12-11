@@ -172,7 +172,13 @@ mod tests {
 
     #[test]
     fn canonical_string_is_stable() {
-        let c = canonical_request("post", "/api/v1/agents/heartbeat", 1700000000, "abcdefghijklmnop", b"{}");
+        let c = canonical_request(
+            "post",
+            "/api/v1/agents/heartbeat",
+            1700000000,
+            "abcdefghijklmnop",
+            b"{}",
+        );
         assert_eq!(
             c,
             "OAP1\nPOST\n/api/v1/agents/heartbeat\n1700000000\nabcdefghijklmnop\n\
@@ -182,7 +188,10 @@ mod tests {
 
     #[test]
     fn parses_authorization() {
-        assert_eq!(parse_authorization("OAP-HMAC-SHA256 KeyId=oap_abc123"), Some("oap_abc123"));
+        assert_eq!(
+            parse_authorization("OAP-HMAC-SHA256 KeyId=oap_abc123"),
+            Some("oap_abc123")
+        );
         assert_eq!(parse_authorization("Bearer x"), None);
         assert_eq!(parse_authorization("OAP-HMAC-SHA256 KeyId="), None);
         assert_eq!(parse_authorization("OAP-HMAC-SHA256 KeyId=a b"), None);

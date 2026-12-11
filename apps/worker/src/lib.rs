@@ -20,7 +20,11 @@ struct PruneNonces;
 #[async_trait]
 impl JobHandler for PruneNonces {
     async fn handle(&self, ctx: &JobContext) -> Result<Value, JobError> {
-        let mut conn = ctx.pool.acquire().await.map_err(|e| JobError::Retryable(e.to_string()))?;
+        let mut conn = ctx
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| JobError::Retryable(e.to_string()))?;
         let n = seo_db::agents::prune_nonces(&mut conn, seo_agent_protocol::NONCE_RETENTION_SECS)
             .await
             .map_err(db_err)?;
@@ -33,8 +37,14 @@ struct PruneSessions;
 #[async_trait]
 impl JobHandler for PruneSessions {
     async fn handle(&self, ctx: &JobContext) -> Result<Value, JobError> {
-        let mut conn = ctx.pool.acquire().await.map_err(|e| JobError::Retryable(e.to_string()))?;
-        let n = seo_db::users::prune_sessions(&mut conn).await.map_err(db_err)?;
+        let mut conn = ctx
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| JobError::Retryable(e.to_string()))?;
+        let n = seo_db::users::prune_sessions(&mut conn)
+            .await
+            .map_err(db_err)?;
         Ok(json!({ "deleted": n }))
     }
 }
@@ -46,8 +56,14 @@ struct PruneJobs {
 #[async_trait]
 impl JobHandler for PruneJobs {
     async fn handle(&self, ctx: &JobContext) -> Result<Value, JobError> {
-        let mut conn = ctx.pool.acquire().await.map_err(|e| JobError::Retryable(e.to_string()))?;
-        let n = seo_job_engine::queue::prune_jobs(&mut conn, self.retention).await.map_err(db_err)?;
+        let mut conn = ctx
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| JobError::Retryable(e.to_string()))?;
+        let n = seo_job_engine::queue::prune_jobs(&mut conn, self.retention)
+            .await
+            .map_err(db_err)?;
         Ok(json!({ "deleted": n }))
     }
 }
@@ -56,5 +72,10 @@ pub fn registry(job_retention: Duration) -> Registry {
     Registry::new()
         .register(PRUNE_NONCES, PruneNonces)
         .register(PRUNE_SESSIONS, PruneSessions)
-        .register(PRUNE_JOBS, PruneJobs { retention: job_retention })
+        .register(
+            PRUNE_JOBS,
+            PruneJobs {
+                retention: job_retention,
+            },
+        )
 }

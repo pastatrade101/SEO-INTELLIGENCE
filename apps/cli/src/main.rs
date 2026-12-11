@@ -48,9 +48,17 @@ async fn main() -> anyhow::Result<()> {
         Command::Migrate => {
             let pool = seo_db::connect(&DatabaseConfig::load(&Env)?).await?;
             seo_db::migrate(&pool).await.context("migration failed")?;
-            println!("migrations applied ({} known)", seo_db::MIGRATOR.migrations.len());
+            println!(
+                "migrations applied ({} known)",
+                seo_db::MIGRATOR.migrations.len()
+            );
         }
-        Command::Bootstrap { email, name, org_name, org_slug } => {
+        Command::Bootstrap {
+            email,
+            name,
+            org_name,
+            org_slug,
+        } => {
             let email = validate::email("email", &email)?.to_lowercase();
             let name = validate::name("name", &name, 200)?;
             let org_name = validate::name("org_name", &org_name, 200)?;
@@ -70,9 +78,10 @@ async fn main() -> anyhow::Result<()> {
             let hash = seo_security::hash_password(&Secret::new(password))?;
             let pool = seo_db::connect(&DatabaseConfig::load(&Env)?).await?;
             let mut tx = pool.begin().await?;
-            let admins: i64 = seo_db::sqlx::query_scalar("SELECT count(*) FROM users WHERE is_platform_admin")
-                .fetch_one(&mut *tx)
-                .await?;
+            let admins: i64 =
+                seo_db::sqlx::query_scalar("SELECT count(*) FROM users WHERE is_platform_admin")
+                    .fetch_one(&mut *tx)
+                    .await?;
             if admins > 0 {
                 bail!("a platform administrator already exists; use the API to add users");
             }
@@ -94,7 +103,10 @@ async fn main() -> anyhow::Result<()> {
             )
             .await?;
             ttx.commit().await?;
-            println!("created platform admin {} and organization {} ({})", user.email, org.slug, org.id);
+            println!(
+                "created platform admin {} and organization {} ({})",
+                user.email, org.slug, org.id
+            );
         }
     }
     Ok(())

@@ -78,12 +78,20 @@ pub struct AuditFilter {
 }
 
 /// Newest first. The cursor is the last id seen; ids are time ordered.
-pub async fn list(tx: &mut TenantTx, f: &AuditFilter, page: &PageRequest) -> DbResult<Vec<AuditLog>> {
+pub async fn list(
+    tx: &mut TenantTx,
+    f: &AuditFilter,
+    page: &PageRequest,
+) -> DbResult<Vec<AuditLog>> {
     let before = page.after.map(|c| c.0);
-    let prefix = f
-        .action_prefix
-        .as_deref()
-        .map(|p| format!("{}%", p.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+    let prefix = f.action_prefix.as_deref().map(|p| {
+        format!(
+            "{}%",
+            p.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        )
+    });
     Ok(sqlx::query_as(
         "SELECT id, actor_type, actor_id, action, target_type, target_id, metadata, request_id, created_at
          FROM audit_logs

@@ -70,7 +70,11 @@ pub async fn create_client(tx: &mut TenantTx, workspace_id: Uuid, name: &str) ->
     .await?)
 }
 
-pub async fn list_clients(tx: &mut TenantTx, workspace_id: Option<Uuid>, page: &PageRequest) -> DbResult<Vec<Client>> {
+pub async fn list_clients(
+    tx: &mut TenantTx,
+    workspace_id: Option<Uuid>,
+    page: &PageRequest,
+) -> DbResult<Vec<Client>> {
     Ok(sqlx::query_as(
         "SELECT id, organization_id, workspace_id, name, created_at FROM clients
          WHERE id > $1 AND ($2::uuid IS NULL OR workspace_id = $2)
@@ -125,11 +129,13 @@ pub async fn create_project(
 }
 
 pub async fn get_project(tx: &mut TenantTx, id: Uuid) -> DbResult<Project> {
-    sqlx::query_as(&format!("SELECT {PROJECT_COLS} FROM projects WHERE id = $1"))
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await?
-        .ok_or(DbError::NotFound)
+    sqlx::query_as(&format!(
+        "SELECT {PROJECT_COLS} FROM projects WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_optional(tx.conn())
+    .await?
+    .ok_or(DbError::NotFound)
 }
 
 pub struct ProjectFilter {
@@ -137,7 +143,11 @@ pub struct ProjectFilter {
     pub include_archived: bool,
 }
 
-pub async fn list_projects(tx: &mut TenantTx, f: &ProjectFilter, page: &PageRequest) -> DbResult<Vec<Project>> {
+pub async fn list_projects(
+    tx: &mut TenantTx,
+    f: &ProjectFilter,
+    page: &PageRequest,
+) -> DbResult<Vec<Project>> {
     Ok(sqlx::query_as(&format!(
         "SELECT {PROJECT_COLS} FROM projects
          WHERE id > $1 AND ($2::uuid IS NULL OR workspace_id = $2) AND ($3 OR archived_at IS NULL)
@@ -159,7 +169,11 @@ pub struct ProjectUpdate<'a> {
     pub archived: Option<bool>,
 }
 
-pub async fn update_project(tx: &mut TenantTx, id: Uuid, u: &ProjectUpdate<'_>) -> DbResult<Project> {
+pub async fn update_project(
+    tx: &mut TenantTx,
+    id: Uuid,
+    u: &ProjectUpdate<'_>,
+) -> DbResult<Project> {
     sqlx::query_as(&format!(
         "UPDATE projects SET
             name = coalesce($2, name),
@@ -207,7 +221,8 @@ pub struct Website {
     pub updated_at: DateTime<Utc>,
 }
 
-const WEBSITE_COLS: &str = "id, organization_id, project_id, name, primary_domain, industry, target_countries,
+const WEBSITE_COLS: &str =
+    "id, organization_id, project_id, name, primary_domain, industry, target_countries,
     target_languages, business_objectives, target_audiences, conversion_objectives, crawl_config,
     notification_preferences, optimization_level, archived_at, created_at, updated_at";
 
@@ -256,11 +271,13 @@ pub async fn create_website(tx: &mut TenantTx, w: &NewWebsite) -> DbResult<Websi
 }
 
 pub async fn get_website(tx: &mut TenantTx, id: Uuid) -> DbResult<Website> {
-    sqlx::query_as(&format!("SELECT {WEBSITE_COLS} FROM websites WHERE id = $1"))
-        .bind(id)
-        .fetch_optional(tx.conn())
-        .await?
-        .ok_or(DbError::NotFound)
+    sqlx::query_as(&format!(
+        "SELECT {WEBSITE_COLS} FROM websites WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_optional(tx.conn())
+    .await?
+    .ok_or(DbError::NotFound)
 }
 
 pub struct WebsiteFilter {
@@ -272,11 +289,18 @@ pub struct WebsiteFilter {
 }
 
 fn like_pattern(s: &str) -> String {
-    let escaped = s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let escaped = s
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
     format!("%{escaped}%")
 }
 
-pub async fn list_websites(tx: &mut TenantTx, f: &WebsiteFilter, page: &PageRequest) -> DbResult<Vec<Website>> {
+pub async fn list_websites(
+    tx: &mut TenantTx,
+    f: &WebsiteFilter,
+    page: &PageRequest,
+) -> DbResult<Vec<Website>> {
     let pattern = f.search.as_deref().map(like_pattern);
     Ok(sqlx::query_as(&format!(
         "SELECT {WEBSITE_COLS} FROM websites
@@ -357,7 +381,12 @@ pub struct WebsiteDomain {
     pub created_at: DateTime<Utc>,
 }
 
-pub async fn add_domain(tx: &mut TenantTx, website_id: Uuid, hostname: &str, kind: &str) -> DbResult<WebsiteDomain> {
+pub async fn add_domain(
+    tx: &mut TenantTx,
+    website_id: Uuid,
+    hostname: &str,
+    kind: &str,
+) -> DbResult<WebsiteDomain> {
     let org = tx.org_id();
     Ok(sqlx::query_as(
         "INSERT INTO website_domains (id, organization_id, website_id, hostname, kind)
@@ -385,12 +414,14 @@ pub async fn list_domains(tx: &mut TenantTx, website_id: Uuid) -> DbResult<Vec<W
 
 /// The primary domain cannot be removed (it would orphan the website's identity).
 pub async fn remove_domain(tx: &mut TenantTx, website_id: Uuid, domain_id: Uuid) -> DbResult<()> {
-    let n = sqlx::query("DELETE FROM website_domains WHERE id = $1 AND website_id = $2 AND kind <> 'primary'")
-        .bind(domain_id)
-        .bind(website_id)
-        .execute(tx.conn())
-        .await?
-        .rows_affected();
+    let n = sqlx::query(
+        "DELETE FROM website_domains WHERE id = $1 AND website_id = $2 AND kind <> 'primary'",
+    )
+    .bind(domain_id)
+    .bind(website_id)
+    .execute(tx.conn())
+    .await?
+    .rows_affected();
     if n == 0 {
         return Err(DbError::NotFound);
     }

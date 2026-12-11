@@ -87,9 +87,19 @@ where
             .ok_or(ApiError::NotFound)?;
         let state = AppState::from_ref(state);
         if let Some(g) = seo_db::orgs::membership_grant(&state.pool, user.user_id, org_id).await? {
-            return Ok(Org(OrgAccess::from_membership(org_id, user.user_id, g.role_key, g.rank, &g.permissions)));
+            return Ok(Org(OrgAccess::from_membership(
+                org_id,
+                user.user_id,
+                g.role_key,
+                g.rank,
+                &g.permissions,
+            )));
         }
-        if user.is_platform_admin && seo_db::orgs::get_organization(&state.pool, org_id).await?.is_some() {
+        if user.is_platform_admin
+            && seo_db::orgs::get_organization(&state.pool, org_id)
+                .await?
+                .is_some()
+        {
             return Ok(Org(OrgAccess::platform_admin(org_id, user.user_id)));
         }
         Err(ApiError::NotFound)
@@ -229,11 +239,22 @@ where
             .await?
             .ok_or(ApiError::Unauthorized)?;
         let key = app.keys.get(&cred.encryption_key_id).ok_or_else(|| {
-            ApiError::internal(anyhow::anyhow!("encryption key {} not configured", cred.encryption_key_id))
+            ApiError::internal(anyhow::anyhow!(
+                "encryption key {} not configured",
+                cred.encryption_key_id
+            ))
         })?;
-        let secret = seo_security::decrypt(key.key.expose(), &cred.secret_ciphertext, cred.key_id.as_bytes())
-            .map_err(|_| ApiError::internal(anyhow::anyhow!("credential decryption failed")))?;
-        let path = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+        let secret = seo_security::decrypt(
+            key.key.expose(),
+            &cred.secret_ciphertext,
+            cred.key_id.as_bytes(),
+        )
+        .map_err(|_| ApiError::internal(anyhow::anyhow!("credential decryption failed")))?;
+        let path = parts
+            .uri
+            .path_and_query()
+            .map(|p| p.as_str())
+            .unwrap_or("/");
         let canonical = oap::canonical_request(parts.method.as_str(), path, ts, &nonce, &bytes);
         if !seo_security::verify_hmac_sha256_hex(&secret, canonical.as_bytes(), &signature) {
             return Err(ApiError::Unauthorized);

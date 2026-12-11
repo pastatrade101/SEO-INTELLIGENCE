@@ -113,7 +113,15 @@ impl Worker {
                 }
                 continue;
             }
-            let claimed = match queue::claim(&self.pool, &self.settings.worker_id, self.settings.lease, available as i64, &kinds).await {
+            let claimed = match queue::claim(
+                &self.pool,
+                &self.settings.worker_id,
+                self.settings.lease,
+                available as i64,
+                &kinds,
+            )
+            .await
+            {
                 Ok(jobs) => jobs,
                 Err(e) => {
                     tracing::error!(error = %e, "claim failed; backing off");
@@ -128,7 +136,9 @@ impl Worker {
                 continue;
             }
             for job in claimed {
-                let Ok(permit) = permits.clone().acquire_owned().await else { break };
+                let Ok(permit) = permits.clone().acquire_owned().await else {
+                    break;
+                };
                 let this = self.clone();
                 tokio::spawn(async move {
                     this.process(job).await;
@@ -138,16 +148,33 @@ impl Worker {
         }
         tracing::info!("shutdown requested; draining in-flight jobs");
         let all = self.settings.concurrency as u32;
-        match tokio::time::timeout(self.settings.shutdown_grace, permits.clone().acquire_many_owned(all)).await {
+        match tokio::time::timeout(
+            self.settings.shutdown_grace,
+            permits.clone().acquire_many_owned(all),
+        )
+        .await
+        {
             Ok(_) => tracing::info!("worker drained cleanly"),
-            Err(_) => tracing::warn!("grace period elapsed; remaining jobs will be reclaimed after lease expiry"),
+            Err(_) => tracing::warn!(
+                "grace period elapsed; remaining jobs will be reclaimed after lease expiry"
+            ),
         }
     }
 
     /// Claim and process at most `limit` jobs sequentially. Used by tests and
     /// the CLI to run work deterministically.
-    pub async fn run_once(&self, limit: i64) -> Result<Vec<(uuid::Uuid, Outcome)>, seo_db::DbError> {
-        let jobs = queue::claim(&self.pool, &self.settings.worker_id, self.settings.lease, limit, &self.registry.kinds()).await?;
+    pub async fn run_once(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<(uuid::Uuid, Outcome)>, seo_db::DbError> {
+        let jobs = queue::claim(
+            &self.pool,
+            &self.settings.worker_id,
+            self.settings.lease,
+            limit,
+            &self.registry.kinds(),
+        )
+        .await?;
         let mut out = Vec::new();
         for job in jobs {
             let id = job.id;
@@ -157,14 +184,17 @@ impl Worker {
     }
 
     async fn process(&self, job: ClaimedJob) -> Outcome {
-        let span = tracing::info_span!("job", job_id = %job.id, kind = %job.kind, attempt = job.attempts);
+        let span =
+            tracing::info_span!("job", job_id = %job.id, kind = %job.kind, attempt = job.attempts);
         self.process_inner(job).instrument(span).await
     }
 
     async fn process_inner(&self, job: ClaimedJob) -> Outcome {
         let Some(handler) = self.registry.get(&job.kind) else {
             // Unreachable in practice: we only claim registered kinds.
-            return self.record_failure(&job, "no handler registered", false).await;
+            return self
+                .record_failure(&job, "no handler registered", false)
+                .await;
         };
         let cancel = CancellationToken::new();
         let ctx = Arc::new(JobContext {
@@ -200,24 +230,30 @@ impl Worker {
             return Outcome::LeaseLost;
         }
         let outcome = match result {
-            Err(join) if join.is_panic() => self.record_failure(&job, "handler panicked", true).await,
+            Err(join) if join.is_panic() => {
+                self.record_failure(&job, "handler panicked", true).await
+            }
             Err(_) => self.record_failure(&job, "handler aborted", true).await,
-            Ok(_) if cancel.is_cancelled() => match queue::mark_cancelled(&self.pool, &job, &self.settings.worker_id).await {
-                Ok(true) => Outcome::Cancelled,
-                Ok(false) => Outcome::LeaseLost,
-                Err(e) => {
-                    tracing::error!(error = %e, "could not record cancellation");
-                    Outcome::LeaseLost
+            Ok(_) if cancel.is_cancelled() => {
+                match queue::mark_cancelled(&self.pool, &job, &self.settings.worker_id).await {
+                    Ok(true) => Outcome::Cancelled,
+                    Ok(false) => Outcome::LeaseLost,
+                    Err(e) => {
+                        tracing::error!(error = %e, "could not record cancellation");
+                        Outcome::LeaseLost
+                    }
                 }
-            },
-            Ok(Ok(value)) => match queue::complete(&self.pool, &job, &self.settings.worker_id, &value).await {
-                Ok(true) => Outcome::Succeeded,
-                Ok(false) => Outcome::LeaseLost,
-                Err(e) => {
-                    tracing::error!(error = %e, "could not record completion; job will be retried after lease expiry");
-                    Outcome::LeaseLost
+            }
+            Ok(Ok(value)) => {
+                match queue::complete(&self.pool, &job, &self.settings.worker_id, &value).await {
+                    Ok(true) => Outcome::Succeeded,
+                    Ok(false) => Outcome::LeaseLost,
+                    Err(e) => {
+                        tracing::error!(error = %e, "could not record completion; job will be retried after lease expiry");
+                        Outcome::LeaseLost
+                    }
                 }
-            },
+            }
             Ok(Err(JobError::Retryable(msg))) => self.record_failure(&job, &msg, true).await,
             Ok(Err(JobError::Permanent(msg))) => self.record_failure(&job, &msg, false).await,
         };

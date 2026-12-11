@@ -42,7 +42,9 @@ impl From<sqlx::Error> for DbError {
                 match db.code().as_deref() {
                     Some("23505") => DbError::Conflict(constraint),
                     Some("23503") => DbError::InvalidReference(constraint),
-                    Some("23514") | Some("23502") | Some("22P02") => DbError::Constraint(constraint),
+                    Some("23514") | Some("23502") | Some("22P02") => {
+                        DbError::Constraint(constraint)
+                    }
                     _ => DbError::Sqlx(e),
                 }
             }

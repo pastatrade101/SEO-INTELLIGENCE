@@ -4,7 +4,9 @@ use axum::Json;
 use seo_auth::Permission;
 use seo_core::{validate, Page};
 use seo_db::audit::Actor;
-use seo_db::hierarchy::{self as h, Client, Environment, Project, Website, WebsiteDomain, Workspace};
+use seo_db::hierarchy::{
+    self as h, Client, Environment, Project, Website, WebsiteDomain, Workspace,
+};
 use seo_db::TenantTx;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -41,7 +43,11 @@ pub struct CreateNamed {
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/workspaces", tag = "projects", security(("session" = [])),
     params(("org_id" = Uuid, Path), PageQuery), responses((status = 200, body = Paged<Workspace>)))]
-async fn list_workspaces(State(s): State<AppState>, Org(a): Org, q: PageParams) -> ApiResult<Json<Paged<Workspace>>> {
+async fn list_workspaces(
+    State(s): State<AppState>,
+    Org(a): Org,
+    q: PageParams,
+) -> ApiResult<Json<Paged<Workspace>>> {
     a.require(Permission::ProjectsRead)?;
     let page = q.page()?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
@@ -52,12 +58,27 @@ async fn list_workspaces(State(s): State<AppState>, Org(a): Org, q: PageParams) 
 #[utoipa::path(post, path = "/api/v1/orgs/{org_id}/workspaces", tag = "projects", security(("session" = [])),
     params(("org_id" = Uuid, Path)), request_body = CreateNamed,
     responses((status = 201, body = Workspace), (status = 409), (status = 422)))]
-async fn create_workspace(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, Json(req): Json<CreateNamed>) -> ApiResult<(StatusCode, Json<Workspace>)> {
+async fn create_workspace(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    Json(req): Json<CreateNamed>,
+) -> ApiResult<(StatusCode, Json<Workspace>)> {
     a.require(Permission::ProjectsManage)?;
     let name = validate::name("name", &req.name, 200)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     let w = h::create_workspace(&mut tx, &name).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "workspace.created", Some("workspace"), Some(w.id), json!({}), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "workspace.created",
+        Some("workspace"),
+        Some(w.id),
+        json!({}),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(w)))
 }
@@ -77,7 +98,12 @@ pub struct CreateClient {
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/clients", tag = "projects", security(("session" = [])),
     params(("org_id" = Uuid, Path), ClientQuery, PageQuery), responses((status = 200, body = Paged<Client>)))]
-async fn list_clients(State(s): State<AppState>, Org(a): Org, Query(f): Query<ClientQuery>, q: PageParams) -> ApiResult<Json<Paged<Client>>> {
+async fn list_clients(
+    State(s): State<AppState>,
+    Org(a): Org,
+    Query(f): Query<ClientQuery>,
+    q: PageParams,
+) -> ApiResult<Json<Paged<Client>>> {
     a.require(Permission::ProjectsRead)?;
     let page = q.page()?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
@@ -88,12 +114,27 @@ async fn list_clients(State(s): State<AppState>, Org(a): Org, Query(f): Query<Cl
 #[utoipa::path(post, path = "/api/v1/orgs/{org_id}/clients", tag = "projects", security(("session" = [])),
     params(("org_id" = Uuid, Path)), request_body = CreateClient,
     responses((status = 201, body = Client), (status = 400), (status = 409), (status = 422)))]
-async fn create_client(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, Json(req): Json<CreateClient>) -> ApiResult<(StatusCode, Json<Client>)> {
+async fn create_client(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    Json(req): Json<CreateClient>,
+) -> ApiResult<(StatusCode, Json<Client>)> {
     a.require(Permission::ProjectsManage)?;
     let name = validate::name("name", &req.name, 200)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     let c = h::create_client(&mut tx, req.workspace_id, &name).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "client.created", Some("client"), Some(c.id), json!({}), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "client.created",
+        Some("client"),
+        Some(c.id),
+        json!({}),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(c)))
 }
@@ -118,11 +159,24 @@ pub struct CreateProject {
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/projects", tag = "projects", security(("session" = [])),
     params(("org_id" = Uuid, Path), ProjectQuery, PageQuery), responses((status = 200, body = Paged<Project>)))]
-async fn list_projects(State(s): State<AppState>, Org(a): Org, Query(f): Query<ProjectQuery>, q: PageParams) -> ApiResult<Json<Paged<Project>>> {
+async fn list_projects(
+    State(s): State<AppState>,
+    Org(a): Org,
+    Query(f): Query<ProjectQuery>,
+    q: PageParams,
+) -> ApiResult<Json<Paged<Project>>> {
     a.require(Permission::ProjectsRead)?;
     let page = q.page()?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
-    let rows = h::list_projects(&mut tx, &h::ProjectFilter { workspace_id: f.workspace_id, include_archived: f.include_archived }, &page).await?;
+    let rows = h::list_projects(
+        &mut tx,
+        &h::ProjectFilter {
+            workspace_id: f.workspace_id,
+            include_archived: f.include_archived,
+        },
+        &page,
+    )
+    .await?;
     Ok(Json(Page::from_rows(rows, &page, |r| r.id).into()))
 }
 
@@ -136,22 +190,48 @@ fn description(v: &mut Validator, d: &str) -> String {
 #[utoipa::path(post, path = "/api/v1/orgs/{org_id}/projects", tag = "projects", security(("session" = [])),
     params(("org_id" = Uuid, Path)), request_body = CreateProject,
     responses((status = 201, body = Project), (status = 400), (status = 409), (status = 422)))]
-async fn create_project(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, Json(req): Json<CreateProject>) -> ApiResult<(StatusCode, Json<Project>)> {
+async fn create_project(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    Json(req): Json<CreateProject>,
+) -> ApiResult<(StatusCode, Json<Project>)> {
     a.require(Permission::ProjectsManage)?;
     let mut v = Validator::default();
     let name = v.check(validate::name("name", &req.name, 200));
     let desc = description(&mut v, &req.description);
     v.finish()?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
-    let p = h::create_project(&mut tx, req.workspace_id, req.client_id, &name.unwrap_or_default(), &desc).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "project.created", Some("project"), Some(p.id), json!({}), &rid).await?;
+    let p = h::create_project(
+        &mut tx,
+        req.workspace_id,
+        req.client_id,
+        &name.unwrap_or_default(),
+        &desc,
+    )
+    .await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "project.created",
+        Some("project"),
+        Some(p.id),
+        json!({}),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(p)))
 }
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/projects/{project_id}", tag = "projects", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("project_id" = Uuid, Path)), responses((status = 200, body = Project), (status = 404)))]
-async fn get_project(State(s): State<AppState>, Org(a): Org, path: Path<(Uuid, Uuid)>) -> ApiResult<Json<Project>> {
+async fn get_project(
+    State(s): State<AppState>,
+    Org(a): Org,
+    path: Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Project>> {
     let Path((_, id)) = path;
     a.require(Permission::ProjectsRead)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
@@ -170,17 +250,45 @@ pub struct UpdateProject {
 #[utoipa::path(patch, path = "/api/v1/orgs/{org_id}/projects/{project_id}", tag = "projects", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("project_id" = Uuid, Path)), request_body = UpdateProject,
     responses((status = 200, body = Project), (status = 404), (status = 422)))]
-async fn update_project(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, path: Path<(Uuid, Uuid)>, Json(req): Json<UpdateProject>) -> ApiResult<Json<Project>> {
+async fn update_project(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    path: Path<(Uuid, Uuid)>,
+    Json(req): Json<UpdateProject>,
+) -> ApiResult<Json<Project>> {
     let Path((_, id)) = path;
     a.require(Permission::ProjectsManage)?;
     let mut v = Validator::default();
-    let name = req.name.as_deref().and_then(|n| v.check(validate::name("name", n, 200)));
+    let name = req
+        .name
+        .as_deref()
+        .and_then(|n| v.check(validate::name("name", n, 200)));
     let desc = req.description.as_deref().map(|d| description(&mut v, d));
     v.finish()?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
-    let p = h::update_project(&mut tx, id, &h::ProjectUpdate { name: name.as_deref(), description: desc.as_deref(), emergency_stop: req.emergency_stop, archived: req.archived }).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "project.updated", Some("project"), Some(id),
-        json!({ "emergency_stop": req.emergency_stop, "archived": req.archived }), &rid).await?;
+    let p = h::update_project(
+        &mut tx,
+        id,
+        &h::ProjectUpdate {
+            name: name.as_deref(),
+            description: desc.as_deref(),
+            emergency_stop: req.emergency_stop,
+            archived: req.archived,
+        },
+    )
+    .await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "project.updated",
+        Some("project"),
+        Some(id),
+        json!({ "emergency_stop": req.emergency_stop, "archived": req.archived }),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(p))
 }
@@ -188,8 +296,17 @@ async fn update_project(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqI
 // ---------------------------------------------------------------- websites
 
 pub const INDUSTRIES: &[&str] = &[
-    "tourism", "education", "government", "healthcare", "finance", "ecommerce",
-    "professional_services", "corporate", "nonprofit", "media", "other",
+    "tourism",
+    "education",
+    "government",
+    "healthcare",
+    "finance",
+    "ecommerce",
+    "professional_services",
+    "corporate",
+    "nonprofit",
+    "media",
+    "other",
 ];
 
 /// Crawl settings. Robots.txt compliance is always on and is not configurable.
@@ -216,30 +333,61 @@ pub struct CrawlConfig {
     pub keep_query_params: Vec<String>,
 }
 
-fn d_max_pages() -> u32 { 5000 }
-fn d_max_depth() -> u32 { 10 }
-fn d_concurrency() -> u32 { 2 }
-fn d_delay() -> u32 { 500 }
+fn d_max_pages() -> u32 {
+    5000
+}
+fn d_max_depth() -> u32 {
+    10
+}
+fn d_concurrency() -> u32 {
+    2
+}
+fn d_delay() -> u32 {
+    500
+}
 
 impl Default for CrawlConfig {
     fn default() -> Self {
-        Self { max_pages: 5000, max_depth: 10, concurrency_per_host: 2, min_delay_ms: 500, render_javascript: false, keep_query_params: vec![] }
+        Self {
+            max_pages: 5000,
+            max_depth: 10,
+            concurrency_per_host: 2,
+            min_delay_ms: 500,
+            render_javascript: false,
+            keep_query_params: vec![],
+        }
     }
 }
 
 impl CrawlConfig {
     fn validate(&self, v: &mut Validator) {
-        if !(1..=100_000).contains(&self.max_pages) { v.fail("crawl_config.max_pages", "must be 1-100000"); }
-        if !(1..=50).contains(&self.max_depth) { v.fail("crawl_config.max_depth", "must be 1-50"); }
-        if !(1..=8).contains(&self.concurrency_per_host) { v.fail("crawl_config.concurrency_per_host", "must be 1-8"); }
-        if self.min_delay_ms > 60_000 { v.fail("crawl_config.min_delay_ms", "must be 0-60000"); }
-        if self.keep_query_params.len() > 50 || self.keep_query_params.iter().any(|p| p.is_empty() || p.len() > 64) {
-            v.fail("crawl_config.keep_query_params", "at most 50 names of 1-64 characters");
+        if !(1..=100_000).contains(&self.max_pages) {
+            v.fail("crawl_config.max_pages", "must be 1-100000");
+        }
+        if !(1..=50).contains(&self.max_depth) {
+            v.fail("crawl_config.max_depth", "must be 1-50");
+        }
+        if !(1..=8).contains(&self.concurrency_per_host) {
+            v.fail("crawl_config.concurrency_per_host", "must be 1-8");
+        }
+        if self.min_delay_ms > 60_000 {
+            v.fail("crawl_config.min_delay_ms", "must be 0-60000");
+        }
+        if self.keep_query_params.len() > 50
+            || self
+                .keep_query_params
+                .iter()
+                .any(|p| p.is_empty() || p.len() > 64)
+        {
+            v.fail(
+                "crawl_config.keep_query_params",
+                "at most 50 names of 1-64 characters",
+            );
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NotificationPreferences {
     #[serde(default)]
@@ -249,40 +397,80 @@ pub struct NotificationPreferences {
     pub min_severity: String,
 }
 
-fn d_severity() -> String { "warning".into() }
+fn d_severity() -> String {
+    "warning".into()
+}
+
+impl Default for NotificationPreferences {
+    fn default() -> Self {
+        Self {
+            emails: vec![],
+            min_severity: d_severity(),
+        }
+    }
+}
 
 impl NotificationPreferences {
     fn validate(&self, v: &mut Validator) {
-        if self.emails.len() > 20 { v.fail("notification_preferences.emails", "at most 20 recipients"); }
+        if self.emails.len() > 20 {
+            v.fail("notification_preferences.emails", "at most 20 recipients");
+        }
         for e in &self.emails {
             if validate::email("notification_preferences.emails", e).is_err() {
-                v.fail("notification_preferences.emails", format!("invalid email: {e}"));
+                v.fail(
+                    "notification_preferences.emails",
+                    format!("invalid email: {e}"),
+                );
             }
         }
         if !["info", "warning", "critical"].contains(&self.min_severity.as_str()) {
-            v.fail("notification_preferences.min_severity", "must be info, warning or critical");
+            v.fail(
+                "notification_preferences.min_severity",
+                "must be info, warning or critical",
+            );
         }
     }
 }
 
 fn short_list(v: &mut Validator, field: &'static str, items: &[String]) -> Value {
-    if items.len() > 20 || items.iter().any(|i| i.trim().is_empty() || i.chars().count() > 300) {
+    if items.len() > 20
+        || items
+            .iter()
+            .any(|i| i.trim().is_empty() || i.chars().count() > 300)
+    {
         v.fail(field, "at most 20 entries of 1-300 characters");
     }
     json!(items.iter().map(|i| i.trim()).collect::<Vec<_>>())
 }
 
-fn locales(v: &mut Validator, countries: &[String], languages: &[String]) -> (Vec<String>, Vec<String>) {
-    if countries.len() > 250 { v.fail("target_countries", "too many entries"); }
-    if languages.len() > 100 { v.fail("target_languages", "too many entries"); }
-    let c = countries.iter().filter_map(|c| v.check(validate::country_code("target_countries", c))).collect();
-    let l = languages.iter().filter_map(|l| v.check(validate::language_tag("target_languages", l))).collect();
+fn locales(
+    v: &mut Validator,
+    countries: &[String],
+    languages: &[String],
+) -> (Vec<String>, Vec<String>) {
+    if countries.len() > 250 {
+        v.fail("target_countries", "too many entries");
+    }
+    if languages.len() > 100 {
+        v.fail("target_languages", "too many entries");
+    }
+    let c = countries
+        .iter()
+        .filter_map(|c| v.check(validate::country_code("target_countries", c)))
+        .collect();
+    let l = languages
+        .iter()
+        .filter_map(|l| v.check(validate::language_tag("target_languages", l)))
+        .collect();
     (c, l)
 }
 
 fn industry(v: &mut Validator, i: &str) -> String {
     if !INDUSTRIES.contains(&i) {
-        v.fail("industry", format!("must be one of: {}", INDUSTRIES.join(", ")));
+        v.fail(
+            "industry",
+            format!("must be one of: {}", INDUSTRIES.join(", ")),
+        );
     }
     i.to_string()
 }
@@ -314,7 +502,9 @@ pub struct CreateWebsite {
     pub notification_preferences: NotificationPreferences,
 }
 
-fn d_industry() -> String { "other".into() }
+fn d_industry() -> String {
+    "other".into()
+}
 
 #[derive(Deserialize, IntoParams)]
 pub struct WebsiteQuery {
@@ -328,12 +518,29 @@ pub struct WebsiteQuery {
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/websites", tag = "websites", security(("session" = [])),
     params(("org_id" = Uuid, Path), WebsiteQuery, PageQuery), responses((status = 200, body = Paged<Website>)))]
-async fn list_websites(State(s): State<AppState>, Org(a): Org, Query(f): Query<WebsiteQuery>, q: PageParams) -> ApiResult<Json<Paged<Website>>> {
+async fn list_websites(
+    State(s): State<AppState>,
+    Org(a): Org,
+    Query(f): Query<WebsiteQuery>,
+    q: PageParams,
+) -> ApiResult<Json<Paged<Website>>> {
     a.require(Permission::ProjectsRead)?;
     let page = q.page()?;
-    let search = f.q.map(|s| s.trim().chars().take(100).collect::<String>()).filter(|s| !s.is_empty());
+    let search =
+        f.q.map(|s| s.trim().chars().take(100).collect::<String>())
+            .filter(|s| !s.is_empty());
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
-    let rows = h::list_websites(&mut tx, &h::WebsiteFilter { project_id: f.project_id, industry: f.industry, search, include_archived: f.include_archived }, &page).await?;
+    let rows = h::list_websites(
+        &mut tx,
+        &h::WebsiteFilter {
+            project_id: f.project_id,
+            industry: f.industry,
+            search,
+            include_archived: f.include_archived,
+        },
+        &page,
+    )
+    .await?;
     Ok(Json(Page::from_rows(rows, &page, |r| r.id).into()))
 }
 
@@ -341,7 +548,12 @@ async fn list_websites(State(s): State<AppState>, Org(a): Org, Query(f): Query<W
 #[utoipa::path(post, path = "/api/v1/orgs/{org_id}/websites", tag = "websites", security(("session" = [])),
     params(("org_id" = Uuid, Path)), request_body = CreateWebsite,
     responses((status = 201, body = Website), (status = 400), (status = 409), (status = 422)))]
-async fn create_website(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, Json(req): Json<CreateWebsite>) -> ApiResult<(StatusCode, Json<Website>)> {
+async fn create_website(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    Json(req): Json<CreateWebsite>,
+) -> ApiResult<(StatusCode, Json<Website>)> {
     a.require(Permission::ProjectsManage)?;
     let mut v = Validator::default();
     let name = v.check(validate::name("name", &req.name, 200));
@@ -369,15 +581,28 @@ async fn create_website(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqI
     };
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     let w = h::create_website(&mut tx, &new).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "website.created", Some("website"), Some(w.id),
-        json!({ "primary_domain": w.primary_domain }), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "website.created",
+        Some("website"),
+        Some(w.id),
+        json!({ "primary_domain": w.primary_domain }),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(w)))
 }
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/websites/{website_id}", tag = "websites", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path)), responses((status = 200, body = Website), (status = 404)))]
-async fn get_website(State(s): State<AppState>, Org(a): Org, path: Path<(Uuid, Uuid)>) -> ApiResult<Json<Website>> {
+async fn get_website(
+    State(s): State<AppState>,
+    Org(a): Org,
+    path: Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Website>> {
     let Path((_, id)) = path;
     a.require(Permission::ProjectsRead)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
@@ -404,24 +629,46 @@ pub struct UpdateWebsite {
 #[utoipa::path(patch, path = "/api/v1/orgs/{org_id}/websites/{website_id}", tag = "websites", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path)), request_body = UpdateWebsite,
     responses((status = 200, body = Website), (status = 404), (status = 422)))]
-async fn update_website(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, path: Path<(Uuid, Uuid)>, Json(req): Json<UpdateWebsite>) -> ApiResult<Json<Website>> {
+async fn update_website(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    path: Path<(Uuid, Uuid)>,
+    Json(req): Json<UpdateWebsite>,
+) -> ApiResult<Json<Website>> {
     let Path((_, id)) = path;
     a.require(Permission::ProjectsManage)?;
     let mut v = Validator::default();
     let mut u = h::WebsiteUpdate {
-        name: req.name.as_deref().and_then(|n| v.check(validate::name("name", n, 200))),
+        name: req
+            .name
+            .as_deref()
+            .and_then(|n| v.check(validate::name("name", n, 200))),
         industry: req.industry.as_deref().map(|i| industry(&mut v, i)),
         archived: req.archived,
         ..Default::default()
     };
     if req.target_countries.is_some() || req.target_languages.is_some() {
-        let (c, l) = locales(&mut v, req.target_countries.as_deref().unwrap_or(&[]), req.target_languages.as_deref().unwrap_or(&[]));
+        let (c, l) = locales(
+            &mut v,
+            req.target_countries.as_deref().unwrap_or(&[]),
+            req.target_languages.as_deref().unwrap_or(&[]),
+        );
         u.target_countries = req.target_countries.as_ref().map(|_| c);
         u.target_languages = req.target_languages.as_ref().map(|_| l);
     }
-    u.business_objectives = req.business_objectives.as_deref().map(|x| short_list(&mut v, "business_objectives", x));
-    u.target_audiences = req.target_audiences.as_deref().map(|x| short_list(&mut v, "target_audiences", x));
-    u.conversion_objectives = req.conversion_objectives.as_deref().map(|x| short_list(&mut v, "conversion_objectives", x));
+    u.business_objectives = req
+        .business_objectives
+        .as_deref()
+        .map(|x| short_list(&mut v, "business_objectives", x));
+    u.target_audiences = req
+        .target_audiences
+        .as_deref()
+        .map(|x| short_list(&mut v, "target_audiences", x));
+    u.conversion_objectives = req
+        .conversion_objectives
+        .as_deref()
+        .map(|x| short_list(&mut v, "conversion_objectives", x));
     if let Some(c) = &req.crawl_config {
         c.validate(&mut v);
         u.crawl_config = Some(json!(c));
@@ -432,16 +679,33 @@ async fn update_website(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqI
     }
     if let Some(level) = &req.optimization_level {
         match level.as_str() {
-            "monitor" | "recommend" | "approval_required" => u.optimization_level = Some(level.clone()),
-            "autopilot" => v.fail("optimization_level", "controlled autopilot is not available yet; use approval_required"),
-            _ => v.fail("optimization_level", "must be monitor, recommend or approval_required"),
+            "monitor" | "recommend" | "approval_required" => {
+                u.optimization_level = Some(level.clone())
+            }
+            "autopilot" => v.fail(
+                "optimization_level",
+                "controlled autopilot is not available yet; use approval_required",
+            ),
+            _ => v.fail(
+                "optimization_level",
+                "must be monitor, recommend or approval_required",
+            ),
         }
     }
     v.finish()?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     let w = h::update_website(&mut tx, id, &u).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "website.updated", Some("website"), Some(id),
-        json!({ "optimization_level": req.optimization_level, "archived": req.archived }), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "website.updated",
+        Some("website"),
+        Some(id),
+        json!({ "optimization_level": req.optimization_level, "archived": req.archived }),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(w))
 }
@@ -457,7 +721,11 @@ pub struct AddDomain {
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/websites/{website_id}/domains", tag = "websites", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path)), responses((status = 200, body = Vec<WebsiteDomain>)))]
-async fn list_domains(State(s): State<AppState>, Org(a): Org, path: Path<(Uuid, Uuid)>) -> ApiResult<Json<Vec<WebsiteDomain>>> {
+async fn list_domains(
+    State(s): State<AppState>,
+    Org(a): Org,
+    path: Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<WebsiteDomain>>> {
     let Path((_, id)) = path;
     a.require(Permission::ProjectsRead)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
@@ -468,7 +736,13 @@ async fn list_domains(State(s): State<AppState>, Org(a): Org, path: Path<(Uuid, 
 #[utoipa::path(post, path = "/api/v1/orgs/{org_id}/websites/{website_id}/domains", tag = "websites", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path)), request_body = AddDomain,
     responses((status = 201, body = WebsiteDomain), (status = 404), (status = 409), (status = 422)))]
-async fn add_domain(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, path: Path<(Uuid, Uuid)>, Json(req): Json<AddDomain>) -> ApiResult<(StatusCode, Json<WebsiteDomain>)> {
+async fn add_domain(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    path: Path<(Uuid, Uuid)>,
+    Json(req): Json<AddDomain>,
+) -> ApiResult<(StatusCode, Json<WebsiteDomain>)> {
     let Path((_, id)) = path;
     a.require(Permission::ProjectsManage)?;
     let mut v = Validator::default();
@@ -480,7 +754,17 @@ async fn add_domain(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, p
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     h::get_website(&mut tx, id).await?;
     let d = h::add_domain(&mut tx, id, &host.unwrap_or_default(), &req.kind).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "website.domain_added", Some("website"), Some(id), json!({ "hostname": d.hostname }), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "website.domain_added",
+        Some("website"),
+        Some(id),
+        json!({ "hostname": d.hostname }),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(d)))
 }
@@ -488,12 +772,27 @@ async fn add_domain(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, p
 #[utoipa::path(delete, path = "/api/v1/orgs/{org_id}/websites/{website_id}/domains/{domain_id}", tag = "websites", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path), ("domain_id" = Uuid, Path)),
     responses((status = 204), (status = 404)))]
-async fn remove_domain(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, path: Path<(Uuid, Uuid, Uuid)>) -> ApiResult<StatusCode> {
+async fn remove_domain(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    path: Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
     let Path((_, id, domain_id)) = path;
     a.require(Permission::ProjectsManage)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     h::remove_domain(&mut tx, id, domain_id).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "website.domain_removed", Some("website"), Some(id), json!({ "domain_id": domain_id }), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "website.domain_removed",
+        Some("website"),
+        Some(id),
+        json!({ "domain_id": domain_id }),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -510,7 +809,11 @@ pub struct CreateEnvironment {
 
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/websites/{website_id}/environments", tag = "websites", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path)), responses((status = 200, body = Vec<Environment>)))]
-async fn list_environments(State(s): State<AppState>, Org(a): Org, path: Path<(Uuid, Uuid)>) -> ApiResult<Json<Vec<Environment>>> {
+async fn list_environments(
+    State(s): State<AppState>,
+    Org(a): Org,
+    path: Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<Environment>>> {
     let Path((_, id)) = path;
     a.require(Permission::ProjectsRead)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
@@ -521,7 +824,13 @@ async fn list_environments(State(s): State<AppState>, Org(a): Org, path: Path<(U
 #[utoipa::path(post, path = "/api/v1/orgs/{org_id}/websites/{website_id}/environments", tag = "websites", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path)), request_body = CreateEnvironment,
     responses((status = 201, body = Environment), (status = 404), (status = 409), (status = 422)))]
-async fn create_environment(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, path: Path<(Uuid, Uuid)>, Json(req): Json<CreateEnvironment>) -> ApiResult<(StatusCode, Json<Environment>)> {
+async fn create_environment(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    path: Path<(Uuid, Uuid)>,
+    Json(req): Json<CreateEnvironment>,
+) -> ApiResult<(StatusCode, Json<Environment>)> {
     let Path((_, id)) = path;
     a.require(Permission::ProjectsManage)?;
     let mut v = Validator::default();
@@ -533,8 +842,25 @@ async fn create_environment(State(s): State<AppState>, Org(a): Org, ReqId(rid): 
     v.finish()?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     h::get_website(&mut tx, id).await?;
-    let e = h::create_environment(&mut tx, id, &name.unwrap_or_default(), &req.kind, &url.unwrap_or_default()).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "website.environment_created", Some("environment"), Some(e.id), json!({ "kind": e.kind }), &rid).await?;
+    let e = h::create_environment(
+        &mut tx,
+        id,
+        &name.unwrap_or_default(),
+        &req.kind,
+        &url.unwrap_or_default(),
+    )
+    .await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "website.environment_created",
+        Some("environment"),
+        Some(e.id),
+        json!({ "kind": e.kind }),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(e)))
 }
@@ -542,12 +868,27 @@ async fn create_environment(State(s): State<AppState>, Org(a): Org, ReqId(rid): 
 #[utoipa::path(delete, path = "/api/v1/orgs/{org_id}/websites/{website_id}/environments/{environment_id}", tag = "websites", security(("session" = [])),
     params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path), ("environment_id" = Uuid, Path)),
     responses((status = 204), (status = 404)))]
-async fn delete_environment(State(s): State<AppState>, Org(a): Org, ReqId(rid): ReqId, path: Path<(Uuid, Uuid, Uuid)>) -> ApiResult<StatusCode> {
+async fn delete_environment(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    path: Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
     let Path((_, id, env_id)) = path;
     a.require(Permission::ProjectsManage)?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     h::delete_environment(&mut tx, id, env_id).await?;
-    audit(tx.conn(), Some(a.org_id), Actor::User(a.user_id), "website.environment_deleted", Some("environment"), Some(env_id), json!({}), &rid).await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "website.environment_deleted",
+        Some("environment"),
+        Some(env_id),
+        json!({}),
+        &rid,
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

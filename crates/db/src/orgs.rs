@@ -30,7 +30,11 @@ pub struct OrganizationWithRole {
 
 const ORG_COLS: &str = "id, name, slug, shared_learning_enabled, emergency_stop, created_at";
 
-pub async fn create_organization(conn: &mut PgConnection, name: &str, slug: &str) -> DbResult<Organization> {
+pub async fn create_organization(
+    conn: &mut PgConnection,
+    name: &str,
+    slug: &str,
+) -> DbResult<Organization> {
     Ok(sqlx::query_as(&format!(
         "INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3) RETURNING {ORG_COLS}"
     ))
@@ -42,10 +46,12 @@ pub async fn create_organization(conn: &mut PgConnection, name: &str, slug: &str
 }
 
 pub async fn get_organization(pool: &PgPool, id: Uuid) -> DbResult<Option<Organization>> {
-    Ok(sqlx::query_as(&format!("SELECT {ORG_COLS} FROM organizations WHERE id = $1"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await?)
+    Ok(sqlx::query_as(&format!(
+        "SELECT {ORG_COLS} FROM organizations WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?)
 }
 
 pub async fn update_organization(
@@ -71,7 +77,11 @@ pub async fn update_organization(
     .ok_or(DbError::NotFound)
 }
 
-pub async fn list_for_user(pool: &PgPool, user_id: Uuid, page: &PageRequest) -> DbResult<Vec<OrganizationWithRole>> {
+pub async fn list_for_user(
+    pool: &PgPool,
+    user_id: Uuid,
+    page: &PageRequest,
+) -> DbResult<Vec<OrganizationWithRole>> {
     Ok(sqlx::query_as(
         "SELECT o.id, o.name, o.slug, r.key AS role, o.created_at
          FROM memberships m
@@ -95,7 +105,11 @@ pub struct MembershipGrant {
     pub permissions: Vec<String>,
 }
 
-pub async fn membership_grant(pool: &PgPool, user_id: Uuid, org_id: Uuid) -> DbResult<Option<MembershipGrant>> {
+pub async fn membership_grant(
+    pool: &PgPool,
+    user_id: Uuid,
+    org_id: Uuid,
+) -> DbResult<Option<MembershipGrant>> {
     Ok(sqlx::query_as(
         "SELECT r.key AS role_key, r.rank,
                 coalesce(array_agg(rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}') AS permissions
@@ -119,7 +133,12 @@ pub async fn role_rank(pool: &PgPool, role_key: &str) -> DbResult<Option<i32>> {
 }
 
 /// Insert or change a membership. Returns `InvalidReference` for an unknown role.
-pub async fn upsert_membership(conn: &mut PgConnection, org_id: Uuid, user_id: Uuid, role_key: &str) -> DbResult<()> {
+pub async fn upsert_membership(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    role_key: &str,
+) -> DbResult<()> {
     let n = sqlx::query(
         "INSERT INTO memberships (user_id, organization_id, role_id)
          SELECT $1, $2, id FROM roles WHERE key = $3
@@ -138,13 +157,15 @@ pub async fn upsert_membership(conn: &mut PgConnection, org_id: Uuid, user_id: U
 }
 
 pub async fn remove_membership(pool: &PgPool, org_id: Uuid, user_id: Uuid) -> DbResult<bool> {
-    Ok(sqlx::query("DELETE FROM memberships WHERE organization_id = $1 AND user_id = $2")
-        .bind(org_id)
-        .bind(user_id)
-        .execute(pool)
-        .await?
-        .rows_affected()
-        > 0)
+    Ok(
+        sqlx::query("DELETE FROM memberships WHERE organization_id = $1 AND user_id = $2")
+            .bind(org_id)
+            .bind(user_id)
+            .execute(pool)
+            .await?
+            .rows_affected()
+            > 0,
+    )
 }
 
 pub async fn count_owners(pool: &PgPool, org_id: Uuid) -> DbResult<i64> {
@@ -166,7 +187,11 @@ pub struct Member {
     pub joined_at: DateTime<Utc>,
 }
 
-pub async fn list_members(pool: &PgPool, org_id: Uuid, page: &PageRequest) -> DbResult<Vec<Member>> {
+pub async fn list_members(
+    pool: &PgPool,
+    org_id: Uuid,
+    page: &PageRequest,
+) -> DbResult<Vec<Member>> {
     Ok(sqlx::query_as(
         "SELECT u.id AS user_id, u.email::text AS email, u.display_name, r.key AS role, m.created_at AS joined_at
          FROM memberships m JOIN users u ON u.id = m.user_id JOIN roles r ON r.id = m.role_id
@@ -182,7 +207,11 @@ pub async fn list_members(pool: &PgPool, org_id: Uuid, page: &PageRequest) -> Db
 
 /// True when the global switch, the organization's switch, or (if given) the
 /// project's switch is engaged. Agents must not execute changes while true.
-pub async fn emergency_stop_active(conn: &mut PgConnection, org_id: Uuid, project_id: Option<Uuid>) -> DbResult<bool> {
+pub async fn emergency_stop_active(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Option<Uuid>,
+) -> DbResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT coalesce((SELECT value = 'true'::jsonb FROM system_settings WHERE key = 'emergency_stop'), false)
              OR coalesce((SELECT emergency_stop FROM organizations WHERE id = $1), false)

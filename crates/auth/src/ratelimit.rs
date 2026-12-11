@@ -38,7 +38,10 @@ impl RateLimiter {
                 *tokens + now.saturating_duration_since(*at).as_secs_f64() * per_sec < burst
             });
         }
-        let mut entry = self.buckets.entry(key.to_string()).or_insert((self.burst, now));
+        let mut entry = self
+            .buckets
+            .entry(key.to_string())
+            .or_insert((self.burst, now));
         let (tokens, last) = *entry;
         let refill = now.saturating_duration_since(last).as_secs_f64() * self.per_minute / 60.0;
         let available = (tokens + refill).min(self.burst);

@@ -109,7 +109,11 @@ pub struct SessionUser {
 /// Resolve a session token hash to its user if the session is unrevoked,
 /// unexpired, not idle beyond `idle_secs`, and the user is enabled. Touches
 /// `last_used_at` (at most once a minute to limit write load).
-pub async fn session_user(pool: &PgPool, token_hash: &[u8], idle_secs: i64) -> DbResult<Option<SessionUser>> {
+pub async fn session_user(
+    pool: &PgPool,
+    token_hash: &[u8],
+    idle_secs: i64,
+) -> DbResult<Option<SessionUser>> {
     let row: Option<SessionUser> = sqlx::query_as(
         "SELECT s.id AS session_id, u.id AS user_id, u.is_platform_admin
          FROM user_sessions s JOIN users u ON u.id = s.user_id
