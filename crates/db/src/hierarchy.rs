@@ -288,7 +288,7 @@ pub struct WebsiteFilter {
     pub include_archived: bool,
 }
 
-fn like_pattern(s: &str) -> String {
+pub(crate) fn like_pattern(s: &str) -> String {
     let escaped = s
         .replace('\\', "\\\\")
         .replace('%', "\\%")

@@ -1,0 +1,27 @@
+[package]
+name = "seo-fetch"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Outbound HTTP client that blocks private networks (SSRF), DNS rebinding, oversized bodies and redirect abuse"
+
+[dependencies]
+reqwest.workspace = true
+url.workspace = true
+ipnet.workspace = true
+bytes.workspace = true
+futures.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+http.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tokio.workspace = true
+flate2.workspace = true
+
+[lints]
+workspace = true

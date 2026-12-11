@@ -1,0 +1,522 @@
+//! Findings lifecycle, internal link opportunities and the action plan.
+//!
+//! Lifecycle: a finding is `open` when first detected. If a later crawl
+//! that covered its page (or the whole site, for site-level findings) no
+//! longer detects it, it becomes `resolved`. Detected again after that, it
+//! is reopened and counted as a regression. `ignored` is set by people and
+//! is kept while the issue is still detected. Every transition is recorded
+//! in `finding_events`.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::{FromRow, PgConnection};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use crate::{DbResult, TenantTx};
+use seo_core::PageRequest;
+
+/// A finding produced by the audit engine for one crawl.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub rule_id: String,
+    pub fingerprint: String,
+    pub page_id: Option<Uuid>,
+    pub url: Option<String>,
+    pub category: String,
+    pub severity: String,
+    pub confidence: f32,
+    pub classification: String,
+    pub title: String,
+    pub evidence: Value,
+    pub recommendation: String,
+    pub effort: String,
+    pub impact: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ReconcileOutcome {
+    pub opened: u64,
+    pub regressed: u64,
+    pub resolved: u64,
+    pub still_open: u64,
+    /// New or regressed findings, for incident creation: (id, severity, title).
+    #[serde(skip)]
+    pub new_or_regressed: Vec<(Uuid, String, String)>,
+}
+
+/// Applies one crawl's candidates to the website's findings.
+///
+/// `covered_pages`: pages fetched in this crawl; only their open findings
+/// can be resolved. `site_covered`: the crawl completed normally, so
+/// site-level findings (no page) can be resolved too.
+pub async fn reconcile(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    website_id: Uuid,
+    crawl_id: Uuid,
+    candidates: &[Candidate],
+    covered_pages: &[Uuid],
+    site_covered: bool,
+) -> DbResult<ReconcileOutcome> {
+    let mut out = ReconcileOutcome::default();
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+
+    // Previous status of every candidate key.
+    let rules: Vec<&str> = candidates.iter().map(|c| c.rule_id.as_str()).collect();
+    let fps: Vec<&str> = candidates.iter().map(|c| c.fingerprint.as_str()).collect();
+    let prev: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT f.rule_id, f.fingerprint, f.status FROM findings f
+         JOIN unnest($2::text[], $3::text[]) AS t(r, fp) ON f.rule_id = t.r AND f.fingerprint = t.fp
+         WHERE f.website_id = $1",
+    )
+    .bind(website_id)
+    .bind(&rules)
+    .bind(&fps)
+    .fetch_all(&mut *tx)
+    .await?;
+    let prev: HashMap<(String, String), String> =
+        prev.into_iter().map(|(r, f, s)| ((r, f), s)).collect();
+
+    for c in candidates {
+        let (id,): (Uuid,) = sqlx::query_as(
+            "INSERT INTO findings (id, organization_id, website_id, rule_id, fingerprint, page_id, url,
+                 category, severity, confidence, classification, title, evidence, recommendation, effort,
+                 impact, first_seen_at, last_seen_at, detected_at, last_crawl_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                     now(), now(), now(), $17)
+             ON CONFLICT (website_id, rule_id, fingerprint) DO UPDATE SET
+                 page_id = EXCLUDED.page_id, url = EXCLUDED.url, category = EXCLUDED.category,
+                 severity = EXCLUDED.severity, confidence = EXCLUDED.confidence,
+                 classification = EXCLUDED.classification, title = EXCLUDED.title,
+                 evidence = EXCLUDED.evidence, recommendation = EXCLUDED.recommendation,
+                 effort = EXCLUDED.effort, impact = EXCLUDED.impact,
+                 last_seen_at = now(), last_crawl_id = EXCLUDED.last_crawl_id,
+                 status = CASE WHEN findings.status = 'resolved' THEN 'open' ELSE findings.status END,
+                 detected_at = CASE WHEN findings.status = 'resolved' THEN now() ELSE findings.detected_at END,
+                 resolved_at = CASE WHEN findings.status = 'resolved' THEN NULL ELSE findings.resolved_at END,
+                 regression_count = findings.regression_count
+                     + CASE WHEN findings.status = 'resolved' THEN 1 ELSE 0 END
+             RETURNING id",
+        )
+        .bind(Uuid::now_v7())
+        .bind(org_id)
+        .bind(website_id)
+        .bind(&c.rule_id)
+        .bind(&c.fingerprint)
+        .bind(c.page_id)
+        .bind(&c.url)
+        .bind(&c.category)
+        .bind(&c.severity)
+        .bind(c.confidence)
+        .bind(&c.classification)
+        .bind(&c.title)
+        .bind(&c.evidence)
+        .bind(&c.recommendation)
+        .bind(&c.effort)
+        .bind(&c.impact)
+        .bind(crawl_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let event = match prev
+            .get(&(c.rule_id.clone(), c.fingerprint.clone()))
+            .map(String::as_str)
+        {
+            None => {
+                out.opened += 1;
+                Some("opened")
+            }
+            Some("resolved") => {
+                out.regressed += 1;
+                Some("regressed")
+            }
+            Some(_) => {
+                out.still_open += 1;
+                None
+            }
+        };
+        if let Some(kind) = event {
+            out.new_or_regressed
+                .push((id, c.severity.clone(), c.title.clone()));
+            insert_event(&mut tx, org_id, id, kind, Some(crawl_id), None, None).await?;
+        }
+    }
+
+    // Resolve what this crawl verified as gone.
+    let resolved: Vec<(Uuid,)> = sqlx::query_as(
+        "UPDATE findings SET status = 'resolved', resolved_at = now()
+         WHERE website_id = $1 AND status = 'open'
+           AND (last_crawl_id IS DISTINCT FROM $2)
+           AND ((page_id IS NOT NULL AND page_id = ANY($3)) OR (page_id IS NULL AND $4))
+         RETURNING id",
+    )
+    .bind(website_id)
+    .bind(crawl_id)
+    .bind(covered_pages)
+    .bind(site_covered)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id,) in &resolved {
+        insert_event(&mut tx, org_id, *id, "resolved", Some(crawl_id), None, None).await?;
+    }
+    out.resolved = resolved.len() as u64;
+    tx.commit().await?;
+    Ok(out)
+}
+
+async fn insert_event(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    finding_id: Uuid,
+    kind: &str,
+    crawl_id: Option<Uuid>,
+    actor: Option<Uuid>,
+    note: Option<&str>,
+) -> DbResult<()> {
+    sqlx::query(
+        "INSERT INTO finding_events (id, organization_id, finding_id, kind, crawl_id, actor_user_id, note)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(org_id)
+    .bind(finding_id)
+    .bind(kind)
+    .bind(crawl_id)
+    .bind(actor)
+    .bind(note)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
+pub struct Finding {
+    pub id: Uuid,
+    pub website_id: Uuid,
+    /// Stable rule identifier, e.g. `title.missing`.
+    pub rule_id: String,
+    pub page_id: Option<Uuid>,
+    pub url: Option<String>,
+    pub category: String,
+    /// `critical`, `high`, `medium`, `low` or `info`.
+    pub severity: String,
+    /// 0-1: how sure the engine is that this is a real problem.
+    pub confidence: f32,
+    /// `error` (confirmed problem), `best_practice`, `heuristic` or `experimental`.
+    pub classification: String,
+    pub title: String,
+    #[schema(value_type = Object)]
+    pub evidence: Value,
+    pub recommendation: String,
+    /// `low`, `medium` or `high`.
+    pub effort: String,
+    pub impact: String,
+    /// `open`, `resolved` or `ignored`.
+    pub status: String,
+    pub status_note: Option<String>,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    pub detected_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub last_crawl_id: Option<Uuid>,
+    pub regression_count: i32,
+}
+
+const FINDING_COLS: &str = "id, website_id, rule_id, page_id, url, category, severity, confidence,
+    classification, title, evidence, recommendation, effort, impact, status, status_note, first_seen_at,
+    last_seen_at, detected_at, resolved_at, last_crawl_id, regression_count";
+
+#[derive(Debug, Clone, Default)]
+pub struct FindingFilter {
+    pub status: Option<String>,
+    pub severity: Option<String>,
+    pub category: Option<String>,
+    pub rule_id: Option<String>,
+    pub page_id: Option<Uuid>,
+}
+
+pub async fn list_findings(
+    tx: &mut TenantTx,
+    website_id: Uuid,
+    f: &FindingFilter,
+    page: &PageRequest,
+) -> DbResult<Vec<Finding>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {FINDING_COLS} FROM findings
+         WHERE website_id = $1
+           AND ($2::text IS NULL OR status = $2)
+           AND ($3::text IS NULL OR severity = $3)
+           AND ($4::text IS NULL OR category = $4)
+           AND ($5::text IS NULL OR rule_id = $5)
+           AND ($6::uuid IS NULL OR page_id = $6)
+           AND id > $7
+         ORDER BY id LIMIT $8"
+    ))
+    .bind(website_id)
+    .bind(&f.status)
+    .bind(&f.severity)
+    .bind(&f.category)
+    .bind(&f.rule_id)
+    .bind(f.page_id)
+    .bind(page.after_id())
+    .bind(page.fetch_limit())
+    .fetch_all(tx.conn())
+    .await?)
+}
+
+pub async fn get_finding(tx: &mut TenantTx, id: Uuid) -> DbResult<Finding> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {FINDING_COLS} FROM findings WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_one(tx.conn())
+    .await?)
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
+pub struct FindingEvent {
+    pub id: Uuid,
+    /// `opened`, `resolved`, `regressed`, `ignored` or `reopened`.
+    pub kind: String,
+    pub crawl_id: Option<Uuid>,
+    pub actor_user_id: Option<Uuid>,
+    pub note: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn finding_events(tx: &mut TenantTx, finding_id: Uuid) -> DbResult<Vec<FindingEvent>> {
+    Ok(sqlx::query_as(
+        "SELECT id, kind, crawl_id, actor_user_id, note, created_at FROM finding_events
+         WHERE finding_id = $1 ORDER BY created_at, id LIMIT 500",
+    )
+    .bind(finding_id)
+    .fetch_all(tx.conn())
+    .await?)
+}
+
+/// People can ignore a finding (accepted / not applicable) or reopen it.
+/// Resolution is only ever set by a crawl that verifies the fix.
+pub async fn set_status(
+    tx: &mut TenantTx,
+    id: Uuid,
+    status: &str,
+    note: Option<&str>,
+    actor: Uuid,
+) -> DbResult<Finding> {
+    let current = get_finding(tx, id).await?;
+    let event = match (current.status.as_str(), status) {
+        (s, t) if s == t => None,
+        (_, "ignored") => Some("ignored"),
+        (_, "open") => Some("reopened"),
+        _ => None,
+    };
+    sqlx::query(
+        "UPDATE findings SET status = $2, status_note = $3, resolved_at = NULL WHERE id = $1",
+    )
+    .bind(id)
+    .bind(status)
+    .bind(note)
+    .execute(tx.conn())
+    .await?;
+    if let Some(kind) = event {
+        let org = tx.org_id();
+        insert_event(tx.conn(), org, id, kind, None, Some(actor), note).await?;
+    }
+    get_finding(tx, id).await
+}
+
+// ------------------------------------------------------------- action plan
+
+#[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
+pub struct ActionItem {
+    pub rule_id: String,
+    pub category: String,
+    pub severity: String,
+    pub classification: String,
+    pub title: String,
+    pub recommendation: String,
+    pub effort: String,
+    pub impact: String,
+    /// Number of open occurrences (usually pages) affected.
+    pub affected: i64,
+    pub regressions: i64,
+    /// Up to five affected URLs, as examples.
+    pub example_urls: Vec<String>,
+    /// Ordering score: severity weight × confidence × log2(1 + affected) ÷
+    /// effort weight. Only meaningful for ranking within one website.
+    pub priority_score: f64,
+}
+
+/// Open findings grouped by rule and ranked: "what to fix first".
+pub async fn action_plan(
+    tx: &mut TenantTx,
+    website_id: Uuid,
+    limit: i64,
+) -> DbResult<Vec<ActionItem>> {
+    Ok(sqlx::query_as(
+        "WITH g AS (
+             SELECT rule_id,
+                    (array_agg(category ORDER BY id))[1] AS category,
+                    (array_agg(severity ORDER BY CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4
+                        WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC))[1] AS severity,
+                    (array_agg(classification ORDER BY id))[1] AS classification,
+                    (array_agg(title ORDER BY id))[1] AS title,
+                    (array_agg(recommendation ORDER BY id))[1] AS recommendation,
+                    (array_agg(effort ORDER BY id))[1] AS effort,
+                    (array_agg(impact ORDER BY id))[1] AS impact,
+                    count(*) AS affected,
+                    sum(regression_count)::bigint AS regressions,
+                    (array_agg(url ORDER BY id) FILTER (WHERE url IS NOT NULL))[1:5] AS example_urls,
+                    avg(confidence)::float8 AS confidence
+             FROM findings WHERE website_id = $1 AND status = 'open'
+             GROUP BY rule_id
+         )
+         SELECT rule_id, category, severity, classification, title, recommendation, effort, impact,
+                affected, regressions, COALESCE(example_urls, '{}') AS example_urls,
+                (CASE severity WHEN 'critical' THEN 16 WHEN 'high' THEN 8 WHEN 'medium' THEN 4
+                     WHEN 'low' THEN 2 ELSE 1 END)
+                  * confidence * log(2, 1 + affected::numeric)::float8
+                  / (CASE effort WHEN 'low' THEN 1 WHEN 'medium' THEN 2 ELSE 4 END) AS priority_score
+         FROM g ORDER BY priority_score DESC, rule_id LIMIT $2",
+    )
+    .bind(website_id)
+    .bind(limit)
+    .fetch_all(tx.conn())
+    .await?)
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
+pub struct SeverityCount {
+    pub severity: String,
+    pub open: i64,
+}
+
+pub async fn open_counts(tx: &mut TenantTx, website_id: Uuid) -> DbResult<Vec<SeverityCount>> {
+    Ok(sqlx::query_as(
+        "SELECT severity, count(*) AS open FROM findings
+         WHERE website_id = $1 AND status = 'open' GROUP BY severity",
+    )
+    .bind(website_id)
+    .fetch_all(tx.conn())
+    .await?)
+}
+
+// -------------------------------------------------------- link opportunities
+
+#[derive(Debug, Clone)]
+pub struct NewOpportunity {
+    pub source_page_id: Uuid,
+    pub target_page_id: Uuid,
+    pub source_url: String,
+    pub target_url: String,
+    pub anchor_text: String,
+    pub context: String,
+    pub score: f32,
+    pub reason: Value,
+}
+
+/// Replaces the open opportunities of a website with this crawl's set.
+/// Accepted and dismissed ones keep their status.
+pub async fn replace_opportunities(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    website_id: Uuid,
+    crawl_id: Uuid,
+    items: &[NewOpportunity],
+) -> DbResult<()> {
+    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    for o in items {
+        sqlx::query(
+            "INSERT INTO link_opportunities (id, organization_id, website_id, crawl_id, source_page_id,
+                 target_page_id, source_url, target_url, anchor_text, context, score, reason)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+             ON CONFLICT (website_id, source_page_id, target_page_id) DO UPDATE SET
+                 crawl_id = EXCLUDED.crawl_id, source_url = EXCLUDED.source_url,
+                 target_url = EXCLUDED.target_url, anchor_text = EXCLUDED.anchor_text,
+                 context = EXCLUDED.context, score = EXCLUDED.score, reason = EXCLUDED.reason",
+        )
+        .bind(Uuid::now_v7())
+        .bind(org_id)
+        .bind(website_id)
+        .bind(crawl_id)
+        .bind(o.source_page_id)
+        .bind(o.target_page_id)
+        .bind(&o.source_url)
+        .bind(&o.target_url)
+        .bind(&o.anchor_text)
+        .bind(&o.context)
+        .bind(o.score)
+        .bind(&o.reason)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query("DELETE FROM link_opportunities WHERE website_id = $1 AND status = 'open' AND crawl_id <> $2")
+        .bind(website_id)
+        .bind(crawl_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
+pub struct LinkOpportunity {
+    pub id: Uuid,
+    pub website_id: Uuid,
+    pub crawl_id: Uuid,
+    pub source_page_id: Uuid,
+    pub target_page_id: Uuid,
+    pub source_url: String,
+    pub target_url: String,
+    /// Phrase already present in the source page's text, to turn into a link.
+    pub anchor_text: String,
+    /// The sentence containing the phrase.
+    pub context: String,
+    pub score: f32,
+    #[schema(value_type = Object)]
+    pub reason: Value,
+    /// `open`, `accepted` or `dismissed`.
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn list_opportunities(
+    tx: &mut TenantTx,
+    website_id: Uuid,
+    status: Option<&str>,
+    page: &PageRequest,
+) -> DbResult<Vec<LinkOpportunity>> {
+    Ok(sqlx::query_as(
+        "SELECT id, website_id, crawl_id, source_page_id, target_page_id, source_url, target_url,
+                anchor_text, context, score, reason, status, created_at
+         FROM link_opportunities
+         WHERE website_id = $1 AND ($2::text IS NULL OR status = $2) AND id > $3
+         ORDER BY id LIMIT $4",
+    )
+    .bind(website_id)
+    .bind(status)
+    .bind(page.after_id())
+    .bind(page.fetch_limit())
+    .fetch_all(tx.conn())
+    .await?)
+}
+
+pub async fn set_opportunity_status(
+    tx: &mut TenantTx,
+    id: Uuid,
+    status: &str,
+) -> DbResult<LinkOpportunity> {
+    Ok(sqlx::query_as(
+        "UPDATE link_opportunities SET status = $2 WHERE id = $1
+         RETURNING id, website_id, crawl_id, source_page_id, target_page_id, source_url, target_url,
+                   anchor_text, context, score, reason, status, created_at",
+    )
+    .bind(id)
+    .bind(status)
+    .fetch_one(tx.conn())
+    .await?)
+}

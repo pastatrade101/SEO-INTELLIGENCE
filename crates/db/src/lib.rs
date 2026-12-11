@@ -4,7 +4,11 @@
 
 pub mod agents;
 pub mod audit;
+pub mod crawls;
+pub mod findings;
 pub mod hierarchy;
+pub mod incidents;
+pub mod monitoring;
 pub mod orgs;
 pub mod users;
 

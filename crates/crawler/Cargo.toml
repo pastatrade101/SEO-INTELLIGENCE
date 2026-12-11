@@ -1,0 +1,32 @@
+[package]
+name = "seo-crawler"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Website crawler: URL rules, robots.txt, sitemaps, HTML extraction and the crawl runner"
+
+[dependencies]
+seo-core.workspace = true
+seo-db.workspace = true
+seo-fetch.workspace = true
+url.workspace = true
+scraper.workspace = true
+quick-xml.workspace = true
+flate2.workspace = true
+sha2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+sqlx.workspace = true
+futures.workspace = true
+rand.workspace = true
+metrics.workspace = true
+
+[lints]
+workspace = true

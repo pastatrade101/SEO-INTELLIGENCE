@@ -1,0 +1,186 @@
+//! Inputs and outputs of the audit. The crawler builds a [`Dataset`] from
+//! the database; the audit is a pure function of it.
+
+use std::collections::HashMap;
+
+use seo_crawler::html::PageData;
+use serde::Serialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Default)]
+pub struct Hop {
+    pub url: String,
+    pub status: u16,
+}
+
+/// Fields of the previous snapshot that changed in this crawl.
+#[derive(Clone, Debug, Default)]
+pub struct PreviousState {
+    pub status: Option<u16>,
+    pub noindex: bool,
+    pub canonical: Option<String>,
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PageInput {
+    pub page_id: Uuid,
+    pub crawl_page_id: Uuid,
+    pub url: String,
+    /// `done`, `failed`, `skipped` (or `queued` when the crawl stopped early).
+    pub state: String,
+    pub skip_reason: Option<String>,
+    pub depth: u32,
+    pub in_sitemap: bool,
+    pub status: Option<u16>,
+    pub error_kind: Option<String>,
+    pub final_url: Option<String>,
+    pub redirects: Vec<Hop>,
+    pub content_type: Option<String>,
+    /// Lowercase header names.
+    pub headers: HashMap<String, String>,
+    pub x_robots_tag: Option<String>,
+    /// Parsed HTML (only for successful HTML responses).
+    pub html: Option<PageData>,
+    /// Canonical resolved to an absolute, normalised URL.
+    pub canonical_abs: Option<String>,
+    pub content_hash: Option<String>,
+    pub simhash: Option<u64>,
+    /// Present when the page changed since the previous crawl.
+    pub previous: Option<PreviousState>,
+}
+
+impl PageInput {
+    pub fn is_html_ok(&self) -> bool {
+        self.state == "done" && self.status == Some(200) && self.html.is_some()
+    }
+
+    pub fn noindex(&self) -> bool {
+        let header = self
+            .x_robots_tag
+            .as_deref()
+            .map(|h| {
+                let h = h.to_ascii_lowercase();
+                h.contains("noindex") || h.split(',').any(|d| d.trim() == "none")
+            })
+            .unwrap_or(false);
+        header || self.html.as_ref().map(PageData::noindex).unwrap_or(false)
+    }
+
+    /// The canonical points somewhere else.
+    pub fn canonicalised_away(&self) -> bool {
+        match &self.canonical_abs {
+            Some(c) => c != &self.url && Some(c) != self.final_url.as_ref(),
+            None => false,
+        }
+    }
+
+    /// 200 HTML, not noindex, not canonicalised to another URL.
+    pub fn indexable(&self) -> bool {
+        self.is_html_ok() && !self.noindex() && !self.canonicalised_away()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LinkInput {
+    pub from: Uuid,
+    pub to_url: String,
+    pub to_page: Option<Uuid>,
+    /// `link` or `image`.
+    pub kind: String,
+    pub internal: bool,
+    pub nofollow: bool,
+    pub anchor: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ResourceInput {
+    pub url: String,
+    /// `image` or `external_link`.
+    pub kind: String,
+    pub internal: bool,
+    pub checked: bool,
+    pub status: Option<u16>,
+    pub error_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SitemapStatus {
+    pub url: String,
+    pub ok: bool,
+    pub error: Option<String>,
+    pub urls: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SiteInput {
+    pub start_url: String,
+    /// `fetched`, `missing` (4xx) or `unavailable` (5xx / network).
+    pub robots_status: String,
+    pub robots_blocks_start: bool,
+    pub sitemaps: Vec<SitemapStatus>,
+    /// Result of requesting the `http://` form of the start URL:
+    /// Some(true) when it redirects to https.
+    pub http_redirects_to_https: Option<bool>,
+    /// Query parameter name → number of URLs where it was dropped.
+    pub dropped_params: HashMap<String, u64>,
+    pub trap_skips: u64,
+    /// The crawl visited every discovered URL (no budget/stop cut-off).
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Dataset {
+    pub site: SiteInput,
+    pub pages: Vec<PageInput>,
+    pub links: Vec<LinkInput>,
+    pub resources: Vec<ResourceInput>,
+}
+
+/// One detected issue.
+#[derive(Clone, Debug, Serialize)]
+pub struct Issue {
+    pub rule_id: &'static str,
+    /// Identity within the rule (URL, or a site-level key).
+    pub fingerprint: String,
+    pub page_id: Option<Uuid>,
+    pub url: Option<String>,
+    pub category: &'static str,
+    pub severity: &'static str,
+    pub confidence: f32,
+    pub classification: &'static str,
+    pub title: String,
+    pub evidence: Value,
+    pub recommendation: &'static str,
+    pub effort: &'static str,
+    pub impact: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct GraphMetrics {
+    pub crawl_page_id: Uuid,
+    pub page_id: Uuid,
+    pub inlinks: u32,
+    pub pagerank: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Opportunity {
+    pub source_page_id: Uuid,
+    pub target_page_id: Uuid,
+    pub source_url: String,
+    pub target_url: String,
+    pub anchor_text: String,
+    pub context: String,
+    pub score: f32,
+    pub reason: Value,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct AuditResult {
+    pub issues: Vec<Issue>,
+    pub graph: Vec<GraphMetrics>,
+    pub opportunities: Vec<Opportunity>,
+    pub summary: Value,
+}
