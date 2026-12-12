@@ -29,6 +29,34 @@ SEO_DATABASE_URL=postgres://seo_worker:...@db/seo  seo-scheduler
 ```
 The API refuses to start as a superuser or `BYPASSRLS` role. The worker and scheduler refuse to start without `BYPASSRLS`.
 
+## Release notes: production hardening (2026-12-12)
+Branch `claude/seo-production-hardening`. Not yet merged or deployed. Steps for whoever deploys it:
+
+1. **Back up the database first** (see Backups below).
+2. **Migration:** `20261215000001_evidence_and_verification.sql` adds `crawl_pages.sitemap_url`, `crawl_pages.observations` (jsonb) and `findings.times_seen`. It only adds columns with defaults, so existing rows stay valid. With Docker Compose the one-shot `migrate` service applies it; without Docker run `seo-cli migrate` as the owner role before restarting the services.
+3. **Engine:** rebuild the image and restart `api`, `worker` and `scheduler` together, so the worker writes the new columns and the API reads them.
+4. **Crawler settings** (optional, per crawl settings): `max_retries` (0-5, default 2), `retry_backoff_ms` (100-30 000, default 2 000), `request_timeout_ms` (1 000-60 000; unset keeps the fetcher default). The defaults suit most sites. Keep retries low on fragile sites.
+5. **Web app (`web/`):** add to `.env` (examples in `web/.env.example`):
+   - `SEO_REPORT_TIMEZONE` (default `Africa/Dar_es_Salaam`)
+   - `SEO_REPORT_BRAND_NAME`, `SEO_REPORT_BRAND_URL`, `SEO_REPORT_BRAND_ACCENT` (`#rrggbb`)
+
+   Then `composer install --no-dev`, `npm ci && npm run build`, `php artisan config:cache`.
+6. **Check after deploy:**
+   - `GET /health/ready` returns OK.
+   - Run one small crawl and open the report: counts, "Fix these first" order and the time zone look right.
+   - Download the PDF from a scan page: branded header, page numbers, no `127.0.0.1` or browser header.
+   - `GET .../report?format=pdf` returns `application/pdf`; a bad `tz` or `brand_accent` returns 400.
+
+**Not verified before this release:** the Laravel test suite and the JS build (dependencies were not installed in the build environment), and crawls against live sites. Run `php artisan test` and `npm run build` on the branch before merging.
+
+**Behaviour changes to expect:**
+- `pages_checked` now counts URLs that answered with any HTTP status.
+- The first crawl of a project is labelled as the baseline. Errors read "observed once" until a later crawl sees them again.
+- A finding is only marked fixed when a recheck reads the page (status below 500 and not 429). Failed or throttled fetches never resolve findings.
+- Unrecorded crawl counters show "not recorded" instead of 0.
+
+**Rollback:** redeploy the previous image and web build. The new columns can stay; the old code ignores them.
+
 ## Scaling
 - **Workers:** run more `seo-worker` processes; each claims with `SKIP LOCKED`.
 - **API:** stateless apart from in-memory rate-limit buckets; run several instances behind Caddy.
