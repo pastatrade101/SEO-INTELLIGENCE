@@ -40,14 +40,24 @@ Branch `claude/seo-production-hardening`. Not yet merged or deployed. Steps for 
    - `SEO_REPORT_TIMEZONE` (default `Africa/Dar_es_Salaam`)
    - `SEO_REPORT_BRAND_NAME`, `SEO_REPORT_BRAND_URL`, `SEO_REPORT_BRAND_ACCENT` (`#rrggbb`)
 
-   Then `composer install --no-dev`, `npm ci && npm run build`, `php artisan config:cache`.
+   Then `composer install --no-dev --optimize-autoloader`, `npm ci && npm run build`, `php artisan config:cache`.
 6. **Check after deploy:**
    - `GET /health/ready` returns OK.
    - Run one small crawl and open the report: counts, "Fix these first" order and the time zone look right.
    - Download the PDF from a scan page: branded header, page numbers, no `127.0.0.1` or browser header.
    - `GET .../report?format=pdf` returns `application/pdf`; a bad `tz` or `brand_accent` returns 400.
 
-**Not verified before this release:** the Laravel test suite and the JS build (dependencies were not installed in the build environment), and crawls against live sites. Run `php artisan test` and `npm run build` on the branch before merging.
+**Not verified before this release:** the Laravel test suite and the JS build (the PHP and JS dependencies were not installed in the build environment), and crawls against live sites.
+
+**Before merging, install the web app's dependencies and run its checks** (on a development machine, from `web/`):
+```bash
+cd web
+composer install            # PHP packages, including the test tools
+npm ci                      # JS packages from package-lock.json
+php artisan test            # Laravel tests, including the new PDF download tests
+npm run build               # builds the React pages into public/build
+```
+On the server use `composer install --no-dev --optimize-autoloader` instead, so the test tools are not installed in production.
 
 **Behaviour changes to expect:**
 - `pages_checked` now counts URLs that answered with any HTTP status.
