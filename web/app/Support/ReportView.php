@@ -267,6 +267,70 @@ class ReportView
     }
 
     /**
+     * Health panel for the results page: each measured value next to SEO
+     * Check's own target, the way a lab report lists a result beside its
+     * reference range. Targets are rules of thumb, not search-engine rules;
+     * the response-time targets follow web.dev's TTFB guidance (0.8 s good,
+     * 1.8 s poor). A row with no target is shown for information only.
+     *
+     * @return list<array{key: string, label: string, value: float|int|null, display: string, target: float|int|null, target_label: string, flag: string|null, unit: string}>
+     */
+    public function panel(): array
+    {
+        $s = $this->r['summary'];
+        $cov = $this->r['coverage'] ?? null;
+        $links = $this->r['link_structure'] ?? [];
+        $checked = (int) $s['pages_checked'];
+        $rows = [];
+        $row = function (string $key, string $label, float|int|null $value, string $display, float|int|null $target, string $targetLabel, string $unit = '') use (&$rows): void {
+            $flag = null;
+            if ($value !== null && $target !== null) {
+                $flag = $value > $target ? 'high' : 'ok';
+            }
+            $rows[] = ['key' => $key, 'label' => $label, 'value' => $value, 'display' => $display, 'target' => $target, 'target_label' => $targetLabel, 'flag' => $flag, 'unit' => $unit];
+        };
+
+        if (! $this->analysed() || $checked === 0) {
+            return [];
+        }
+        $serious = (int) $s['pages_with_serious_issues'];
+        $row('serious_pages', 'Pages with a serious problem', $serious, number_format($serious).' of '.number_format($checked), 0, 'none');
+
+        if ($cov) {
+            $by = [];
+            foreach ($cov['status_classes'] as $b) {
+                $by[$b['key']] = (int) $b['count'];
+            }
+            $addresses = max(1, array_sum($by));
+            $broken = ($by['4xx'] ?? 0) + ($by['5xx'] ?? 0) + ($by['failed'] ?? 0);
+            $row('broken', 'Broken pages', $broken, number_format($broken), 0, 'none');
+            $redirectShare = round(($by['3xx'] ?? 0) / $addresses * 100, 1);
+            $row('redirects', 'Addresses that redirect', $redirectShare, number_format($redirectShare, 1).' %', 10, 'under 10 %', '%');
+
+            $t = $cov['timing'];
+            if ($t['samples'] > 0 && $t['p50_ms'] !== null) {
+                $p50 = round($t['p50_ms'] / 1000, 2);
+                $row('p50', 'Typical response time', $p50, self::seconds($t['p50_ms']), 0.8, 'under 0.8 s', 's');
+            }
+            if ($t['samples'] > 0 && $t['p90_ms'] !== null) {
+                $p90 = round($t['p90_ms'] / 1000, 2);
+                $row('p90', 'Slowest 1 in 10 pages', $p90, self::seconds($t['p90_ms']), 1.8, 'under 1.8 s', 's');
+            }
+            $k = $cov['counts'];
+            $row('not_in_sitemap', 'Missing from the sitemap', (int) $k['indexable_not_in_sitemap'], number_format($k['indexable_not_in_sitemap']), 0, 'none');
+            $row('hidden', 'Hidden from search', (int) $k['non_indexable'], number_format($k['non_indexable']), null, 'your choice');
+        }
+        if (isset($links['orphan_pages'])) {
+            $row('orphans', 'Pages no other page links to', (int) $links['orphan_pages'], number_format($links['orphan_pages']), 0, 'none');
+        }
+        if (isset($links['deep_pages'])) {
+            $row('deep', 'Pages more than 3 clicks deep', (int) $links['deep_pages'], number_format($links['deep_pages']), 0, 'none');
+        }
+
+        return $rows;
+    }
+
+    /**
      * Terms from the glossary that appear in the given text.
      *
      * @return array<string, string>

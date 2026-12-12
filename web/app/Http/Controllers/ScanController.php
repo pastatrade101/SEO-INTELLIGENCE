@@ -13,17 +13,27 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
-use Illuminate\View\View;
+use Inertia\Inertia;
+use Inertia\Response as InertiaResponse;
 use Symfony\Component\HttpFoundation\Response;
 
 class ScanController extends Controller
 {
     public function __construct(private readonly SeoEngine $engine) {}
 
-    public function home(): View
+    public function home(): InertiaResponse
     {
-        return view('scans.home', [
-            'recent' => Scan::latest()->limit(12)->get(),
+        return Inertia::render('Home', [
+            'recent' => Scan::latest()->limit(12)->get()->map(fn (Scan $s) => [
+                'id' => $s->id,
+                'host' => $s->host,
+                'status' => $s->status,
+                'verdict' => $s->verdict,
+                'pages_checked' => $s->pages_checked,
+                'serious_issues' => $s->serious_issues,
+                'created_at' => $s->created_at?->toIso8601String(),
+                'url' => route('scans.show', $s),
+            ])->all(),
             'limits' => config('seo.page_limits'),
         ]);
     }
@@ -59,15 +69,15 @@ class ScanController extends Controller
         return redirect()->route('scans.show', $scan);
     }
 
-    public function show(Scan $scan): View|RedirectResponse
+    public function show(Scan $scan): InertiaResponse|RedirectResponse
     {
         if ($scan->status === 'done') {
             return redirect()->route('scans.results', $scan);
         }
 
-        return view('scans.progress', [
-            'scan' => $scan,
-            'steps' => ScanProgress::STEPS,
+        return Inertia::render('Progress', [
+            'scan' => $this->scanProps($scan),
+            'steps' => collect(ScanProgress::STEPS)->map(fn ($label, $key) => ['key' => $key, 'label' => $label])->values()->all(),
             'poll' => (float) config('seo.poll_seconds'),
         ]);
     }
@@ -121,7 +131,7 @@ class ScanController extends Controller
         return redirect()->route('scans.show', $next);
     }
 
-    public function results(Scan $scan): View|RedirectResponse
+    public function results(Scan $scan): InertiaResponse|RedirectResponse
     {
         if (! $scan->isFinished()) {
             return redirect()->route('scans.show', $scan);
@@ -129,14 +139,21 @@ class ScanController extends Controller
         try {
             $report = $this->engine->report($scan->website_id);
         } catch (EngineException $e) {
-            return view('scans.unavailable', ['scan' => $scan, 'message' => $e->getMessage()]);
+            return Inertia::render('Unavailable', ['scan' => $this->scanProps($scan), 'message' => $e->getMessage()]);
         }
         $view = new ReportView($report);
+        $glossaryText = collect($report['action_plan'] ?? [])->map(fn ($i) => $i['title'].' '.$i['recommendation'].' '.$i['impact'])->join(' ')
+            .' '.collect($report['findings']['by_category'] ?? [])->flatMap(fn ($c) => array_column($c['rules'], 'title'))->join(' ');
 
-        return view('scans.results', [
-            'scan' => $scan,
-            'v' => $view,
-            'r' => $report,
+        return Inertia::render('Results', [
+            'scan' => $this->scanProps($scan),
+            'report' => $report,
+            'verdict' => $view->verdict(),
+            'facts' => $view->facts(),
+            'panel' => $view->panel(),
+            'severity_bar' => $view->severityBar(),
+            'changes' => $view->changes(),
+            'glossary' => ReportView::glossary($glossaryText),
             'newer' => ($report['basis']['crawl']['id'] ?? null) !== $scan->crawl_id,
         ]);
     }
@@ -155,6 +172,28 @@ class ScanController extends Controller
     }
 
     // ------------------------------------------------------------------
+
+    /** @return array<string, mixed> */
+    private function scanProps(Scan $scan): array
+    {
+        return [
+            'id' => $scan->id,
+            'host' => $scan->host,
+            'url' => $scan->url,
+            'max_pages' => $scan->max_pages,
+            'status' => $scan->status,
+            'error' => $scan->error,
+            'created_at' => $scan->created_at?->toIso8601String(),
+            'links' => [
+                'show' => route('scans.show', $scan),
+                'status' => route('scans.status', $scan),
+                'results' => route('scans.results', $scan),
+                'cancel' => route('scans.cancel', $scan),
+                'again' => route('scans.again', $scan),
+                'markdown' => route('scans.download', [$scan, 'markdown']),
+            ],
+        ];
+    }
 
     /**
      * Normalises the typed address and follows its redirects once, so the

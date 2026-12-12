@@ -1,0 +1,109 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Scan;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Inertia\Testing\AssertableInertia as Assert;
+use Tests\TestCase;
+
+class ResultsPageTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config([
+            'seo.api_url' => 'http://engine.test',
+            'seo.email' => 'svc@example.com',
+            'seo.password' => 'secret',
+            'seo.org_id' => 'org-1',
+        ]);
+    }
+
+    private function scan(string $status = 'done'): Scan
+    {
+        return Scan::create([
+            'url' => 'https://example.com',
+            'host' => 'example.com',
+            'max_pages' => 100,
+            'website_id' => '11111111-1111-1111-1111-111111111111',
+            'crawl_id' => '22222222-2222-2222-2222-222222222222',
+            'status' => $status,
+        ]);
+    }
+
+    private function fakeEngine(): void
+    {
+        Http::fake([
+            'engine.test/api/v1/auth/login' => Http::response(['token' => 't']),
+            'engine.test/api/v1/orgs/org-1/websites/*/report/full' => Http::response(
+                json_decode(file_get_contents(base_path('tests/Fixtures/report.json')), true)
+            ),
+        ]);
+    }
+
+    public function test_results_page_renders_the_report_with_the_lab_panel(): void
+    {
+        $this->fakeEngine();
+        $scan = $this->scan();
+
+        $this->get(route('scans.results', $scan))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Results')
+                ->where('scan.host', 'example.com')
+                ->where('verdict.word', 'Needs work')
+                ->where('newer', false)
+                ->where('report.summary.pages_checked', 40)
+                ->has('report.action_plan', 2)
+                ->has('panel', 9)
+                ->where('panel.0.key', 'serious_pages')
+                ->where('panel.0.flag', 'high')
+                ->where('panel.3.key', 'p50')
+                ->where('panel.3.flag', 'ok')
+                ->where('panel.4.key', 'p90')
+                ->where('panel.4.flag', 'high')
+                ->where('changes.total', 7)
+                ->has('changes.groups', 2)
+                ->has('glossary.HTTP status')
+                ->has('severity_bar', 4));
+    }
+
+    public function test_results_page_explains_when_the_engine_is_down(): void
+    {
+        Http::fake(['*' => Http::response([], 500)]);
+        $scan = $this->scan();
+
+        $this->get(route('scans.results', $scan))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Unavailable')
+                ->where('scan.id', $scan->id)
+                ->has('message'));
+    }
+
+    public function test_a_running_check_shows_the_progress_page(): void
+    {
+        $scan = $this->scan('running');
+
+        $this->get(route('scans.show', $scan))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Progress')
+                ->where('scan.links.status', route('scans.status', $scan))
+                ->has('steps', 5)
+                ->has('poll'));
+
+        $this->get(route('scans.results', $scan))->assertRedirect(route('scans.show', $scan));
+    }
+
+    public function test_a_finished_check_goes_straight_to_its_results(): void
+    {
+        $scan = $this->scan();
+
+        $this->get(route('scans.show', $scan))->assertRedirect(route('scans.results', $scan));
+    }
+}

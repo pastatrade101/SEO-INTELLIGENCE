@@ -92,6 +92,11 @@ The first crawl of a live website (a ~320-URL tourism site with image sitemaps a
 - `cargo fmt`, `cargo clippy --workspace --all-targets -D warnings`: clean. `cargo test --workspace`: **120 passed**, 0 failed.
 - Live Google Search Console verification is still pending: an OAuth client exists for local testing, but no account has been connected yet.
 
+### SEO Check web app: React dashboard (2026-12-12, branch `claude/seo-check-react-ui`)
+- The Blade pages in `web/` were replaced by Inertia.js + React 19 pages with shadcn/ui-style components on Tailwind CSS 4, Apache ECharts for charts and AG Grid Community for sortable, filterable tables. Routes, `SeoEngine` and the engine calls are unchanged.
+- The results page follows the "Lab Results" look: a Results panel of measurements beside SEO Check's healthy ranges with H flags (`ReportView::panel()`), an interpretation card, the ranked fix list with details, a trend chart, the method and limitations, and tabs for issues, changes, pages, crawl, links, search, alerts and a glossary.
+- `php artisan test` (PHP 8.4): **16 passed**, including new feature tests for the results, progress and engine-down pages against a faked engine and a sample report (`web/tests/Fixtures/report.json`). Pages were also server-rendered with sample data to catch runtime errors. Not yet checked in a real browser against a live engine.
+
 ## Verification log (2026-12-11, development container: 4 vCPU, 15 GiB RAM)
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.

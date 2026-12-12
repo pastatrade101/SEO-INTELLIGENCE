@@ -4,6 +4,13 @@ A Laravel front end for the Rust SEO engine in this repository. Type a website a
 
 Laravel does no crawling or analysis. Every check runs in the engine (`seo-api`, `seo-worker`), which the app calls over its HTTP API with one service account.
 
+## Stack
+
+- **Laravel 13** keeps the routes, the engine client (`app/Services/SeoEngine.php`) and the report helpers (`app/Support`).
+- **Inertia.js + React 19** draw the pages (`resources/js/pages`). The controller passes the engine's report and the prepared panels as page props; there is no separate JSON API for the pages.
+- **shadcn/ui** style components (`resources/js/components/ui`) on **Tailwind CSS 4**, with the "Lab Results" theme in `resources/css/app.css`.
+- **Apache ECharts** for the charts (trend, answers by status, click depth) and **AG Grid Community** for the tables you sort and filter (fix list, all issues, pages, links, search opportunities, recent checks).
+
 ## How it works
 
 1. **Start** (`POST /scans`): the address is normalised and its redirects are followed (headers only) to find the address the site really uses, for example `https://www.example.com`. Private-network addresses are refused. The app finds or creates the engine website for that host, sets the page limit and starts a crawl.
@@ -12,17 +19,19 @@ Laravel does no crawling or analysis. Every check runs in the engine (`seo-api`,
    - pages found, checked, failed and skipped;
    - the addresses being fetched right now.
    The bar never moves backwards. When the analysis is stored, the page opens the results.
-3. **Results** (`/scans/{id}/results`): the engine's `report/full` JSON, shown as:
-   - a verdict, key facts and a ranked fix list with short page paths;
-   - changes since the previous check, all issues by area, crawl details and internal links;
-   - a glossary of the terms the report uses.
-   Print/PDF uses the browser. "Download (Markdown)" is the engine's own export.
+3. **Results** (`/scans/{id}/results`): the engine's `report/full` JSON, laid out like a lab report:
+   - **Results**: each measurement (pages with a serious problem, broken pages, redirects, response times, sitemap gaps, orphan and deep pages) beside SEO Check's healthy range, with an H flag when it is above the range (`ReportView::panel()`). The ranges are rules of thumb, not Google rules; the response-time ranges follow web.dev's server response guidance.
+   - **Interpretation**: the verdict, open issues by severity and the share of pages with no serious issue (labelled as a share, not a score).
+   - **Recommended follow-up**: the ranked fix list; picking a row shows what to do, why it matters and example pages.
+   - **Trend** of open issues across checks, and **Method**: the basis statement and every limitation.
+   - Tabs for all issues, changes, pages, crawl details, links, search data (when Search Console is linked), alerts and a glossary.
+   Print/PDF uses the browser. "Download" is the engine's own Markdown export. Crawled addresses are shown as text and linked only when they are http(s).
 
 The `scans` table (SQLite) only lists the checks started here. Crawls and findings live in the engine's PostgreSQL.
 
 ## Run it locally
 
-Requirements: PHP 8.3+, Composer, Node 20+, and the engine running (see `../docs/deployment.md`): `seo-api` on port 8080 plus `seo-worker`.
+Requirements: PHP 8.4+ (the locked Symfony 8 packages need it), Composer, Node 20+, and the engine running (see `../docs/deployment.md`): `seo-api` on port 8080 plus `seo-worker`.
 
 ```bash
 cd web
@@ -53,10 +62,14 @@ cd public && PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8000 ../vendor/laravel/fr
 
 Then open http://127.0.0.1:8000.
 
+While changing the pages, run `npm run dev` next to the PHP server for hot reload; `npm run build` writes the production files to `public/build`.
+
 ## Tests
 
 ```bash
 php artisan test
 ```
 
-The unit tests cover the progress steps and percentage, path shortening and the glossary. The feature tests cover the home page and address validation. None of them call the engine.
+Run `npm run build` first: the pages load the built files.
+
+The unit tests cover the progress steps and percentage, path shortening, the glossary and the Results panel. The feature tests cover the home page, address validation, the progress and results pages (with a faked engine and the sample report in `tests/Fixtures/report.json`) and the page shown when the engine is down. None of them call a real engine.
