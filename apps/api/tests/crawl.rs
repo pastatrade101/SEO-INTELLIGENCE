@@ -1189,3 +1189,119 @@ async fn a_slow_page_does_not_hold_up_the_others() {
     assert_eq!(c["pages_crawled"], json!(FAST_PAGES + 2), "{c}");
     assert_eq!(c["pages_failed"], json!(0), "{c}");
 }
+
+// ---- Fourth fixture: a site where most pages fail with a bare 503
+// (test fixture content).
+
+const FAILING_PAGES: usize = 12;
+const HEALTHY_PAGES: usize = 3;
+
+#[derive(Default)]
+struct FailingSite {
+    error_hits: std::sync::atomic::AtomicUsize,
+}
+
+async fn start_failing_site(s: Arc<FailingSite>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let links: String = (1..=FAILING_PAGES)
+        .map(|i| format!(" <a href=\"/down{i}\">Down {i}</a>"))
+        .chain((1..=HEALTHY_PAGES).map(|i| format!(" <a href=\"/up{i}\">Up {i}</a>")))
+        .collect();
+    let home_html = html(
+        "Island ferries | Fixture",
+        "Timetables for the island ferries, one page per route.",
+        "Island ferries",
+        &format!("{FILLER}{links}"),
+    );
+    let app = Router::new()
+        .route("/", get(move || async move { page(home_html) }))
+        .route(
+            "/{name}",
+            get(
+                |State(s): State<Arc<FailingSite>>,
+                 axum::extract::Path(name): axum::extract::Path<String>| async move {
+                    if name.starts_with("down") {
+                        // A plain 503 with no Retry-After: a broken page,
+                        // not a request to slow down.
+                        s.error_hits.fetch_add(1, Ordering::SeqCst);
+                        return (StatusCode::SERVICE_UNAVAILABLE, "Service unavailable")
+                            .into_response();
+                    }
+                    page(html(
+                        &format!("Route {name} | Fixture"),
+                        &format!("Ferry route {name}, a short fixture page."),
+                        &format!("Route {name}"),
+                        &format!("{FILLER}<a href=\"/\">Home</a>"),
+                    ))
+                },
+            ),
+        )
+        .route("/robots.txt", get(|| async { "User-agent: *\n" }))
+        .with_state(s);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+#[tokio::test]
+async fn a_site_full_of_503s_is_crawled_quickly_and_reported_honestly() {
+    let app = TestApp::new().await;
+    let site = Arc::new(FailingSite::default());
+    let addr = start_failing_site(site.clone()).await;
+    let org = app.org("failing-org").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let (s, b) = app
+        .call(
+            "PATCH",
+            &format!("/api/v1/orgs/{org}/websites/{website}"),
+            Some(&app.admin_token),
+            Some(json!({"crawl_config": {
+                "min_delay_ms": 0, "concurrency_per_host": 8,
+                "check_external_links": false,
+                "max_retries": 2, "retry_backoff_ms": 300,
+                "request_timeout_ms": 5000, "max_crawl_minutes": 5
+            }})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    // Out-of-range settings are refused rather than silently clamped.
+    let (s, b) = app
+        .call(
+            "PATCH",
+            &format!("/api/v1/orgs/{org}/websites/{website}"),
+            Some(&app.admin_token),
+            Some(json!({"crawl_config": {"concurrency_per_host": 17, "max_retries": 9}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+
+    let w = worker(&app);
+    let started = std::time::Instant::now();
+    let c = crawl(&app, &w, org, website).await;
+    let took = started.elapsed();
+
+    let stats = &c["stats"];
+    // A bare 503 is a failing page, not the site asking the crawler to slow
+    // down, so it must not throttle or block the rest of the crawl.
+    assert_eq!(stats["throttled_responses"], json!(0), "{c}");
+    // After a run of failures the crawler cuts retries for the site, so the
+    // failing pages are asked far fewer than 1 + max_retries times each.
+    assert!(
+        stats["retries_reduced_hosts"].as_u64().unwrap_or(0) >= 1,
+        "{c}"
+    );
+    let hits = site.error_hits.load(Ordering::SeqCst);
+    assert!(hits < FAILING_PAGES * 3, "{hits} requests to failing pages");
+    assert!(took < Duration::from_secs(30), "crawl took {took:?}");
+
+    let pages = crawl_pages(&app, org, c["id"].as_str().unwrap()).await;
+    let with = |code: i64| {
+        pages
+            .iter()
+            .filter(|p| p["status_code"].as_i64() == Some(code))
+            .count()
+    };
+    assert_eq!(with(503), FAILING_PAGES, "{pages:#?}");
+    assert_eq!(with(200), HEALTHY_PAGES + 1, "{pages:#?}");
+    assert_eq!(stats["parallel_requests"], json!(8), "{c}");
+}

@@ -169,20 +169,28 @@ pub fn render(r: &SiteReport) -> String {
         } else {
             let _ = write!(
                 h,
-                "<p class=\"muted small\">{}</p>",
-                escape(crate::PRIORITY_ORDER)
+                "<p class=\"muted small\">{}</p><p class=\"muted small\">{}</p>",
+                escape(crate::PRIORITY_ORDER),
+                escape(crate::CONFIDENCE_NOTE)
             );
+            if let Some(u) = &r.details_url {
+                let _ = write!(
+                    h,
+                    "<p class=\"small\"><b>Every affected URL, with full evidence:</b> {}</p>",
+                    link(u)
+                );
+            }
             let shown = r.all_issue_groups.len().min(crate::TOP_ACTIONS);
             for (n, i) in r.all_issue_groups.iter().take(shown).enumerate() {
                 let _ = write!(
                     h,
-                    "<div class=\"box\"><b>{}. {}</b> {} <span class=\"muted small\">{} · confidence {:.0}% · {} · {} · effort {}{}</span>\
+                    "<div class=\"box\"><b>{}. {}</b> {} <span class=\"muted small\">{} · confidence: {} · {} · {} · effort {}{}</span>\
                      <p class=\"rec\"><b>What to do:</b> {}</p><p class=\"rec muted small\"><b>Why it matters:</b> {}</p>",
                     n + 1,
                     escape(&i.title),
                     badge(&i.severity),
                     escape(&i.priority_label),
-                    i.confidence * 100.0,
+                    crate::confidence_label(i.confidence),
                     escape(&crate::scope_text(i)),
                     escape(&i.classification.replace('_', " ")),
                     escape(&i.effort),
@@ -207,14 +215,26 @@ pub fn render(r: &SiteReport) -> String {
                     escape(&i.priority_reason)
                 );
                 if !i.example_urls.is_empty() {
-                    let ex: Vec<String> = i.example_urls.iter().take(3).map(|u| link(u)).collect();
+                    let shown = i.example_urls.len().min(3);
                     let _ = write!(
                         h,
-                        "<p class=\"rec small\">Examples ({} of {}): {}</p>",
-                        ex.len(),
-                        i.affected.max(ex.len() as i64),
-                        ex.join(", ")
+                        "<p class=\"rec small\">Examples ({} of {}):</p><ul class=\"small\">",
+                        shown,
+                        i.affected.max(shown as i64)
                     );
+                    for u in i.example_urls.iter().take(shown) {
+                        let ev: Vec<String> = crate::evidence_for(i, u)
+                            .iter()
+                            .map(|l| escape(l))
+                            .collect();
+                        let _ = write!(h, "<li>{}", link(u));
+                        if !ev.is_empty() {
+                            let _ =
+                                write!(h, "<br><span class=\"muted\">{}</span>", ev.join("<br>"));
+                        }
+                        h.push_str("</li>");
+                    }
+                    h.push_str("</ul>");
                 }
                 h.push_str("</div>");
             }
@@ -263,15 +283,17 @@ pub fn render(r: &SiteReport) -> String {
         let c = &r.summary.changes_since_previous_crawl;
         let _ = write!(
             h,
-            "<h2>Changes since the previous crawl</h2><p>{} new · {} confirmed fixed (rechecked and gone) · {} came back. \
-             Findings on pages this crawl could not read stay open as not rechecked; they are never counted as fixed.</p>\
-             <table><tr><th>Change</th><th>Severity</th><th>Issue</th><th>URL</th></tr>",
-            c.opened, c.resolved, c.regressed
+            "<h2>Changes since the previous crawl</h2><p>{} new · {} fixed (no longer seen when rechecked) · {} came back.</p>\
+             <p class=\"muted small\">{}</p><table><tr><th>Change</th><th>Severity</th><th>Issue</th><th>URL</th></tr>",
+            c.opened,
+            c.resolved,
+            c.regressed,
+            escape(&crate::changes_note(c, r.changes.len(), r.details_url.is_some()))
         );
         for ch in &r.changes {
             let label = match ch.kind.as_str() {
                 "opened" => "new",
-                "resolved" => "fixed",
+                "resolved" => "no longer seen",
                 "regressed" => "came back",
                 k => k,
             };
@@ -405,10 +427,11 @@ pub fn render(r: &SiteReport) -> String {
         let k = &cov.counts;
         let _ = write!(
             h,
-            "<table><tr><th>HTML pages</th><th class=\"n\">Indexable</th><th class=\"n\">Not indexable</th>\
-             <th class=\"n\">In a sitemap</th><th class=\"n\">Indexable but not in a sitemap</th></tr>\
-             <tr><td>{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td></tr></table>",
-            k.html_ok, k.indexable, k.non_indexable, k.in_sitemap, k.indexable_not_in_sitemap
+            "<table><tr><th>Pages that loaded (2xx)</th><th class=\"n\">Indexable</th><th class=\"n\">Not indexable</th>\
+             <th class=\"n\">Error answers</th><th class=\"n\">In a sitemap</th><th class=\"n\">Indexable but not in a sitemap</th></tr>\
+             <tr><td>{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td></tr></table><p>{}</p>",
+            k.html_ok, k.indexable, k.non_indexable, k.error_pages, k.in_sitemap, k.indexable_not_in_sitemap,
+            escape(&crate::coverage_text(k))
         );
         let t = &cov.timing;
         if t.samples > 0 {
@@ -622,12 +645,12 @@ pub fn render(r: &SiteReport) -> String {
         for (n, i) in r.all_issue_groups.iter().enumerate() {
             let _ = write!(
                 h,
-                "<tr><td class=\"n\">{}</td><td>{} {}</td><td>{}</td><td class=\"n\">{:.0}%</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td class=\"n\">{}</td><td>{} {}</td><td>{}</td><td class=\"n\">{}</td><td>{}</td><td>{}</td></tr>",
                 n + 1,
                 badge(&i.severity),
                 escape(&i.title),
                 escape(&i.priority_label),
-                i.confidence * 100.0,
+                crate::confidence_label(i.confidence),
                 escape(&crate::scope_text(i)),
                 escape(&i.rule_id)
             );
@@ -640,9 +663,10 @@ pub fn render(r: &SiteReport) -> String {
          <li><b>Severity</b> is how much an issue can hurt visitors or search visibility: critical, high, medium, low, info.</li>\
          <li><b>Type</b>: <i>error</i> = confirmed technical fault; <i>best practice</i> = widely accepted recommendation; \
          <i>heuristic</i> = inference that can be wrong; <i>experimental</i> = idea worth testing.</li>\
-         <li>An issue counts as <b>fixed</b> only when a later crawl confirms it is gone. If it returns, it is reported as <b>came back</b>.</li>\
-         <li>Technical findings come only from this platform's crawls and monitors. Search figures, when shown, are observed Google Search Console data for the stated period. Nothing is estimated.</li></ul>",
+         <li>An issue counts as <b>fixed</b> when a later crawl checked the page again and did not see that specific finding any more; it does not prove the whole page is healthy. If it returns, it is reported as <b>came back</b>.</li>\
+         <li>Technical findings come only from this platform's crawls and monitors. A few checks are inferences (marked heuristic, usually with lower confidence). Search figures, when shown, are observed Google Search Console data for the stated period.</li>",
     );
+    let _ = write!(h, "<li>{}</li></ul>", escape(crate::CONFIDENCE_NOTE));
     h.push_str("</main></body></html>");
     h
 }

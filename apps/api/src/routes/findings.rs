@@ -236,6 +236,7 @@ async fn website_report(
             c.pages_crawled,
             match c.stop_reason.as_deref() {
                 Some("page_budget") => ", which stopped at the page budget, so some pages were not checked",
+                Some("time_budget") => ", which stopped at its time limit, so some pages were not checked",
                 Some(_) => ", which did not cover the whole site",
                 None => "",
             }
@@ -336,6 +337,9 @@ pub struct FullReportQuery {
     pub brand_url: Option<String>,
     /// pdf: accent colour as `#rrggbb`.
     pub brand_accent: Option<String>,
+    /// html/markdown/pdf: http(s) link to the full findings online, printed
+    /// next to the issue list. Anything that is not http(s) is ignored.
+    pub details_url: Option<String>,
 }
 
 /// Locks the HTML report down: no scripts, no remote loads, no forms, no
@@ -383,6 +387,7 @@ async fn full_report(
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     let mut report = seo_report::generate(&mut tx, website_id, chrono::Utc::now()).await?;
     report.timezone = zone;
+    report.details_url = q.details_url.as_deref().and_then(seo_report::safe_link);
     drop(tx);
     let file = |ext: &str| {
         let domain: String = report

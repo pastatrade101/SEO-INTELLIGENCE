@@ -60,10 +60,19 @@ npm run build               # builds the React pages into public/build
 On the server use `composer install --no-dev --optimize-autoloader` instead, so the test tools are not installed in production.
 
 **Behaviour changes to expect:**
-- `pages_checked` now counts URLs that answered with any HTTP status.
+- `pages_checked` now counts URLs that answered with any HTTP status. In the report this is shown as answered URLs, and "Pages that loaded" counts 2xx HTML pages only.
 - The first crawl of a project is labelled as the baseline. Errors read "observed once" until a later crawl sees them again.
 - A finding is only marked fixed when a recheck reads the page (status below 500 and not 429). Failed or throttled fetches never resolve findings.
 - Unrecorded crawl counters show "not recorded" instead of 0.
+
+**Second round on this branch (503 handling, parallel crawl, report review):** no new migration. Deploy the same way (rebuild the engine, restart `api`, `worker` and `scheduler` together, rebuild the web app). Also:
+- Add `SEO_MAX_CRAWL_MINUTES` to the web app's `.env` (default 60, 1-1440). A crawl that runs longer stops with reason `time_budget` and keeps what it checked.
+- Crawl settings can now be set through the API (`PATCH` website `crawl_config`): `concurrency_per_host` 1-16 (the delay is shared, so 8 parallel requests with a 1 s delay still means about one request per second on average), `max_retries`, `retry_backoff_ms`, `request_timeout_ms` (default page timeout is now 20 s) and `max_crawl_minutes`. Out-of-range values return 422.
+- A host that keeps answering with errors gets fewer retries and a gently longer gap, so a site full of 503 pages no longer stalls the crawl.
+- A crawl whose job fails for good (or panics) is now marked `failed` with reason `engine_error` instead of staying `running`.
+- Report coverage changed meaning: "Pages that loaded" counts 2xx HTML pages only; error answers, redirects and no-answer URLs are listed separately so the numbers add up. Indexable counts use loaded pages only.
+- Reports show up to 4 lines of evidence per example URL, confidence as words (confirmed, likely, needs checking) and explain what "fixed" means. `GET .../report?details_url=https://...` adds a link to the full findings; the web app passes its scan results page.
+- The engine's PDF is now tagged (PDF 1.7, structure tree, reading order, link annotations, language set) with text no smaller than 8 pt.
 
 **Rollback:** redeploy the previous image and web build. The new columns can stay; the old code ignores them.
 

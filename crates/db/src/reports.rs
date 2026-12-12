@@ -56,27 +56,48 @@ pub async fn depth_histogram(tx: &mut TenantTx, crawl_id: Uuid) -> DbResult<Vec<
 
 #[derive(Debug, Clone, Default, Serialize, FromRow, ToSchema)]
 pub struct CoverageCounts {
-    /// URLs fetched with a 2xx HTML response.
+    /// URLs that loaded as HTML with a 2xx answer (or an unchanged 304).
+    /// Error pages and redirects are not counted here.
     pub html_ok: i64,
+    /// Of `html_ok`: indexable as the crawler saw them.
     pub indexable: i64,
+    /// Of `html_ok`: noindex, or canonical pointing elsewhere.
     pub non_indexable: i64,
     pub in_sitemap: i64,
     /// Indexable pages that are not listed in any sitemap.
     pub indexable_not_in_sitemap: i64,
     pub not_modified: i64,
     pub changed: i64,
+    /// URLs that answered with a 4xx or 5xx status.
+    #[sqlx(default)]
+    pub error_pages: i64,
+    /// URLs that answered with a redirect the crawler did not follow.
+    #[sqlx(default)]
+    pub redirects: i64,
+    /// URLs that gave no answer (timeout, connection or TLS error).
+    #[sqlx(default)]
+    pub no_answer: i64,
 }
 
 pub async fn coverage(tx: &mut TenantTx, crawl_id: Uuid) -> DbResult<CoverageCounts> {
+    // "Loaded" means a 2xx answer, or a 304 for a page that was 2xx before.
+    // Error pages also carry indexable = false, so they must be excluded
+    // here or they are counted as HTML pages that are not indexable.
     Ok(sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE indexable IS NOT NULL) AS html_ok,
-                count(*) FILTER (WHERE indexable) AS indexable,
-                count(*) FILTER (WHERE indexable = false) AS non_indexable,
-                count(*) FILTER (WHERE in_sitemap) AS in_sitemap,
-                count(*) FILTER (WHERE indexable AND NOT in_sitemap) AS indexable_not_in_sitemap,
+        "SELECT count(*) FILTER (WHERE loaded) AS html_ok,
+                count(*) FILTER (WHERE loaded AND indexable) AS indexable,
+                count(*) FILTER (WHERE loaded AND NOT indexable) AS non_indexable,
+                count(*) FILTER (WHERE in_sitemap AND state IN ('done', 'failed')) AS in_sitemap,
+                count(*) FILTER (WHERE loaded AND indexable AND NOT in_sitemap) AS indexable_not_in_sitemap,
                 count(*) FILTER (WHERE not_modified) AS not_modified,
-                count(*) FILTER (WHERE changed) AS changed
-         FROM crawl_pages WHERE crawl_id = $1",
+                count(*) FILTER (WHERE changed) AS changed,
+                count(*) FILTER (WHERE status_code >= 400 AND state IN ('done', 'failed')) AS error_pages,
+                count(*) FILTER (WHERE status_code BETWEEN 300 AND 399 AND NOT not_modified
+                                   AND state IN ('done', 'failed')) AS redirects,
+                count(*) FILTER (WHERE status_code IS NULL AND state = 'failed') AS no_answer
+         FROM (SELECT *, indexable IS NOT NULL
+                         AND (status_code BETWEEN 200 AND 299 OR not_modified) AS loaded
+               FROM crawl_pages WHERE crawl_id = $1) p",
     )
     .bind(crawl_id)
     .fetch_one(tx.conn())

@@ -319,10 +319,14 @@ pub struct CrawlConfig {
     /// 1-50 (default 10).
     #[serde(default = "d_max_depth")]
     pub max_depth: u32,
-    /// Concurrent requests to one host, 1-8 (default 4).
+    /// Requests the crawler keeps in flight to the site at once, 1-16
+    /// (default 4). The delay below is shared between them.
     #[serde(default = "d_concurrency")]
     pub concurrency_per_host: u32,
-    /// Minimum delay between requests to one host, ms, 0-60000 (default 500).
+    /// Delay between requests to the site, ms, 0-60000 (default 500). With
+    /// several parallel requests the gap between two request starts is this
+    /// value divided by `concurrency_per_host` (at least 100 ms), and never
+    /// shorter than a robots.txt crawl-delay.
     #[serde(default = "d_delay")]
     pub min_delay_ms: u32,
     /// Use the browser-rendering worker (more expensive; default false).
@@ -338,6 +342,31 @@ pub struct CrawlConfig {
     /// HEAD-check outbound links and images on other hosts (default true).
     #[serde(default = "d_true")]
     pub check_external_links: bool,
+    /// Retries for a page that times out or answers 408, 429, 5xx, 0-5
+    /// (default 2). A site that keeps failing gets fewer retries.
+    #[serde(default = "d_max_retries")]
+    pub max_retries: u32,
+    /// Base wait before a retry, ms, 100-30000 (default 2000). Doubles on
+    /// each retry, with jitter; a Retry-After header is honoured up to 60 s.
+    #[serde(default = "d_retry_backoff")]
+    pub retry_backoff_ms: u32,
+    /// Time limit for one page, ms, 1000-60000 (default 20000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_timeout_ms: Option<u32>,
+    /// Longest a crawl may run before it stops and reports what it has,
+    /// minutes, 1-1440 (default 60).
+    #[serde(default = "d_max_minutes")]
+    pub max_crawl_minutes: u32,
+}
+
+fn d_max_retries() -> u32 {
+    2
+}
+fn d_retry_backoff() -> u32 {
+    2000
+}
+fn d_max_minutes() -> u32 {
+    60
 }
 
 fn d_true() -> bool {
@@ -368,6 +397,10 @@ impl Default for CrawlConfig {
             keep_query_params: vec![],
             recrawl_interval_hours: 0,
             check_external_links: true,
+            max_retries: 2,
+            retry_backoff_ms: 2000,
+            request_timeout_ms: None,
+            max_crawl_minutes: 60,
         }
     }
 }
@@ -380,8 +413,22 @@ impl CrawlConfig {
         if !(1..=50).contains(&self.max_depth) {
             v.fail("crawl_config.max_depth", "must be 1-50");
         }
-        if !(1..=8).contains(&self.concurrency_per_host) {
-            v.fail("crawl_config.concurrency_per_host", "must be 1-8");
+        if !(1..=16).contains(&self.concurrency_per_host) {
+            v.fail("crawl_config.concurrency_per_host", "must be 1-16");
+        }
+        if self.max_retries > 5 {
+            v.fail("crawl_config.max_retries", "must be 0-5");
+        }
+        if !(100..=30_000).contains(&self.retry_backoff_ms) {
+            v.fail("crawl_config.retry_backoff_ms", "must be 100-30000");
+        }
+        if let Some(t) = self.request_timeout_ms {
+            if !(1_000..=60_000).contains(&t) {
+                v.fail("crawl_config.request_timeout_ms", "must be 1000-60000");
+            }
+        }
+        if !(1..=1440).contains(&self.max_crawl_minutes) {
+            v.fail("crawl_config.max_crawl_minutes", "must be 1-1440");
         }
         if self.min_delay_ms > 60_000 {
             v.fail("crawl_config.min_delay_ms", "must be 0-60000");

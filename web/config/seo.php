@@ -16,10 +16,15 @@ return [
     'org_id' => env('SEO_ORG_ID'),
     'project_id' => env('SEO_PROJECT_ID'),
 
-    // Pages fetched at the same time from the checked site (1-8). Requests
-    // still start at least min_delay_ms apart, so this mostly helps on slow
-    // sites, where each page takes seconds to arrive.
+    // Pages fetched at the same time from the checked site (1-16). The
+    // engine's delay between requests is shared between them, so 4 parallel
+    // requests with the default 500 ms delay start one every 125 ms. A site
+    // that starts failing is slowed down automatically.
     'parallel_requests' => (int) env('SEO_PARALLEL_REQUESTS', 4),
+
+    // Longest one scan may run, in minutes (1-1440). When it runs out the
+    // scan stops and the report covers the pages checked so far.
+    'max_crawl_minutes' => (int) env('SEO_MAX_CRAWL_MINUTES', 60),
 
     // The PDF download: times are printed in this time zone (an IANA name
     // such as Africa/Dar_es_Salaam), and the header and footer carry this

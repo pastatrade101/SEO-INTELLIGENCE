@@ -218,7 +218,7 @@ class ReportView
         $t = $cov['timing'];
 
         return [
-            ['label' => 'Pages checked', 'value' => number_format($k['html_ok'])],
+            ['label' => 'Pages that loaded', 'value' => number_format($k['html_ok'])],
             ['label' => 'Broken pages', 'value' => number_format($broken)],
             ['label' => 'Redirects', 'value' => number_format($by['3xx'] ?? 0)],
             ['label' => 'Typical response time', 'value' => $t['samples'] > 0 ? self::seconds($t['p50_ms']) : '–'],

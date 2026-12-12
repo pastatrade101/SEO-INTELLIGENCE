@@ -136,6 +136,14 @@ The first crawl of a live website (a ~320-URL tourism site with image sitemaps a
 - PDF: drawn by the engine (`format=pdf`), branded from the web app's config; the web app's print stylesheet no longer leaves room for the browser's own header and footer.
 - Tests: `crates/audit/tests/evidence.rs`, `crates/report/tests/pdf_render.rs` (renders seven fixture PDFs; set `PDF_OUT` to keep them), ranking tests in `seo-db`, API PDF test, worker recheck test.
 
+## Crawl reliability and report review (2026-12-12, second round)
+
+- Crawler: up to 16 parallel requests per host with the delay shared between them; a host in a long run of errors gets fewer retries and one step more spacing per 8 errors in a row; overall time limit per crawl (`max_crawl_minutes`); default page timeout 20 s. A fixture site with 12 bare 503 pages now finishes in about 6 s (it took 62 s before the fix).
+- Worker: the crawl runs in its own task, so a panic becomes a retryable error; when the last attempt fails the crawl is closed as `failed` / `engine_error`.
+- API: all crawl settings are validated and settable through `crawl_config`.
+- Reports (from a review of a real PDF): coverage numbers that add up, evidence lines under example URLs, an optional link to the full findings, confidence as words, an explained changes sample, honest wording about slow-down answers that the crawl itself may cause, and a tagged PDF with larger small text.
+- Tests: `a_site_full_of_503s_is_crawled_quickly_and_reported_honestly` (API), report unit tests for coverage, evidence and confidence wording, tag-structure assertions in the PDF tests. Workspace: 162 tests passed.
+
 ## Known limitations and open items
 - **Caddy / automatic HTTPS:** not exercised; it needs a real public hostname and DNS.
 - **cargo-audit:** run manually (see Phase 2 log); still to be added to CI (threat T19).
@@ -143,7 +151,7 @@ The first crawl of a live website (a ~320-URL tourism site with image sitemaps a
 - **Users** are created by platform admins with an initial password. Invitations, password reset, MFA and SSO are not implemented.
 - **Backup restore** is documented but not yet rehearsed.
 - **No JavaScript rendering.** Pages are analysed as raw HTML; findings on script-built pages carry lower confidence and a note. A rendering service is not included.
-- **PDF fonts:** the engine's PDF uses the standard Helvetica fonts (Latin-1 text). Characters outside that set print as "?"; embedding a Unicode font would add a dependency.
+- **PDF fonts and PDF/UA:** the engine's PDF uses the standard Helvetica fonts (Latin-1 text), not embedded. Characters outside that set print as "?". The PDF is tagged, but without embedded fonts it is not fully PDF/UA, and no external checker (veraPDF, PAC) has been run on it.
 - **No real-user or Core Web Vitals data.** Response times are what the crawler measured from one place.
 - **No benchmarks yet.** None are claimed. Throughput and memory measurements are a Phase 7 deliverable.
 - **Existing SEO agents** have not been inspected: none were available in this environment (risk R1).

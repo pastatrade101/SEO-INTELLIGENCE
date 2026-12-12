@@ -36,12 +36,44 @@ impl JobHandler for CrawlRun {
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| JobError::Permanent("missing crawl_id".into()))?;
 
-        let outcome = run_crawl(&self.deps.crawler, &ctx.pool, crawl_id, &ctx.cancel)
-            .await
-            .map_err(|e| match e {
-                seo_crawler::run::CrawlError::Config(m) => JobError::Permanent(m),
-                other => JobError::Retryable(other.to_string()),
-            })?;
+        // Run in its own task so a panic anywhere in the crawl is caught
+        // here instead of leaving the crawl marked as running.
+        let (crawler, pool, cancel) = (
+            self.deps.crawler.clone(),
+            ctx.pool.clone(),
+            ctx.cancel.clone(),
+        );
+        let joined =
+            tokio::spawn(async move { run_crawl(&crawler, &pool, crawl_id, &cancel).await }).await;
+        let result = match joined {
+            Ok(Ok(outcome)) => Ok(outcome),
+            Ok(Err(seo_crawler::run::CrawlError::Config(m))) => Err(JobError::Permanent(m)),
+            Ok(Err(other)) => Err(JobError::Retryable(other.to_string())),
+            Err(join) => {
+                tracing::error!(crawl_id = %crawl_id, panicked = join.is_panic(), "crawl task stopped unexpectedly");
+                Err(JobError::Retryable(
+                    "the crawl stopped on an internal error".into(),
+                ))
+            }
+        };
+        let outcome = match result {
+            Ok(o) => o,
+            Err(e) => {
+                // On the last attempt, end the crawl as failed so it does not
+                // stay "running" forever and block the next crawl of the site.
+                // Pages fetched so far stay stored.
+                let last =
+                    matches!(e, JobError::Permanent(_)) || ctx.job.attempts >= ctx.job.max_attempts;
+                if last {
+                    if let Err(db) = mark_failed(&ctx.pool, crawl_id).await {
+                        tracing::error!(crawl_id = %crawl_id, error = %db, "could not mark the crawl failed");
+                    }
+                } else {
+                    tracing::warn!(crawl_id = %crawl_id, attempt = ctx.job.attempts, "crawl attempt failed; it resumes on the next attempt");
+                }
+                return Err(e);
+            }
+        };
 
         let mut conn = ctx
             .pool
@@ -63,6 +95,25 @@ impl JobHandler for CrawlRun {
         let summary = analyse_crawl(&mut conn, &self.deps, &crawl).await?;
         Ok(json!({"outcome": outcome, "analysis": summary}))
     }
+}
+
+/// Ends a crawl that could not finish after its last attempt. Only a crawl
+/// that is still queued or running is changed (not one that was cancelled
+/// or completed meanwhile). The message is generic: details go to the logs.
+async fn mark_failed(pool: &sqlx::PgPool, crawl_id: Uuid) -> Result<(), seo_db::DbError> {
+    let mut conn = pool.acquire().await?;
+    let crawl = store::load_crawl(&mut conn, crawl_id).await?;
+    if matches!(crawl.status.as_str(), "queued" | "running") {
+        store::finish(
+            &mut conn,
+            crawl_id,
+            "failed",
+            Some("engine_error"),
+            Some("The crawl stopped after repeated internal errors. Pages checked before that are kept; start a new crawl to try again."),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 fn as_u16(v: Option<i32>) -> Option<u16> {

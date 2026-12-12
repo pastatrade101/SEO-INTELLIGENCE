@@ -433,6 +433,11 @@ pub struct ActionItem {
     /// no meaning beyond ordering one website's plan.
     #[sqlx(default)]
     pub priority_score: f64,
+    /// Up to five occurrences as `[{"url": ..., "evidence": {...}}]`, in the
+    /// same order as `example_urls`, so a report can show what was seen.
+    #[sqlx(default)]
+    #[schema(value_type = Object)]
+    pub example_evidence: serde_json::Value,
 }
 
 /// Priority tier of a rule. Availability and indexing blockers come before
@@ -526,7 +531,16 @@ pub fn rank_actions(items: &mut [ActionItem]) {
         let mut why = vec![
             format!("{label} (group {tier} of 4)"),
             format!("severity {}", i.severity),
-            format!("confidence {:.0}%", i.confidence * 100.0),
+            format!(
+                "confidence: {}",
+                if i.confidence >= 0.95 {
+                    "confirmed"
+                } else if i.confidence >= 0.75 {
+                    "likely"
+                } else {
+                    "needs checking"
+                }
+            ),
         ];
         if i.affected_pages > 0 {
             why.push(format!("{} page(s) affected", i.affected_pages));
@@ -594,7 +608,10 @@ pub async fn action_plan(
                 count(*) FILTER (WHERE evidence->>'persistence' = 'observed_once') AS observed_once,
                 count(*) FILTER (WHERE times_seen >= 2) AS persistent,
                 (array_agg(evidence->>'depends_on') FILTER (WHERE evidence->>'depends_on' IS NOT NULL))[1] AS depends_on,
-                count(*) FILTER (WHERE evidence->>'depends_on' IS NOT NULL) AS dependent
+                count(*) FILTER (WHERE evidence->>'depends_on' IS NOT NULL) AS dependent,
+                COALESCE(jsonb_path_query_array(
+                    jsonb_agg(jsonb_build_object('url', url, 'evidence', evidence) ORDER BY id),
+                    '$[0 to 4]'), '[]'::jsonb) AS example_evidence
          FROM findings WHERE website_id = $1 AND status = 'open'
          GROUP BY rule_id",
     )
@@ -796,6 +813,7 @@ mod tests {
             priority_label: String::new(),
             priority_reason: String::new(),
             priority_score: 0.0,
+            example_evidence: serde_json::Value::Null,
         }
     }
 

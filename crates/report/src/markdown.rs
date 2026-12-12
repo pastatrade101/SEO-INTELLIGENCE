@@ -88,16 +88,20 @@ pub fn render(r: &SiteReport) -> String {
             m.push_str("No open issues were found in the latest analysed crawl.\n\n");
         } else {
             let _ = writeln!(m, "_{}_\n", escape(crate::PRIORITY_ORDER));
+            let _ = writeln!(m, "_{}_\n", escape(crate::CONFIDENCE_NOTE));
+            if let Some(u) = &r.details_url {
+                let _ = writeln!(m, "Every affected URL, with full evidence: {}\n", url(u));
+            }
             let shown = r.all_issue_groups.len().min(crate::TOP_ACTIONS);
             for (n, i) in r.all_issue_groups.iter().take(shown).enumerate() {
                 let _ = writeln!(
                     m,
-                    "{}. **{}** · {} · {} · confidence {:.0}% · {} · effort {}\n   - What to do: {}\n   - Why it matters: {}",
+                    "{}. **{}** · {} · {} · confidence: {} · {} · effort {}\n   - What to do: {}\n   - Why it matters: {}",
                     n + 1,
                     escape(&i.title),
                     escape(&i.severity),
                     escape(&i.priority_label),
-                    i.confidence * 100.0,
+                    crate::confidence_label(i.confidence),
                     escape(&crate::scope_text(i)),
                     escape(&i.effort),
                     escape(&i.recommendation),
@@ -116,6 +120,13 @@ pub fn render(r: &SiteReport) -> String {
                         i.affected.max(ex.len() as i64),
                         ex.join(", ")
                     );
+                    for u in i.example_urls.iter().take(3) {
+                        let ev = crate::evidence_for(i, u);
+                        if !ev.is_empty() {
+                            let lines: Vec<String> = ev.iter().map(|l| escape(l)).collect();
+                            let _ = writeln!(m, "     - Seen at {}: {}", url(u), lines.join("; "));
+                        }
+                    }
                 }
             }
             if r.all_issue_groups.len() > shown {
@@ -162,15 +173,22 @@ pub fn render(r: &SiteReport) -> String {
             let c = &s.changes_since_previous_crawl;
             let _ = writeln!(
                 m,
-                "{} new · {} confirmed fixed (rechecked and gone) · {} came back. Findings on pages this crawl could not read stay open as not rechecked; they are never counted as fixed.\n",
-                c.opened, c.resolved, c.regressed
+                "{} new · {} fixed (no longer seen when rechecked) · {} came back.\n\n{}\n",
+                c.opened,
+                c.resolved,
+                c.regressed,
+                escape(&crate::changes_note(
+                    c,
+                    r.changes.len(),
+                    r.details_url.is_some()
+                ))
             );
             if !r.changes.is_empty() {
                 m.push_str("| Change | Severity | Issue | URL |\n|---|---|---|---|\n");
                 for ch in &r.changes {
                     let label = match ch.kind.as_str() {
                         "opened" => "new",
-                        "resolved" => "fixed",
+                        "resolved" => "no longer seen",
                         "regressed" => "came back",
                         k => k,
                     };
@@ -266,11 +284,7 @@ pub fn render(r: &SiteReport) -> String {
             let _ = writeln!(m, "| {} | {} |", escape(&b.key), b.count);
         }
         let k = &cov.counts;
-        let _ = writeln!(
-            m,
-            "\nHTML pages: {} · indexable {} · not indexable {} · in a sitemap {} · indexable but not in a sitemap {}\n",
-            k.html_ok, k.indexable, k.non_indexable, k.in_sitemap, k.indexable_not_in_sitemap
-        );
+        let _ = writeln!(m, "\n{}\n", escape(&crate::coverage_text(k)));
         if cov.timing.samples > 0 {
             let _ = writeln!(
                 m,
@@ -391,18 +405,18 @@ pub fn render(r: &SiteReport) -> String {
     if !r.all_issue_groups.is_empty() {
         let _ = writeln!(
             m,
-            "\n## All open issues ({})\n\n| # | Issue | Severity | Priority group | Confidence | Scope | Rule |\n|---:|---|---|---|---:|---|---|",
+            "\n## All open issues ({})\n\n| # | Issue | Severity | Priority group | Confidence | Scope | Rule |\n|---:|---|---|---|---|---|---|",
             r.all_issue_groups.len()
         );
         for (n, i) in r.all_issue_groups.iter().enumerate() {
             let _ = writeln!(
                 m,
-                "| {} | {} | {} | {} | {:.0}% | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} |",
                 n + 1,
                 escape(&i.title),
                 escape(&i.severity),
                 escape(&i.priority_label),
-                i.confidence * 100.0,
+                crate::confidence_label(i.confidence),
                 escape(&crate::scope_text(i)),
                 escape(&i.rule_id)
             );
@@ -410,8 +424,10 @@ pub fn render(r: &SiteReport) -> String {
     }
 
     m.push_str(
-        "\n---\nTechnical findings come only from this platform's crawls and monitors. Search figures, when shown, are observed Google Search Console data for the stated period. Nothing is estimated.\n",
+        "\n---\nTechnical findings come only from this platform's crawls and monitors. A few checks are inferences (marked heuristic, usually with lower confidence). \
+         Fixed means a later crawl did not see that specific finding any more. Search figures, when shown, are observed Google Search Console data for the stated period.\n",
     );
+    let _ = writeln!(m, "\n{}", escape(crate::CONFIDENCE_NOTE));
     m
 }
 

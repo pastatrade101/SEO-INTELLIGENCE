@@ -9,7 +9,7 @@
 //! Analysis of the result is done by the caller (see `seo-audit`).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -55,9 +55,14 @@ pub struct CrawlSettings {
     /// longer `Retry-After` from the server wins (capped at 30 s).
     #[serde(default = "d_retry_backoff")]
     pub retry_backoff_ms: u32,
-    /// Per-request timeout. None keeps the fetcher default (30 s).
+    /// Per-request timeout. None uses [`DEFAULT_PAGE_TIMEOUT`] (20 s).
     #[serde(default)]
     pub request_timeout_ms: Option<u32>,
+    /// Wall-clock limit for fetching pages in one run, in minutes. When it
+    /// is reached no new page is started, pages in flight finish, and the
+    /// crawl ends as partial (`stop_reason = "time_budget"`).
+    #[serde(default = "d_max_minutes")]
+    pub max_crawl_minutes: u32,
 }
 
 fn yes() -> bool {
@@ -71,6 +76,9 @@ fn d_max_retries() -> u32 {
 }
 fn d_retry_backoff() -> u32 {
     2000
+}
+fn d_max_minutes() -> u32 {
+    60
 }
 
 /// Shared by every crawl in a worker process.
@@ -112,6 +120,26 @@ pub enum CrawlError {
 
 /// Upper bound on configured retries per URL.
 const MAX_RETRIES: u32 = 5;
+/// Most requests one crawl keeps in flight to a site.
+pub const MAX_PARALLEL: u32 = 16;
+/// Closest spacing between request starts to one host, however many
+/// requests run in parallel (unless the crawl sets no delay at all).
+const MIN_SPACING: Duration = Duration::from_millis(100);
+/// Page timeout when the crawl sets none.
+const DEFAULT_PAGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Most extra spacing the crawler adds by itself after throttling or a run
+/// of server errors. A robots.txt crawl-delay can still ask for more.
+const MAX_PENALTY: Duration = Duration::from_secs(5);
+/// Server errors or network failures in a row, across URLs, after which a
+/// host is treated as overloaded and requests to it are spaced out.
+const OVERLOAD_STREAK: u32 = 8;
+/// Retried URLs in a row that never recovered, after which retries to that
+/// host are cut to one short retry: the errors are not temporary, and long
+/// waits would only make the crawl slow.
+const FRUITLESS_LIMIT: u32 = 5;
+/// Time the image and link checks may use after the page phase when the
+/// crawl's own time budget is already spent.
+const RESOURCE_GRACE: Duration = Duration::from_secs(10 * 60);
 /// Longest wait before a retry, whatever `Retry-After` asks for.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 const MAX_CRAWL_DELAY: Duration = Duration::from_secs(30);
@@ -165,9 +193,18 @@ struct Run {
     gates: Mutex<HashMap<String, Instant>>,
     dropped_params: std::sync::Mutex<HashMap<String, u64>>,
     trap_skips: AtomicU64,
-    budget_hit: std::sync::atomic::AtomicBool,
-    /// Extra spacing per host after it answered 429/503 (adaptive backoff).
+    budget_hit: AtomicBool,
+    /// Extra spacing per host after throttling or a run of server errors.
     penalties: std::sync::Mutex<HashMap<String, Duration>>,
+    /// Error streaks and retry results per host.
+    health: std::sync::Mutex<HashMap<String, HostHealth>>,
+    /// robots.txt crawl-delay, kept in full whatever the parallelism.
+    robots_delay: Duration,
+    /// Hosts whose retries were cut to one (see FRUITLESS_LIMIT).
+    retries_reduced: AtomicU64,
+    /// The site's retries were already counted as cut in this crawl.
+    reduced_counted: AtomicBool,
+    time_hit: AtomicBool,
     retries: AtomicU64,
     throttled: AtomicU64,
     recovered: AtomicU64,
@@ -218,8 +255,13 @@ pub async fn run_crawl(
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
         ),
-        budget_hit: std::sync::atomic::AtomicBool::new(false),
+        budget_hit: AtomicBool::new(false),
         penalties: std::sync::Mutex::new(HashMap::new()),
+        health: std::sync::Mutex::new(HashMap::new()),
+        robots_delay: Duration::ZERO,
+        retries_reduced: AtomicU64::new(stat_u64(&crawl.stats, "retries_reduced_hosts")),
+        reduced_counted: AtomicBool::new(stat_u64(&crawl.stats, "retries_reduced_hosts") > 0),
+        time_hit: AtomicBool::new(false),
         retries: AtomicU64::new(stat_u64(&crawl.stats, "retries")),
         throttled: AtomicU64::new(stat_u64(&crawl.stats, "throttled_responses")),
         recovered: AtomicU64::new(stat_u64(&crawl.stats, "recovered_after_retry")),
@@ -255,7 +297,9 @@ pub async fn run_crawl(
     // in flight and a slot is refilled the moment any page finishes, so one
     // slow page never holds up the others. The per-host politeness gate in
     // `fetch` still spaces out request starts.
-    let concurrency = run.settings.concurrency_per_host.clamp(1, 8) as usize;
+    let concurrency = run.settings.concurrency_per_host.clamp(1, MAX_PARALLEL) as usize;
+    let deadline = Instant::now()
+        + Duration::from_secs(u64::from(run.settings.max_crawl_minutes.clamp(1, 1440)) * 60);
     let run_ref = &run;
     let mut inflight = futures::stream::FuturesUnordered::new();
     let mut stop: Option<Stop> = None;
@@ -294,9 +338,19 @@ pub async fn run_crawl(
                 }
             }
         }
+        // The time budget is spent: start nothing new, let the pages in
+        // flight finish, and end the crawl as partial.
+        if !run_ref.time_hit.load(Ordering::Relaxed) && Instant::now() >= deadline {
+            run_ref.time_hit.store(true, Ordering::Relaxed);
+            tracing::info!(crawl_id = %crawl_id, "crawl time budget reached; finishing pages in flight");
+        }
         // Refill free slots unless the crawl is stopping (then the pages in
         // flight finish normally and nothing new starts).
-        if stop.is_none() && failure.is_none() && inflight.len() < concurrency {
+        if stop.is_none()
+            && failure.is_none()
+            && !run_ref.time_hit.load(Ordering::Relaxed)
+            && inflight.len() < concurrency
+        {
             let mut conn = run_ref.conn().await?;
             let free = (concurrency - inflight.len()) as i64;
             let items = store::claim_batch(&mut conn, crawl_id, free).await?;
@@ -336,18 +390,23 @@ pub async fn run_crawl(
     }
     run.save_stats(&mut stats).await?;
 
-    run.check_resources(cancel).await?;
+    let resource_deadline = deadline.max(Instant::now() + RESOURCE_GRACE);
+    if !run.check_resources(cancel, resource_deadline).await? {
+        stats["resource_checks_stopped"] = json!("time_budget");
+    }
 
     let mut conn = run.conn().await?;
     let size = store::frontier_size(&mut conn, crawl_id).await?;
-    let stop_reason =
-        if run.budget_hit.load(Ordering::Relaxed) || size >= i64::from(run.settings.max_pages) {
-            stats["complete"] = json!(false);
-            Some("page_budget")
-        } else {
-            stats["complete"] = json!(true);
-            None
-        };
+    let stop_reason = if run.time_hit.load(Ordering::Relaxed) {
+        stats["complete"] = json!(false);
+        Some("time_budget")
+    } else if run.budget_hit.load(Ordering::Relaxed) || size >= i64::from(run.settings.max_pages) {
+        stats["complete"] = json!(false);
+        Some("page_budget")
+    } else {
+        stats["complete"] = json!(true);
+        None
+    };
     run.save_stats(&mut stats).await?;
     let mut conn2 = run.conn().await?;
     store::finish(&mut conn2, crawl_id, "completed", stop_reason, None).await?;
@@ -379,6 +438,72 @@ pub fn retry_wait(base_ms: u32, attempt: u32, hint: Option<Duration>) -> Duratio
     let exp = Duration::from_millis(u64::from(base_ms))
         .saturating_mul(1u32 << attempt.saturating_sub(1).min(10));
     exp.max(hint.unwrap_or_default()).min(MAX_RETRY_WAIT)
+}
+
+/// A real "slow down" from the server: 429, or 503 with `Retry-After`.
+/// A bare 503 is usually one broken page, not the whole site asking for
+/// less traffic, so it is retried on its own and does not slow other pages.
+pub fn is_throttle(status: u16, has_retry_after: bool) -> bool {
+    status == 429 || (status == 503 && has_retry_after)
+}
+
+/// Spacing between page request starts to one host. The configured delay
+/// is shared by the parallel requests, so `concurrency_per_host` really runs
+/// that many at once. Starts are never closer than [`MIN_SPACING`] (unless
+/// the delay is 0), and a robots.txt crawl-delay is always kept in full.
+pub fn page_spacing(min_delay_ms: u32, parallel: u32, robots_delay: Duration) -> Duration {
+    let delay = Duration::from_millis(u64::from(min_delay_ms));
+    let shared = delay / parallel.clamp(1, MAX_PARALLEL);
+    shared.max(MIN_SPACING.min(delay)).max(robots_delay)
+}
+
+/// Error streak and retry results for one host during a crawl.
+#[derive(Debug, Default)]
+struct HostHealth {
+    /// Server errors and network failures in a row, across URLs.
+    error_streak: u32,
+    /// Retried URLs in a row that did not recover.
+    fruitless: u32,
+    /// Retries are cut to one short retry.
+    reduced: bool,
+}
+
+impl HostHealth {
+    /// A server error or network failure. True on every
+    /// [`OVERLOAD_STREAK`]th error in a row: the host looks overloaded and
+    /// gets one more step of spacing. Stepping once per streak (not once per
+    /// error) slows a struggling site down gently, so a site full of broken
+    /// pages is not slowed to a crawl.
+    // `is_multiple_of` needs Rust 1.87; the workspace supports 1.85.
+    #[allow(clippy::manual_is_multiple_of)]
+    fn failed(&mut self) -> bool {
+        self.error_streak = self.error_streak.saturating_add(1);
+        self.error_streak % OVERLOAD_STREAK == 0
+    }
+
+    /// The host is in a long run of errors right now.
+    fn struggling(&self) -> bool {
+        self.error_streak >= OVERLOAD_STREAK
+    }
+
+    fn answered(&mut self) {
+        self.error_streak = 0;
+    }
+
+    /// The result of a retried URL. True when this call cut retries.
+    fn retried(&mut self, recovered: bool) -> bool {
+        if recovered {
+            self.fruitless = 0;
+            self.reduced = false;
+            return false;
+        }
+        self.fruitless = self.fruitless.saturating_add(1);
+        if !self.reduced && self.fruitless >= FRUITLESS_LIMIT {
+            self.reduced = true;
+            return true;
+        }
+        false
+    }
 }
 
 /// Header names that carry a request or trace id. Kept as evidence for
@@ -440,6 +565,10 @@ impl Run {
         stats["retries"] = json!(self.retries.load(Ordering::Relaxed));
         stats["throttled_responses"] = json!(self.throttled.load(Ordering::Relaxed));
         stats["recovered_after_retry"] = json!(self.recovered.load(Ordering::Relaxed));
+        stats["retries_reduced_hosts"] = json!(self.retries_reduced.load(Ordering::Relaxed));
+        stats["parallel_requests"] =
+            json!(self.settings.concurrency_per_host.clamp(1, MAX_PARALLEL));
+        stats["page_spacing_ms"] = json!(self.page_spacing().as_millis() as u64);
         stats["max_retries"] = json!(self.settings.max_retries.min(MAX_RETRIES));
         stats["rendering"] = json!("raw_html");
         let mut conn = self.conn().await?;
@@ -472,13 +601,63 @@ impl Run {
             .unwrap_or_default()
     }
 
-    /// The host asked us to slow down (429/503): add spacing, up to the
-    /// longest crawl delay we accept.
+    /// The host asked us to slow down, or keeps failing: add spacing, up
+    /// to [`MAX_PENALTY`].
     fn penalise(&self, host: &str) {
         if let Ok(mut m) = self.penalties.lock() {
-            let step = self.delay.max(Duration::from_millis(500));
+            let step = self.page_spacing().max(Duration::from_millis(250));
             let p = m.entry(host.to_string()).or_default();
-            *p = (*p + step).min(MAX_CRAWL_DELAY);
+            *p = (*p + step).min(MAX_PENALTY);
+        }
+    }
+
+    fn page_spacing(&self) -> Duration {
+        page_spacing(
+            self.settings.min_delay_ms,
+            self.settings.concurrency_per_host,
+            self.robots_delay,
+        )
+    }
+
+    /// Records a server error or network failure for the host, spacing it
+    /// out when the errors keep coming.
+    fn note_failure(&self, host: &str) {
+        let overloaded = self
+            .health
+            .lock()
+            .map(|mut m| m.entry(host.to_string()).or_default().failed())
+            .unwrap_or(false);
+        if overloaded {
+            self.penalise(host);
+        }
+    }
+
+    fn note_answer(&self, host: &str) {
+        if let Ok(mut m) = self.health.lock() {
+            m.entry(host.to_string()).or_default().answered();
+        }
+        self.relax(host);
+    }
+
+    /// Retries are cut for the host: its retries keep failing, or it is in
+    /// a long run of errors right now. Checked before every retry, so pages
+    /// already in flight pick it up too.
+    fn retries_reduced(&self, host: &str) -> bool {
+        self.health
+            .lock()
+            .map(|m| m.get(host).is_some_and(|h| h.reduced || h.struggling()))
+            .unwrap_or(false)
+    }
+
+    fn note_retried(&self, host: &str, recovered: bool) {
+        let cut = self
+            .health
+            .lock()
+            .map(|mut m| m.entry(host.to_string()).or_default().retried(recovered))
+            .unwrap_or(false);
+        if cut && !self.reduced_counted.swap(true, Ordering::Relaxed) {
+            self.retries_reduced.fetch_add(1, Ordering::Relaxed);
+            tracing::info!(host = %host, "retries cut to one: this host keeps failing on retry");
         }
     }
 
@@ -505,9 +684,13 @@ impl Run {
     }
 
     fn page_options(&self) -> Option<Duration> {
-        self.settings
-            .request_timeout_ms
-            .map(|ms| Duration::from_millis(u64::from(ms.clamp(1_000, 60_000))))
+        Some(
+            self.settings
+                .request_timeout_ms
+                .map_or(DEFAULT_PAGE_TIMEOUT, |ms| {
+                    Duration::from_millis(u64::from(ms.clamp(1_000, 60_000)))
+                }),
+        )
     }
 
     /// Fetches a page, retrying 429/5xx answers and transient network
@@ -520,16 +703,18 @@ impl Run {
         opts: &RequestOptions,
     ) -> (Result<seo_fetch::Fetched, FetchError>, Vec<Value>) {
         let host = url.host_str().unwrap_or_default().to_string();
-        let max = self.settings.max_retries.min(MAX_RETRIES);
+        let configured = self.settings.max_retries.min(MAX_RETRIES);
+        let mut reduced_seen = false;
         let mut observations = Vec::new();
         let mut attempt: u32 = 0;
         loop {
             let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             let r = self.fetch(url, opts).await;
-            let (retry, hint) = match &r {
+            let (retry, hint, throttled, timed_out) = match &r {
                 Ok(f) => {
                     let resp = &f.response;
                     let st = resp.status;
+                    let hint = retry_after(resp);
                     let mut o = json!({
                         "at": at,
                         "status": st,
@@ -538,38 +723,71 @@ impl Run {
                     if let Some(id) = request_id(resp) {
                         o["request_id"] = json!(id);
                     }
-                    if let Some(ra) = retry_after(resp) {
+                    if let Some(ra) = hint {
                         o["retry_after_s"] = json!(ra.as_secs());
                     }
                     observations.push(o);
-                    if matches!(st, 429 | 503) {
+                    let throttled = is_throttle(st, hint.is_some());
+                    if throttled {
                         self.throttled.fetch_add(1, Ordering::Relaxed);
                         self.penalise(&host);
-                    } else if st < 500 {
-                        self.relax(&host);
+                    } else if retryable_status(st) {
+                        self.note_failure(&host);
+                    } else {
+                        self.note_answer(&host);
                     }
                     (
                         f.redirects.is_empty() && retryable_status(st),
-                        retry_after(resp),
+                        hint,
+                        throttled,
+                        false,
                     )
                 }
                 Err(e) => {
                     observations.push(json!({"at": at, "error": e.kind()}));
-                    (e.is_transient(), None)
+                    if e.is_transient() {
+                        self.note_failure(&host);
+                    }
+                    (e.is_transient(), None, false, e.kind() == "timeout")
                 }
+            };
+            // A timeout already cost a full timeout, and a host whose
+            // retries keep failing gains nothing from more: one retry each.
+            let reduced = self.retries_reduced(&host);
+            reduced_seen |= reduced;
+            let max = if timed_out || reduced {
+                configured.min(1)
+            } else {
+                configured
             };
             if !retry || attempt >= max {
                 let ok_now = matches!(&r, Ok(f) if !retryable_status(f.response.status));
-                if attempt > 0 && ok_now {
-                    self.recovered.fetch_add(1, Ordering::Relaxed);
+                if reduced_seen && !self.reduced_counted.swap(true, Ordering::Relaxed) {
+                    self.retries_reduced.fetch_add(1, Ordering::Relaxed);
+                    tracing::info!(host = %host, "retries cut to one: this host keeps failing");
+                }
+                if attempt > 0 {
+                    self.note_retried(&host, ok_now);
+                    if ok_now {
+                        self.recovered.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 return (r, observations);
             }
             attempt += 1;
             self.retries.fetch_add(1, Ordering::Relaxed);
-            let wait = retry_wait(self.settings.retry_backoff_ms, attempt, hint);
+            let wait = if reduced && !throttled {
+                retry_wait(self.settings.retry_backoff_ms, 1, None)
+            } else {
+                retry_wait(self.settings.retry_backoff_ms, attempt, hint)
+            };
             tracing::debug!(host = %host, attempt, wait_ms = wait.as_millis() as u64, "retrying page fetch");
-            self.hold_host(&host, wait).await;
+            // Only a real "slow down" holds every request to the host. A page
+            // that fails on its own waits alone, so the other pages keep
+            // going in parallel.
+            if throttled {
+                self.hold_host(&host, wait).await;
+            }
             tokio::time::sleep(wait).await;
         }
     }
@@ -579,7 +797,7 @@ impl Run {
         url: &Url,
         opts: &RequestOptions,
     ) -> Result<seo_fetch::Fetched, FetchError> {
-        self.fetch_paced(url, opts, self.delay).await
+        self.fetch_paced(url, opts, self.page_spacing()).await
     }
 
     /// `fetch` with an explicit per-host spacing (see `RESOURCE_DELAY`).
@@ -627,6 +845,7 @@ impl Run {
         };
         if let Some(cd) = policy.crawl_delay {
             let cd = Duration::from_secs_f64(cd).min(MAX_CRAWL_DELAY);
+            self.robots_delay = cd;
             if cd > self.delay {
                 self.delay = cd;
             }
@@ -635,7 +854,7 @@ impl Run {
         stats["robots_sitemaps"] = json!(sitemaps);
         stats["robots_crawl_delay"] = json!(policy.crawl_delay);
         stats["robots_blocks_start"] = json!(!policy.allowed(&urls::robots_path(start)));
-        stats["effective_delay_ms"] = json!(self.delay.as_millis() as u64);
+        stats["effective_delay_ms"] = json!(self.page_spacing().as_millis() as u64);
         self.robots = policy;
     }
 
@@ -1374,16 +1593,25 @@ impl Run {
 
     /// HEAD requests (GET when HEAD is refused) for images and external links,
     /// `RESOURCE_CONCURRENCY` at a time as one continuous stream per round.
-    async fn check_resources(&self, cancel: &CancellationToken) -> Result<(), CrawlError> {
+    /// Status checks of images and links. Returns false when it stopped at
+    /// `deadline` with checks left.
+    async fn check_resources(
+        &self,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<bool, CrawlError> {
         loop {
             if cancel.is_cancelled() {
-                return Ok(());
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
             }
             let mut conn = self.conn().await?;
             let items = store::unchecked_resources(&mut conn, self.crawl.id, RESOURCE_PAGE).await?;
             drop(conn);
             if items.is_empty() {
-                return Ok(());
+                return Ok(true);
             }
             let mut checks = futures::stream::iter(items)
                 .map(|r| self.check_resource(r))
@@ -1391,7 +1619,10 @@ impl Run {
             while let Some(done) = checks.next().await {
                 done?;
                 if cancel.is_cancelled() {
-                    return Ok(());
+                    return Ok(true);
+                }
+                if Instant::now() >= deadline {
+                    return Ok(false);
                 }
             }
         }
@@ -1404,7 +1635,7 @@ impl Run {
                 // The site's own hosts keep the page delay (and any robots.txt
                 // crawl-delay); other hosts get the lighter resource spacing.
                 let delay = if self.scope.contains(&u) {
-                    self.delay
+                    self.page_spacing()
                 } else {
                     self.delay.min(RESOURCE_DELAY)
                 };
@@ -1423,7 +1654,13 @@ impl Run {
                 if again && self.settings.max_retries > 0 {
                     self.retries.fetch_add(1, Ordering::Relaxed);
                     let wait = retry_wait(self.settings.retry_backoff_ms, 1, None);
-                    self.hold_host(u.host_str().unwrap_or_default(), wait).await;
+                    // Only a 429 holds every check to that host; any other
+                    // failure waits in its own slot.
+                    if first.0 == Some(429) {
+                        self.hold_host(u.host_str().unwrap_or_default(), wait).await;
+                    } else {
+                        tokio::time::sleep(wait).await;
+                    }
                     self.check_once(&u, delay).await
                 } else {
                     first
@@ -1556,7 +1793,7 @@ pub fn settings_for(t: &seo_db::crawls::CrawlTarget) -> Result<CrawlSettings, St
         scope_hosts: hosts,
         max_pages: get_u32("max_pages", 5000, 1, 100_000),
         max_depth: get_u32("max_depth", 10, 1, 50),
-        concurrency_per_host: get_u32("concurrency_per_host", 4, 1, 8),
+        concurrency_per_host: get_u32("concurrency_per_host", 4, 1, MAX_PARALLEL),
         min_delay_ms: get_u32("min_delay_ms", 500, 0, 60_000),
         keep_query_params: c
             .get("keep_query_params")
@@ -1579,6 +1816,7 @@ pub fn settings_for(t: &seo_db::crawls::CrawlTarget) -> Result<CrawlSettings, St
             .get("request_timeout_ms")
             .and_then(Value::as_u64)
             .map(|v| v.clamp(1_000, 60_000) as u32),
+        max_crawl_minutes: get_u32("max_crawl_minutes", d_max_minutes(), 1, 1440),
     })
 }
 
@@ -1654,7 +1892,10 @@ pub async fn enqueue_run(
 
 #[cfg(test)]
 mod tests {
-    use super::{retry_wait, retryable_status, x_robots_noindex, MAX_RETRY_WAIT};
+    use super::{
+        is_throttle, page_spacing, retry_wait, retryable_status, x_robots_noindex, HostHealth,
+        FRUITLESS_LIMIT, MAX_RETRY_WAIT, OVERLOAD_STREAK,
+    };
     use std::time::Duration;
 
     #[test]
@@ -1693,5 +1934,61 @@ mod tests {
         assert!(!x_robots_noindex(
             "unavailable_after: 25 Jun 2010 15:00:00 PST"
         ));
+    }
+
+    #[test]
+    fn a_bare_503_is_a_page_error_not_a_slow_down() {
+        assert!(is_throttle(429, false));
+        assert!(is_throttle(503, true));
+        assert!(!is_throttle(503, false));
+        assert!(!is_throttle(500, true));
+    }
+
+    #[test]
+    fn parallel_requests_share_the_delay_but_keep_robots_crawl_delay() {
+        let zero = Duration::ZERO;
+        // 500 ms shared by 4 parallel requests: a start every 125 ms.
+        assert_eq!(page_spacing(500, 4, zero), Duration::from_millis(125));
+        // Never closer than 100 ms however many run in parallel.
+        assert_eq!(page_spacing(500, 16, zero), Duration::from_millis(100));
+        assert_eq!(page_spacing(500, 99, zero), Duration::from_millis(100));
+        // A short delay is kept as given; no delay means no spacing.
+        assert_eq!(page_spacing(50, 8, zero), Duration::from_millis(50));
+        assert_eq!(page_spacing(0, 8, zero), zero);
+        // robots.txt crawl-delay is never divided.
+        assert_eq!(
+            page_spacing(500, 8, Duration::from_secs(2)),
+            Duration::from_secs(2)
+        );
+    }
+
+    #[test]
+    fn a_host_that_keeps_failing_is_spaced_out_and_retried_less() {
+        let mut h = HostHealth::default();
+        for _ in 1..OVERLOAD_STREAK {
+            assert!(!h.failed());
+        }
+        assert!(
+            h.failed(),
+            "a long run of errors means the host is struggling"
+        );
+        assert!(h.struggling());
+        for _ in 1..OVERLOAD_STREAK {
+            assert!(!h.failed(), "one step of spacing per run, not per error");
+        }
+        assert!(h.failed());
+        h.answered();
+        assert!(!h.struggling(), "one good answer resets the streak");
+        assert!(!h.failed());
+
+        let mut h = HostHealth::default();
+        for _ in 1..FRUITLESS_LIMIT {
+            assert!(!h.retried(false));
+        }
+        assert!(h.retried(false), "retries are cut once they keep failing");
+        assert!(h.reduced);
+        assert!(!h.retried(false), "cut only once");
+        assert!(!h.retried(true));
+        assert!(!h.reduced, "a recovery brings full retries back");
     }
 }

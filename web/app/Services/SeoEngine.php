@@ -145,8 +145,13 @@ class SeoEngine
     {
         $org = $this->orgId();
         $bare = preg_replace('/^www\./i', '', $host);
-        $parallel = max(1, min(8, (int) ($this->config['parallel_requests'] ?? 4)));
-        $config = ['crawl_config' => ['max_pages' => $maxPages, 'concurrency_per_host' => $parallel]];
+        $parallel = max(1, min(16, (int) ($this->config['parallel_requests'] ?? 4)));
+        $minutes = max(1, min(1440, (int) ($this->config['max_crawl_minutes'] ?? 60)));
+        $config = ['crawl_config' => [
+            'max_pages' => $maxPages,
+            'concurrency_per_host' => $parallel,
+            'max_crawl_minutes' => $minutes,
+        ]];
 
         $found = $this->ok($this->call('GET', "/orgs/$org/websites", null, [
             'q' => $bare,
@@ -234,12 +239,17 @@ class SeoEngine
     /**
      * The engine's own export (markdown, html or pdf) of the website report.
      * Times are printed in the configured report time zone; the PDF also
-     * carries the configured brand.
+     * carries the configured brand. $detailsUrl, when given, is printed as
+     * the link to the full findings online.
      */
-    public function export(string $websiteId, string $format): string
+    public function export(string $websiteId, string $format, ?string $detailsUrl = null): string
     {
         $report = $this->config['report'] ?? [];
         $query = ['format' => $format, 'tz' => self::utcOffset($report['timezone'] ?? 'UTC')];
+        if ($detailsUrl !== null && preg_match('#^https?://#i', $detailsUrl)) {
+            // Printed in the report as the link to every finding online.
+            $query['details_url'] = $detailsUrl;
+        }
         if ($format === 'pdf') {
             $query += array_filter([
                 'brand_name' => $report['brand_name'] ?? null,

@@ -80,6 +80,7 @@ fn item(
         priority_label: String::new(),
         priority_reason: String::new(),
         priority_score: 0.0,
+        example_evidence: serde_json::Value::Null,
     }
 }
 
@@ -157,6 +158,9 @@ fn parts(crawl: Option<Crawl>, plan: Vec<ActionItem>, history: usize) -> Parts {
                 indexable_not_in_sitemap: 12,
                 not_modified: 0,
                 changed: 0,
+                error_pages: 63,
+                redirects: 12,
+                no_answer: 3,
             },
             depth: vec![],
             timing: Timing {
@@ -216,6 +220,13 @@ fn realistic_plan() -> Vec<ActionItem> {
     );
     broken.depends_on = Some("http.server_error".into());
     broken.dependent = 90;
+    broken.example_evidence = serde_json::json!([{
+        "url": broken.example_urls[0],
+        "evidence": {"count": 2, "source_page": broken.example_urls[0], "items": [
+            {"url": "https://www.adventures.example/safari/3/", "status": 503, "anchor": "Five-day safari"},
+            {"url": "https://www.adventures.example/old-page/", "status": 404, "anchor": "Old offer"}
+        ]}
+    }]);
     let mut sitemap = item(
         "sitemap.non_indexable_url",
         "Sitemap lists URLs that are not indexable",
@@ -242,6 +253,19 @@ fn realistic_plan() -> Vec<ActionItem> {
     );
     server.reproduced = 41;
     server.observed_once = 14;
+    server.example_evidence = serde_json::json!([{
+        "url": server.example_urls[0],
+        "evidence": {
+            "status": 503,
+            "attempts": [
+                {"at": "2026-12-12T09:14:02Z", "status": 503, "ms": 3120, "request_id": "ab12cd"},
+                {"at": "2026-12-12T09:14:05Z", "status": 503, "ms": 2980}
+            ],
+            "persistence_label": "failed on every attempt in this crawl",
+            "linked_from": [{"url": "https://www.adventures.example/", "anchor": "Safaris"}],
+            "in_sitemap": true
+        }
+    }]);
     vec![
         item(
             "meta_description.missing",
@@ -268,17 +292,25 @@ fn realistic_plan() -> Vec<ActionItem> {
         broken,
         sitemap,
         server,
-        item(
-            "security.headers",
-            "Security headers missing",
-            "security",
-            "low",
-            0.9,
-            1,
-            0,
-            "low",
-            vec![],
-        ),
+        {
+            let mut h = item(
+                "security.headers",
+                "Security headers missing",
+                "security",
+                "low",
+                0.9,
+                1,
+                0,
+                "low",
+                vec!["https://www.adventures.example/".into()],
+            );
+            h.example_evidence = serde_json::json!([{
+                "url": "https://www.adventures.example/",
+                "evidence": {"missing": ["Strict-Transport-Security", "Content-Security-Policy", "X-Content-Type-Options"],
+                             "checked_url": "https://www.adventures.example/"}
+            }]);
+            h
+        },
         item(
             "headings.h1_missing",
             "No H1 heading in the raw HTML",
@@ -311,7 +343,11 @@ fn render(name: &str, report: &SiteReport) -> (Vec<u8>, usize) {
         std::fs::write(format!("{dir}/{name}.pdf"), &pdf).unwrap();
     }
     let text = String::from_utf8_lossy(&pdf).to_string();
-    assert!(text.starts_with("%PDF-1.4"), "{name}");
+    assert!(text.starts_with("%PDF-1.7"), "{name}");
+    assert!(
+        text.contains("/MarkInfo << /Marked true >>"),
+        "{name}: tagged"
+    );
     assert!(text.trim_end().ends_with("%%EOF"), "{name}");
     assert!(!text.contains("127.0.0.1"), "{name}");
     assert!(!text.contains("localhost"), "{name}");

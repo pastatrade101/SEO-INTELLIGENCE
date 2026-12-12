@@ -4636,6 +4636,18 @@
                 "null"
               ]
             }
+          },
+          {
+            "name": "details_url",
+            "in": "query",
+            "description": "html/markdown/pdf: http(s) link to the full findings online, printed\nnext to the issue list. Anything that is not http(s) is ignored.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
@@ -5184,7 +5196,8 @@
           "priority_tier",
           "priority_label",
           "priority_reason",
-          "priority_score"
+          "priority_score",
+          "example_evidence"
         ],
         "properties": {
           "affected": {
@@ -5222,6 +5235,10 @@
           },
           "effort": {
             "type": "string"
+          },
+          "example_evidence": {
+            "type": "object",
+            "description": "Up to five occurrences as `[{\"url\": ..., \"evidence\": {...}}]`, in the\nsame order as `example_urls`, so a report can show what was seen."
           },
           "example_urls": {
             "type": "array",
@@ -5817,17 +5834,25 @@
           "in_sitemap",
           "indexable_not_in_sitemap",
           "not_modified",
-          "changed"
+          "changed",
+          "error_pages",
+          "redirects",
+          "no_answer"
         ],
         "properties": {
           "changed": {
             "type": "integer",
             "format": "int64"
           },
+          "error_pages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "URLs that answered with a 4xx or 5xx status."
+          },
           "html_ok": {
             "type": "integer",
             "format": "int64",
-            "description": "URLs fetched with a 2xx HTML response."
+            "description": "URLs that loaded as HTML with a 2xx answer (or an unchanged 304).\nError pages and redirects are not counted here."
           },
           "in_sitemap": {
             "type": "integer",
@@ -5835,20 +5860,32 @@
           },
           "indexable": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "Of `html_ok`: indexable as the crawler saw them."
           },
           "indexable_not_in_sitemap": {
             "type": "integer",
             "format": "int64",
             "description": "Indexable pages that are not listed in any sitemap."
           },
+          "no_answer": {
+            "type": "integer",
+            "format": "int64",
+            "description": "URLs that gave no answer (timeout, connection or TLS error)."
+          },
           "non_indexable": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "Of `html_ok`: noindex, or canonical pointing elsewhere."
           },
           "not_modified": {
             "type": "integer",
             "format": "int64"
+          },
+          "redirects": {
+            "type": "integer",
+            "format": "int64",
+            "description": "URLs that answered with a redirect the crawler did not follow."
           }
         }
       },
@@ -6042,7 +6079,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "429 or 503 answers that made the crawler slow down."
+            "description": "Answers that asked the crawler to slow down (429, or 503 with a\nRetry-After header). A bare 503 is counted as a server error instead."
           },
           "urls_discovered": {
             "type": "integer",
@@ -6072,7 +6109,7 @@
           "concurrency_per_host": {
             "type": "integer",
             "format": "int32",
-            "description": "Concurrent requests to one host, 1-8 (default 4).",
+            "description": "Requests the crawler keeps in flight to the site at once, 1-16\n(default 4). The delay below is shared between them.",
             "minimum": 0
           },
           "keep_query_params": {
@@ -6081,6 +6118,12 @@
               "type": "string"
             },
             "description": "Query parameters to keep when normalising URLs; all others are dropped."
+          },
+          "max_crawl_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Longest a crawl may run before it stops and reports what it has,\nminutes, 1-1440 (default 60).",
+            "minimum": 0
           },
           "max_depth": {
             "type": "integer",
@@ -6094,10 +6137,16 @@
             "description": "1-100000 (default 5000).",
             "minimum": 0
           },
+          "max_retries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Retries for a page that times out or answers 408, 429, 5xx, 0-5\n(default 2). A site that keeps failing gets fewer retries.",
+            "minimum": 0
+          },
           "min_delay_ms": {
             "type": "integer",
             "format": "int32",
-            "description": "Minimum delay between requests to one host, ms, 0-60000 (default 500).",
+            "description": "Delay between requests to the site, ms, 0-60000 (default 500). With\nseveral parallel requests the gap between two request starts is this\nvalue divided by `concurrency_per_host` (at least 100 ms), and never\nshorter than a robots.txt crawl-delay.",
             "minimum": 0
           },
           "recrawl_interval_hours": {
@@ -6109,6 +6158,21 @@
           "render_javascript": {
             "type": "boolean",
             "description": "Use the browser-rendering worker (more expensive; default false)."
+          },
+          "request_timeout_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Time limit for one page, ms, 1000-60000 (default 20000).",
+            "minimum": 0
+          },
+          "retry_backoff_ms": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Base wait before a retry, ms, 100-30000 (default 2000). Doubles on\neach retry, with jitter; a Retry-After header is honoured up to 60 s.",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -10506,6 +10570,13 @@
                 "$ref": "#/components/schemas/Coverage"
               }
             ]
+          },
+          "details_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Link to the full findings online, printed in HTML, Markdown and PDF\nrenderings when the caller passes one (http or https only)."
           },
           "findings": {
             "$ref": "#/components/schemas/FindingsSection"

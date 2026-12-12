@@ -69,6 +69,23 @@ pub struct SiteReport {
     /// Observed Google Search performance and search opportunities; absent
     /// when no Search Console property is linked or no data is stored yet.
     pub search: Option<SearchSection>,
+    /// Link to the full findings online, printed in HTML, Markdown and PDF
+    /// renderings when the caller passes one (http or https only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details_url: Option<String>,
+}
+
+/// An http(s) link without spaces or control characters, at most 2000
+/// characters; anything else is dropped.
+pub fn safe_link(url: &str) -> Option<String> {
+    let u = url.trim();
+    let l = u.to_ascii_lowercase();
+    ((l.starts_with("https://") || l.starts_with("http://"))
+        && u.len() <= 2000
+        && !u
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>'))
+    .then(|| u.to_string())
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -226,7 +243,8 @@ pub struct CrawlActivity {
     pub urls_skipped: i64,
     /// Extra attempts made after a 429, 5xx, timeout or connection error.
     pub retries: Option<i64>,
-    /// 429 or 503 answers that made the crawler slow down.
+    /// Answers that asked the crawler to slow down (429, or 503 with a
+    /// Retry-After header). A bare 503 is counted as a server error instead.
     pub throttled_responses: Option<i64>,
     /// URLs that failed first and then answered on a retry.
     pub recovered_after_retry: Option<i64>,
@@ -454,7 +472,7 @@ pub async fn generate(
                 depth: q::depth_histogram(tx, c.id).await?,
                 timing: q::timing(tx, c.id).await?,
             };
-            let changes = q::crawl_changes(tx, c.id, 50).await?;
+            let changes = q::crawl_changes(tx, c.id, CHANGES_LISTED).await?;
             let counts = change_counts(&q::crawl_change_counts(tx, c.id).await?);
             let checked = q::pages_done(tx, c.id).await?;
             let serious = q::pages_with_serious_findings(tx, website_id, c.id).await?;
@@ -695,6 +713,7 @@ pub fn assemble(mut p: Parts) -> SiteReport {
         schema_version: SCHEMA_VERSION,
         generated_at: p.now,
         timezone: DisplayZone::default(),
+        details_url: None,
         tool_configuration: tool_configuration(p.crawl.as_ref(), p.search.is_some()),
         basis: Basis {
             statement: basis_statement(p.crawl.as_ref()),
@@ -779,7 +798,10 @@ impl CrawlActivity {
             ),
             ("Retries made", opt(self.retries)),
             ("Recovered on retry", opt(self.recovered_after_retry)),
-            ("Slow-down answers (429/503)", opt(self.throttled_responses)),
+            (
+                "Slow-down answers (429, or 503 with Retry-After)",
+                opt(self.throttled_responses),
+            ),
             (
                 "Rendering",
                 if self.rendering == "raw_html" {
@@ -807,6 +829,363 @@ impl SiteReport {
 }
 
 /// "55 pages (61 findings)", or "1 site-wide finding".
+/// How sure the engine is that an issue is real, as a word. The number
+/// behind it is a fixed score each rule assigns from what it checked (for
+/// example lower when a page looks script-built or a failure was seen only
+/// once); it is not a statistical probability.
+pub fn confidence_label(c: f64) -> &'static str {
+    if c >= 0.95 {
+        "confirmed"
+    } else if c >= 0.75 {
+        "likely"
+    } else {
+        "needs checking"
+    }
+}
+
+/// Explains the confidence words, for legends and glossaries.
+pub const CONFIDENCE_NOTE: &str = "Confidence: confirmed = the crawler saw it directly (for example every attempt \
+     failed, or the tag is in the HTML); likely = seen, but something could explain it away (seen once, or the page \
+     may build content with scripts); needs checking = an inference worth a manual look. These are rule-based \
+     labels, not statistical probabilities.";
+
+/// Most lines of evidence shown for one example.
+const EVIDENCE_LINES: usize = 4;
+/// Longest evidence line, in characters.
+const EVIDENCE_CHARS: usize = 220;
+
+fn ev_str(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(if *b { "yes" } else { "no" }.into()),
+        _ => None,
+    }
+}
+
+fn clip(s: &str) -> String {
+    let clean: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.chars().count() <= EVIDENCE_CHARS {
+        clean
+    } else {
+        format!(
+            "{}...",
+            clean.chars().take(EVIDENCE_CHARS - 3).collect::<String>()
+        )
+    }
+}
+
+/// The answer one request got: status, or the network error.
+fn answer(v: &Value) -> String {
+    match (
+        v.get("status").and_then(ev_str),
+        v.get("error").and_then(ev_str),
+    ) {
+        (Some(st), _) => format!("HTTP {st}"),
+        (None, Some(e)) => e.replace('_', " "),
+        (None, None) => "no answer".into(),
+    }
+}
+
+fn anchor_text(v: &Value) -> String {
+    v.get("anchor")
+        .and_then(ev_str)
+        .map(|a| format!(", link text \"{a}\""))
+        .unwrap_or_default()
+}
+
+fn humanise(key: &str) -> String {
+    capitalise(&key.replace('_', " "))
+}
+
+/// What a finding's evidence shows, as short plain lines (at most four).
+/// Crawled text in it is untrusted: callers escape it for their format.
+pub fn evidence_lines(rule_id: &str, ev: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Some(o) = ev.as_object() else {
+        return out;
+    };
+    let mut used: Vec<&str> = vec![
+        "depends_on",
+        "root_cause",
+        "persistence",
+        "source",
+        "rendered_checked",
+        "server_error_targets",
+        "source_page",
+        "checked_url",
+        "page",
+        "count",
+        "method",
+        "scope_note",
+    ];
+    // Requests made for the URL itself (availability rules).
+    if let Some(a) = o.get("attempts").and_then(Value::as_array) {
+        let parts: Vec<String> = a
+            .iter()
+            .take(3)
+            .map(|x| {
+                let mut t = answer(x);
+                if let Some(ms) = x.get("ms").and_then(Value::as_u64) {
+                    t.push_str(&format!(" after {ms} ms"));
+                }
+                if let Some(at) = x.get("at").and_then(Value::as_str) {
+                    t.push_str(&format!(
+                        " at {}",
+                        at.replace('T', " ").trim_end_matches('Z')
+                    ));
+                }
+                if let Some(id) = x.get("request_id").and_then(ev_str) {
+                    t.push_str(&format!(" (request id {id})"));
+                }
+                t
+            })
+            .collect();
+        if !parts.is_empty() {
+            out.push(format!("Attempts: {}", parts.join("; ")));
+        }
+        used.extend(["attempts", "status", "error", "retry_after_s"]);
+    }
+    if let Some(l) = o.get("persistence_label").and_then(ev_str) {
+        out.push(capitalise(&l));
+        used.push("persistence_label");
+    }
+    // Broken links on a page: where each one points and what it answered.
+    if let Some(items) = o.get("items").and_then(Value::as_array) {
+        for it in items.iter().take(3) {
+            if let Some(u) = it.get("url").and_then(ev_str) {
+                let mut t = format!("Link to {u}: {}{}", answer(it), anchor_text(it));
+                if let Some(f) = it.get("final_url").and_then(ev_str) {
+                    t.push_str(&format!(", ends at {f}"));
+                }
+                out.push(t);
+            }
+        }
+        if items.len() > 3 {
+            out.push(format!("and {} more on this page", items.len() - 3));
+        }
+        used.extend(["items", "check_note"]);
+    }
+    if let Some(m) = o.get("missing").and_then(Value::as_array) {
+        let names: Vec<String> = m.iter().filter_map(ev_str).collect();
+        if !names.is_empty() {
+            out.push(format!("Missing headers: {}", names.join(", ")));
+        }
+        used.push("missing");
+    }
+    match (
+        o.get("meta_robots").and_then(ev_str),
+        o.get("x_robots_tag").and_then(ev_str),
+    ) {
+        (None, None) => {}
+        (m, x) => {
+            if let Some(m) = m {
+                out.push(format!("Robots meta tag in the HTML: \"{m}\""));
+            }
+            if let Some(x) = x {
+                out.push(format!("X-Robots-Tag header: \"{x}\""));
+            }
+        }
+    }
+    used.extend(["meta_robots", "x_robots_tag"]);
+    if let Some(t) = o.get("title").and_then(ev_str) {
+        let len = o
+            .get("length")
+            .and_then(Value::as_u64)
+            .map(|n| format!(" ({n} characters)"))
+            .unwrap_or_default();
+        out.push(format!("Title: \"{t}\"{len}"));
+        used.extend(["title", "length", "max", "min"]);
+    }
+    if let Some(r) = o.get("reason").and_then(ev_str) {
+        let sm = o
+            .get("sitemap")
+            .and_then(ev_str)
+            .map(|s| format!(", listed in {s}"))
+            .unwrap_or_default();
+        out.push(format!("Reason: {}{sm}", r.replace('_', " ")));
+        used.extend(["reason", "sitemap"]);
+    }
+    if let Some(l) = o.get("linked_from").and_then(Value::as_array) {
+        for x in l.iter().take(2) {
+            if let Some(u) = x.get("url").and_then(ev_str) {
+                out.push(format!("Linked from {u}{}", anchor_text(x)));
+            }
+        }
+        used.push("linked_from");
+    }
+    if let Some(imgs) = o.get("images").and_then(Value::as_array) {
+        let names: Vec<String> = imgs
+            .iter()
+            .take(3)
+            .filter_map(|i| {
+                ev_str(i).or_else(|| i.get("src").or_else(|| i.get("url")).and_then(ev_str))
+            })
+            .collect();
+        if !names.is_empty() {
+            out.push(format!("Images: {}", names.join(", ")));
+        }
+        used.push("images");
+    }
+    if let Some(ps) = o.get("params").and_then(Value::as_array) {
+        let names: Vec<String> = ps
+            .iter()
+            .take(5)
+            .filter_map(|p| {
+                let k = p.get("param").and_then(ev_str)?;
+                Some(match p.get("occurrences").and_then(Value::as_u64) {
+                    Some(n) => format!("{k} ({n} URLs)"),
+                    None => k,
+                })
+            })
+            .collect();
+        if !names.is_empty() {
+            out.push(format!("Parameters: {}", names.join(", ")));
+        }
+        used.push("params");
+    }
+    // Anything else: plain fields, and lists as a count.
+    for (k, v) in o {
+        if used.contains(&k.as_str()) || out.len() >= EVIDENCE_LINES {
+            continue;
+        }
+        if k == "note" || k == "check_note" {
+            if let Some(n) = ev_str(v) {
+                out.push(n);
+            }
+        } else if let Some(x) = ev_str(v) {
+            out.push(format!("{}: {x}", humanise(k)));
+        } else if let Some(a) = v.as_array() {
+            let firsts: Vec<String> = a
+                .iter()
+                .take(3)
+                .filter_map(|x| ev_str(x).or_else(|| x.get("url").and_then(ev_str)))
+                .collect();
+            if !firsts.is_empty() {
+                out.push(format!("{}: {}", humanise(k), firsts.join(", ")));
+            }
+        }
+    }
+    let _ = rule_id;
+    out.truncate(EVIDENCE_LINES);
+    out.iter().map(|l| clip(l)).collect()
+}
+
+/// The examples of an issue group with what was seen at each, in the order
+/// of `example_urls`.
+pub fn example_evidence(i: &ActionItem) -> Vec<(Option<String>, Vec<String>)> {
+    i.example_evidence
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| {
+                    (
+                        x.get("url").and_then(ev_str),
+                        x.get("evidence")
+                            .map(|e| evidence_lines(&i.rule_id, e))
+                            .unwrap_or_default(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Evidence lines for one example URL of a group (empty when none stored).
+pub fn evidence_for(i: &ActionItem, url: &str) -> Vec<String> {
+    example_evidence(i)
+        .into_iter()
+        .find(|(u, _)| u.as_deref() == Some(url))
+        .map(|(_, l)| l)
+        .unwrap_or_default()
+}
+
+/// Most changes listed in a report (the JSON keeps this many).
+pub const CHANGES_LISTED: i64 = 50;
+
+/// How the listed changes were picked and what "fixed" means, for a list
+/// that shows `shown` of them.
+pub fn changes_note(c: &ChangeCounts, shown: usize, details: bool) -> String {
+    let total = c.opened + c.resolved + c.regressed;
+    let mut t = String::from(
+        "\"Fixed\" means the crawler checked that page again and did not see that specific finding any more; \
+         it does not prove the page is healthy. Findings on pages this crawl could not read (server errors, \
+         timeouts, pages not reached) stay open as not rechecked; they are never counted as fixed."
+    );
+    if (shown as i64) < total {
+        t.push_str(&format!(
+            " This crawl had {total} changes; the list shows {shown} of them, picked by severity (most severe \
+             first) and, within a severity, new, then came back, then fixed. All of them are in the {}findings view.",
+            if details { "online " } else { "app's " }
+        ));
+    }
+    t
+}
+
+/// One plain sentence group on how the crawled URLs answered and how many
+/// of the pages that loaded are indexable. The numbers add up to the status
+/// breakdown: loaded pages + error pages + redirects + no answer.
+pub fn coverage_text(k: &CoverageCounts) -> String {
+    let mut t = format!(
+        "{} pages loaded as HTML (2xx). Of these, {} were indexable in this crawl and {} were not \
+         (noindex, or a canonical pointing to another URL).",
+        k.html_ok, k.indexable, k.non_indexable
+    );
+    let mut other = Vec::new();
+    if k.error_pages > 0 {
+        other.push(format!(
+            "{} answered with an error (4xx or 5xx)",
+            plural(k.error_pages, "URL", "URLs")
+        ));
+    }
+    if k.redirects > 0 {
+        other.push(format!("{} redirected", plural(k.redirects, "URL", "URLs")));
+    }
+    if k.no_answer > 0 {
+        other.push(format!(
+            "{} gave no answer",
+            plural(k.no_answer, "URL", "URLs")
+        ));
+    }
+    if !other.is_empty() {
+        t.push_str(&format!(
+            " {}; these are not counted as pages above.",
+            capitalise(&join_and(&other))
+        ));
+    }
+    t.push_str(&format!(
+        " {} of the checked URLs are listed in a sitemap, and {} indexable {} in no sitemap. \
+         \"Indexable in this crawl\" is what the crawler saw, not Google's index.",
+        k.in_sitemap,
+        k.indexable_not_in_sitemap,
+        if k.indexable_not_in_sitemap == 1 {
+            "page is"
+        } else {
+            "pages are"
+        }
+    ));
+    t
+}
+
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+fn join_and(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
 pub fn scope_text(i: &ActionItem) -> String {
     let mut s = if i.affected_pages > 0 {
         plural(i.affected_pages, "page", "pages")
@@ -933,6 +1312,20 @@ pub fn limitations(crawl: Option<&Crawl>) -> Vec<String> {
         Some("emergency_stop") => {
             l.push("The crawl was halted by an emergency stop before it finished.".into())
         }
+        Some("time_budget") => l.push(format!(
+            "The crawl reached its time limit ({} minutes) and stopped, so some pages were not checked and \
+             site-wide findings were not marked resolved. A slow site or many failing pages make crawls longer; \
+             raise max_crawl_minutes or fix the slow pages first.",
+            c.config
+                .get("max_crawl_minutes")
+                .and_then(Value::as_u64)
+                .unwrap_or(60)
+        )),
+        Some("engine_error") => l.push(
+            "The crawl stopped after repeated internal errors in this tool, not because of the website. Pages \
+             checked before that are included; start a new crawl to complete the check."
+                .into(),
+        ),
         Some(other) => l.push(format!("The crawl did not finish normally (stop reason: {other}).")),
     }
     if c.config
@@ -1027,12 +1420,25 @@ pub fn tool_configuration(crawl: Option<&Crawl>, search_connected: bool) -> Vec<
                 .into(),
         );
     }
-    if stat(&c.stats, "throttled_responses").unwrap_or(0) > 0 {
+    if c.stop_reason.as_deref() == Some("time_budget") {
         t.push(
-            "The site asked the crawler to slow down (HTTP 429 or 503). Lower the crawl speed \
-             (requests per second) for the next crawl."
+            "Raise the time limit (max_crawl_minutes), or lower the page limit, so the next crawl can finish."
                 .into(),
         );
+    }
+    let throttled = stat(&c.stats, "throttled_responses").unwrap_or(0);
+    let struggling = stat(&c.stats, "retries_reduced_hosts").unwrap_or(0) > 0;
+    if throttled > 0 || struggling {
+        t.push(format!(
+            "{} This can be caused by the crawl itself (several requests at once) and does not prove the site \
+             is down for visitors. Recheck a few of the affected URLs at a lower speed (fewer parallel requests, \
+             longer delay) and compare with the server's own logs before treating them as outages.",
+            if throttled > 0 {
+                "The site asked the crawler to slow down (HTTP 429, or 503 with Retry-After)."
+            } else {
+                "Many pages failed in a row, so the crawler slowed down and retried less."
+            }
+        ));
     }
     if !search_connected {
         t.push(
@@ -1047,6 +1453,82 @@ pub fn tool_configuration(crawl: Option<&Crawl>, search_connected: bool) -> Vec<
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_reads_as_plain_lines() {
+        let broken = serde_json::json!({"count": 1, "items": [
+            {"url": "https://e.test/a", "status": 404, "anchor": "Tours"}]});
+        assert_eq!(
+            evidence_lines("links.broken_internal", &broken),
+            vec!["Link to https://e.test/a: HTTP 404, link text \"Tours\"".to_string()]
+        );
+        let noindex = serde_json::json!({"inlinks": 12, "depth": 1, "in_sitemap": true,
+            "meta_robots": "noindex, follow", "x_robots_tag": null});
+        let l = evidence_lines("indexability.noindex_linked", &noindex);
+        assert_eq!(l[0], "Robots meta tag in the HTML: \"noindex, follow\"");
+        assert!(l.contains(&"Inlinks: 12".to_string()), "{l:?}");
+        let headers = serde_json::json!({"missing": ["Strict-Transport-Security", "X-Frame-Options"], "checked_url": "https://e.test/"});
+        assert_eq!(
+            evidence_lines("security.headers", &headers),
+            vec!["Missing headers: Strict-Transport-Security, X-Frame-Options".to_string()]
+        );
+        let down = serde_json::json!({"status": 503, "attempts": [
+            {"at": "2026-12-12T09:00:00Z", "status": 503, "ms": 3000, "request_id": "r1"},
+            {"at": "2026-12-12T09:00:03Z", "error": "timeout"}],
+            "persistence_label": "failed on every attempt in this crawl",
+            "linked_from": [{"url": "https://e.test/", "anchor": "Home"}]});
+        let l = evidence_lines("http.server_error", &down);
+        assert_eq!(
+            l[0],
+            "Attempts: HTTP 503 after 3000 ms at 2026-12-12 09:00:00 (request id r1); timeout at 2026-12-12 09:00:03"
+        );
+        assert_eq!(l[1], "Failed on every attempt in this crawl");
+        assert_eq!(l[2], "Linked from https://e.test/, link text \"Home\"");
+        assert!(evidence_lines("x", &serde_json::json!("not an object")).is_empty());
+    }
+
+    #[test]
+    fn confidence_is_a_word_not_a_probability() {
+        assert_eq!(confidence_label(1.0), "confirmed");
+        assert_eq!(confidence_label(0.9), "likely");
+        assert_eq!(confidence_label(0.4), "needs checking");
+    }
+
+    #[test]
+    fn coverage_counts_add_up_to_the_status_breakdown() {
+        // The emneladventures crawl: 245 URLs = 227 that loaded + 18 errors.
+        let k = CoverageCounts {
+            html_ok: 227,
+            indexable: 220,
+            non_indexable: 7,
+            in_sitemap: 200,
+            indexable_not_in_sitemap: 25,
+            error_pages: 18,
+            ..Default::default()
+        };
+        let t = coverage_text(&k);
+        assert!(t.starts_with("227 pages loaded as HTML (2xx)"), "{t}");
+        assert!(
+            t.contains("220 were indexable in this crawl and 7 were not"),
+            "{t}"
+        );
+        assert!(
+            t.contains("18 URLs answered with an error (4xx or 5xx); these are not counted"),
+            "{t}"
+        );
+        assert!(!t.contains("245"), "{t}");
+        let k = CoverageCounts {
+            error_pages: 1,
+            redirects: 2,
+            no_answer: 3,
+            ..Default::default()
+        };
+        let t = coverage_text(&k);
+        assert!(
+            t.contains("1 URL answered with an error (4xx or 5xx), 2 URLs redirected, and 3 URLs gave no answer"),
+            "{t}"
+        );
+    }
 
     #[test]
     fn headline_without_crawl() {
