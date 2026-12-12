@@ -1,13 +1,16 @@
+import { Check, Send } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import DataGrid from '@/components/DataGrid';
 import SafeLink from '@/components/SafeLink';
 import { KindBadge, SeverityBadge } from '@/components/Severity';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { SEVERITY_ORDER, effortLabel, kindLabel, num, plural } from '@/lib/format';
+import { gain } from '@/lib/quote';
 
 /** "Recommended follow-up": the ranked fix list, with the picked fix explained below. */
-export default function FollowUp({ items, quickWins, host }) {
+export default function FollowUp({ items, quickWins, host, onQuote }) {
     const [picked, setPicked] = useState(items[0]?.rule_id ?? null);
     const quick = useMemo(() => new Set((quickWins ?? []).map((q) => q.rule_id)), [quickWins]);
     const rows = useMemo(() => items.map((it, i) => ({ ...it, rank: i + 1 })), [items]);
@@ -32,6 +35,7 @@ export default function FollowUp({ items, quickWins, host }) {
                 cellRenderer: (p) => <SeverityBadge severity={p.value} />,
             },
             { field: 'affected', headerName: 'Pages', type: 'numericColumn', width: 100, valueFormatter: (p) => num(p.value) },
+            { colId: 'gain', headerName: 'What fixing gives you', flex: 2, minWidth: 200, valueGetter: (p) => gain(p.data.category).short, cellClass: 'text-primary' },
             { field: 'effort', headerName: 'Effort', width: 120, valueFormatter: (p) => effortLabel(p.value) },
         ],
         [quick],
@@ -85,6 +89,16 @@ export default function FollowUp({ items, quickWins, host }) {
                             <p className="label-caps text-muted-foreground">Why it matters</p>
                             <p className="mt-1 text-sm">{sel.impact}</p>
                         </div>
+                    </div>
+                    <div className="flex flex-col gap-3 rounded-md border border-primary/30 bg-accent p-3 sm:flex-row sm:items-center">
+                        <div className="flex-1">
+                            <p className="label-caps text-primary">What you gain by fixing it</p>
+                            <p className="mt-1 flex gap-1.5 text-sm font-medium text-accent-foreground"><Check className="mt-0.5 size-4 shrink-0" aria-hidden />{gain(sel.category).short}</p>
+                            <p className="mt-0.5 text-sm text-accent-foreground/90">{gain(sel.category).long}</p>
+                        </div>
+                        {onQuote && (
+                            <Button className="shrink-0 no-print" onClick={() => onQuote(sel.rule_id)}><Send aria-hidden /> Get a quote for this fix</Button>
+                        )}
                     </div>
                     {sel.example_urls?.length > 0 && (
                         <div>

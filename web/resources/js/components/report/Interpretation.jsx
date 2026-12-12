@@ -1,4 +1,6 @@
+import { Send } from 'lucide-react';
 import { severityColor } from '@/components/Severity';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { num } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -11,7 +13,7 @@ const tone = {
 };
 const word = { bad: 'text-flag-high', warn: 'text-sev-medium', good: 'text-flag-ok', none: 'text-foreground' };
 
-export default function Interpretation({ verdict, severityBar, share }) {
+export default function Interpretation({ verdict, severityBar, share, onQuote }) {
     const total = severityBar.reduce((a, s) => a + s.n, 0);
     return (
         <Card className={cn('p-5', tone[verdict.class])}>
@@ -41,6 +43,9 @@ export default function Interpretation({ verdict, severityBar, share }) {
                 <p className="mt-3 text-xs text-muted-foreground">
                     {Math.round(share * 100)}% of checked pages have no urgent or serious issue. This is a share of pages, not an SEO score.
                 </p>
+            )}
+            {onQuote && total > 0 && (
+                <Button className="mt-4 w-full no-print" onClick={onQuote}><Send aria-hidden /> Get these fixed: free quote</Button>
             )}
         </Card>
     );

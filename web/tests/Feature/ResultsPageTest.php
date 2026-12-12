@@ -55,6 +55,7 @@ class ResultsPageTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Results')
                 ->where('scan.host', 'example.com')
+                ->where('scan.links.quote', route('scans.quote', $scan))
                 ->where('verdict.word', 'Needs work')
                 ->where('newer', false)
                 ->where('report.summary.pages_checked', 40)

@@ -191,6 +191,7 @@ class ScanController extends Controller
                 'cancel' => route('scans.cancel', $scan),
                 'again' => route('scans.again', $scan),
                 'markdown' => route('scans.download', [$scan, 'markdown']),
+                'quote' => route('scans.quote', $scan),
             ],
         ];
     }

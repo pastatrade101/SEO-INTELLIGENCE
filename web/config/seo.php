@@ -26,4 +26,27 @@ return [
 
     // Seconds between progress checks on the progress page.
     'poll_seconds' => 1.5,
+
+    // Who fixes the problems the report finds. Quote requests from the
+    // results page are e-mailed to this address through Resend (see
+    // 'quote' below); the WhatsApp number adds a "Chat on WhatsApp" button
+    // with the site and its issues filled in.
+    'contact' => [
+        'name' => env('SEO_CONTACT_NAME', ''),
+        'email' => env('SEO_CONTACT_EMAIL', ''),
+        // International format, digits only or with + and spaces: +255 7XX XXX XXX
+        'whatsapp' => env('SEO_CONTACT_WHATSAPP', ''),
+    ],
+
+    // Quote request e-mails. They go out through Resend's API with the key
+    // in RESEND_API_KEY (config/services.php). The from address must be on a
+    // domain verified in Resend. Requests are always saved in the
+    // quote_requests table, even when e-mail is not set up yet.
+    'quote' => [
+        'from' => env('SEO_QUOTE_FROM', ''),
+        // Send the person a short copy of their request.
+        'send_copy' => (bool) env('SEO_QUOTE_SEND_COPY', true),
+        // Shown after sending and in the copy, e.g. "within 24 hours". Empty = no promise.
+        'reply_time' => env('SEO_QUOTE_REPLY_TIME', ''),
+    ],
 ];

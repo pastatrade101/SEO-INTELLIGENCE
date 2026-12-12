@@ -1,10 +1,12 @@
 import { router } from '@inertiajs/react';
-import { Download, Printer, RotateCw } from 'lucide-react';
+import { Download, Printer, RotateCw, Send } from 'lucide-react';
+import { useState } from 'react';
 import Layout from '@/components/Layout';
 import DetailTabs from '@/components/report/DetailTabs';
 import FollowUp from '@/components/report/FollowUp';
 import Interpretation from '@/components/report/Interpretation';
 import Method from '@/components/report/Method';
+import QuoteCTA, { QuoteBar, scrollToQuote } from '@/components/report/QuoteCTA';
 import ResultsPanel from '@/components/report/ResultsPanel';
 import TrendChart from '@/components/report/TrendChart';
 import { Button } from '@/components/ui/button';
@@ -22,13 +24,20 @@ function Meta({ label, children }) {
 export default function Results({ scan, report, verdict, facts, panel, severity_bar, changes, glossary, newer }) {
     const host = report.website?.primary_domain || scan.host;
     const crawl = report.basis?.crawl;
+    const items = report.action_plan ?? [];
+    const [preselect, setPreselect] = useState(null);
+    const quoteFor = (ruleId) => {
+        setPreselect({ ruleId, at: Date.now() });
+        scrollToQuote();
+    };
     const actions = (
         <>
             <Button variant="outline" size="sm" onClick={() => window.print()}><Printer aria-hidden /> <span className="hidden sm:inline">Print</span></Button>
             <Button variant="outline" size="sm" asChild>
                 <a href={scan.links.markdown}><Download aria-hidden /> <span className="hidden sm:inline">Download</span></a>
             </Button>
-            <Button size="sm" onClick={() => router.post(scan.links.again)}><RotateCw aria-hidden /> Check again</Button>
+            <Button variant="outline" size="sm" onClick={() => router.post(scan.links.again)} title="Check again"><RotateCw aria-hidden /> <span className="hidden md:inline">Check again</span></Button>
+            <Button size="sm" onClick={scrollToQuote}><Send aria-hidden /> Request a quote</Button>
         </>
     );
 
@@ -55,16 +64,22 @@ export default function Results({ scan, report, verdict, facts, panel, severity_
             <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
                 <div className="min-w-0 space-y-6">
                     <ResultsPanel rows={panel} />
-                    <FollowUp items={report.action_plan ?? []} quickWins={report.quick_wins} host={host} />
+                    <FollowUp items={items} quickWins={report.quick_wins} host={host} onQuote={quoteFor} />
                 </div>
                 <aside className="space-y-6">
-                    <Interpretation verdict={verdict} severityBar={severity_bar} share={report.summary.share_without_serious_issues} />
+                    <Interpretation verdict={verdict} severityBar={severity_bar} share={report.summary.share_without_serious_issues} onQuote={scrollToQuote} />
                     <TrendChart trend={report.trend} />
                     <Method basis={report.basis} />
                 </aside>
             </div>
 
+            <div className="mt-6">
+                <QuoteCTA scan={scan} host={host} verdict={verdict} summary={report.summary} items={items} preselect={preselect} />
+            </div>
+
             <DetailTabs report={report} changes={changes} facts={facts} glossary={glossary} host={host} />
+            <QuoteBar count={items.length} />
+            <div className="h-16 lg:hidden no-print" aria-hidden />
         </Layout>
     );
 }
