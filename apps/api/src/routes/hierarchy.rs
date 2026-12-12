@@ -319,7 +319,7 @@ pub struct CrawlConfig {
     /// 1-50 (default 10).
     #[serde(default = "d_max_depth")]
     pub max_depth: u32,
-    /// Concurrent requests to one host, 1-8 (default 2).
+    /// Concurrent requests to one host, 1-8 (default 4).
     #[serde(default = "d_concurrency")]
     pub concurrency_per_host: u32,
     /// Minimum delay between requests to one host, ms, 0-60000 (default 500).
@@ -351,7 +351,7 @@ fn d_max_depth() -> u32 {
     10
 }
 fn d_concurrency() -> u32 {
-    2
+    4
 }
 fn d_delay() -> u32 {
     500
@@ -362,7 +362,7 @@ impl Default for CrawlConfig {
         Self {
             max_pages: 5000,
             max_depth: 10,
-            concurrency_per_host: 2,
+            concurrency_per_host: 4,
             min_delay_ms: 500,
             render_javascript: false,
             keep_query_params: vec![],

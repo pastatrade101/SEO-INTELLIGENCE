@@ -15,9 +15,10 @@ Phase 2 adds outbound HTTP to arbitrary customer websites (crawler, monitors, we
 - Consequence: the worker needs direct DNS and direct outbound connections. It cannot run behind a forward proxy that does DNS itself, because the platform could no longer check the IP it actually connects to.
 
 **Crawl state lives in PostgreSQL.**
-- A crawl is a `crawls` row plus its frontier (`crawl_pages`). The runner claims URLs in batches with `FOR UPDATE SKIP LOCKED`.
-- Pause, cancel and resume are flags that the runner checks between batches. A worker crash leaves URLs in `fetching`; they are re-queued when the crawl job is reclaimed (ADR 0004).
-- Politeness: per-host concurrency and delay, raised by robots.txt `crawl-delay` (capped at 30 s), plus a global concurrency limit.
+- A crawl is a `crawls` row plus its frontier (`crawl_pages`). The runner keeps `concurrency_per_host` pages in flight (default 4) and claims a new URL with `FOR UPDATE SKIP LOCKED` as soon as any page finishes, so a slow page never holds up the others.
+- Pause, cancel and resume are flags that the runner reads every second. On pause or cancel, nothing new starts and the pages in flight finish. A worker crash or shutdown leaves URLs in `fetching`; they are re-queued when the crawl job is reclaimed (ADR 0004).
+- Politeness: per-host concurrency and delay (request starts at least `min_delay_ms` apart, default 500 ms), raised by robots.txt `crawl-delay` (capped at 30 s), plus a global concurrency limit.
+- Status checks of images and external links run 16 at a time. Hosts outside the crawl scope (image CDNs, linked sites) are spaced 100 ms apart, never more than the page delay; the site's own hosts keep the page delay.
 
 **robots.txt follows RFC 9309.** A 4xx means everything is allowed. A 5xx or network failure means nothing is allowed, so the crawl stops with `robots_unavailable` instead of crawling blind. Matching uses the longest rule, with `allow` winning ties.
 

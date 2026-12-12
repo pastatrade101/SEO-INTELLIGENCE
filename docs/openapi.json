@@ -5872,7 +5872,7 @@
           "concurrency_per_host": {
             "type": "integer",
             "format": "int32",
-            "description": "Concurrent requests to one host, 1-8 (default 2).",
+            "description": "Concurrent requests to one host, 1-8 (default 4).",
             "minimum": 0
           },
           "keep_query_params": {

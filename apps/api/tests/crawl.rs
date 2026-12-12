@@ -1069,3 +1069,90 @@ async fn image_sitemaps_canonical_indexability_timing_and_vanished_urls() {
     assert!(unchanged >= 2, "{pages2:#?}");
     assert!(timing_samples(&app, org, website).await >= 3);
 }
+
+// ---- Third fixture: one slow page among many fast ones (test fixture content).
+
+/// Fast pages the slow page waits for. More than one claim round of the old
+/// batch runner (2 × concurrency 4), so a runner that waits for the slowest
+/// page of a batch before claiming more can never release it.
+const FAST_PAGES: usize = 12;
+
+#[derive(Default)]
+struct SlowSite {
+    fast_served: std::sync::atomic::AtomicUsize,
+    /// Set when /slow answered because every fast page had already been
+    /// fetched, rather than after giving up.
+    released_by_others: AtomicBool,
+}
+
+async fn start_slow_site(s: Arc<SlowSite>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let links: String = std::iter::once("<a href=\"/slow\">Slow</a>".to_string())
+        .chain((1..=FAST_PAGES).map(|i| format!(" <a href=\"/p{i}\">Page {i}</a>")))
+        .collect();
+    let home_html = html(
+        "Harbour notes | Fixture",
+        "Short notes about the harbour, one page per topic.",
+        "Harbour notes",
+        &format!("{FILLER}{links}"),
+    );
+    let app = Router::new()
+        .route("/", get(move || async move { page(home_html) }))
+        .route(
+            "/slow",
+            get(|State(s): State<Arc<SlowSite>>| async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+                while s.fast_served.load(Ordering::SeqCst) < FAST_PAGES
+                    && tokio::time::Instant::now() < deadline
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let released = s.fast_served.load(Ordering::SeqCst) >= FAST_PAGES;
+                s.released_by_others.store(released, Ordering::SeqCst);
+                page(html(
+                    "Slow page | Fixture",
+                    "A page that takes its time to arrive.",
+                    "Slow page",
+                    &format!("{FILLER}<a href=\"/\">Home</a>"),
+                ))
+            }),
+        )
+        .route(
+            "/{name}",
+            get(
+                |State(s): State<Arc<SlowSite>>,
+                 axum::extract::Path(name): axum::extract::Path<String>| async move {
+                    s.fast_served.fetch_add(1, Ordering::SeqCst);
+                    page(html(
+                        &format!("Note {name} | Fixture"),
+                        &format!("Harbour note {name}, a short fixture page."),
+                        &format!("Note {name}"),
+                        &format!("{FILLER}<a href=\"/\">Home</a>"),
+                    ))
+                },
+            ),
+        )
+        .route("/robots.txt", get(|| async { "User-agent: *\n" }))
+        .with_state(s);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+#[tokio::test]
+async fn a_slow_page_does_not_hold_up_the_others() {
+    let app = TestApp::new().await;
+    let site = Arc::new(SlowSite::default());
+    let addr = start_slow_site(site.clone()).await;
+    let org = app.org("slow-org").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let w = worker(&app);
+
+    let c = crawl(&app, &w, org, website).await;
+    assert!(
+        site.released_by_others.load(Ordering::SeqCst),
+        "the fast pages were not fetched while /slow was in flight: {c}"
+    );
+    assert_eq!(c["pages_crawled"], json!(FAST_PAGES + 2), "{c}");
+    assert_eq!(c["pages_failed"], json!(0), "{c}");
+}

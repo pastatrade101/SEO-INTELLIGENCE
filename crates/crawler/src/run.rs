@@ -96,8 +96,40 @@ const MAX_ATTEMPTS: i16 = 3;
 const MAX_CRAWL_DELAY: Duration = Duration::from_secs(30);
 const MAX_SITEMAP_FILES: usize = 50;
 const SITEMAP_FETCH_BYTES: usize = 20 * 1024 * 1024;
-/// Request timeout for status checks of images and external links.
-const RESOURCE_CONCURRENCY: usize = 4;
+/// Status checks of images and external links in flight at once. They go to
+/// many different hosts, and the per-host gate still spaces requests to each.
+const RESOURCE_CONCURRENCY: usize = 16;
+/// Resources read from the database per round of status checks.
+const RESOURCE_PAGE: i64 = 500;
+/// Spacing between status checks to one host outside the crawl scope (image
+/// CDNs, linked sites). HEAD requests carry no body, so this is lighter than
+/// the page delay; it is never longer than the page delay.
+const RESOURCE_DELAY: Duration = Duration::from_millis(100);
+/// How often a running crawl reads its pause/cancel flags.
+const CONTROL_INTERVAL: Duration = Duration::from_secs(1);
+/// How often a running crawl saves its stats for the progress view.
+const STATS_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Why the page pipeline stopped before the frontier was empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Interrupted,
+    Cancelled,
+    PauseRequested,
+    Emergency,
+}
+
+impl Stop {
+    /// Crawl status and stop reason stored for this stop.
+    fn status_and_reason(self) -> (&'static str, &'static str) {
+        match self {
+            Stop::Interrupted => ("paused", "interrupted"),
+            Stop::Cancelled => ("cancelled", "cancelled"),
+            Stop::PauseRequested => ("paused", "pause_requested"),
+            Stop::Emergency => ("paused", "emergency_stop"),
+        }
+    }
+}
 
 struct Run {
     deps: CrawlerDeps,
@@ -189,58 +221,90 @@ pub async fn run_crawl(
         return Ok(RunOutcome::Completed);
     }
 
-    let batch = i64::from(run.settings.concurrency_per_host.clamp(1, 8)) * 2;
+    // Pages are fetched as a continuous pipeline: `concurrency` requests stay
+    // in flight and a slot is refilled the moment any page finishes, so one
+    // slow page never holds up the others. The per-host politeness gate in
+    // `fetch` still spaces out request starts.
+    let concurrency = run.settings.concurrency_per_host.clamp(1, 8) as usize;
+    let run_ref = &run;
+    let mut inflight = futures::stream::FuturesUnordered::new();
+    let mut stop: Option<Stop> = None;
+    let mut failure: Option<CrawlError> = None;
+    let mut last_control: Option<Instant> = None;
     let mut since_stop_check = Instant::now();
+    let mut last_stats = Instant::now();
     loop {
         if cancel.is_cancelled() {
-            let mut conn = run.conn().await?;
-            store::finish(&mut conn, crawl_id, "paused", Some("interrupted"), None).await?;
-            run.save_stats(&mut stats).await?;
-            return Ok(RunOutcome::Paused("interrupted".into()));
-        }
-        let mut conn = run.conn().await?;
-        let flags = store::control_flags(&mut conn, crawl_id).await?;
-        if flags.cancel {
-            run.save_stats(&mut stats).await?;
-            store::finish(&mut conn, crawl_id, "cancelled", Some("cancelled"), None).await?;
-            return Ok(RunOutcome::Cancelled);
-        }
-        if flags.pause {
-            run.save_stats(&mut stats).await?;
-            store::finish(&mut conn, crawl_id, "paused", Some("pause_requested"), None).await?;
-            return Ok(RunOutcome::Paused("pause_requested".into()));
-        }
-        if since_stop_check.elapsed() > Duration::from_secs(15) {
-            since_stop_check = Instant::now();
-            if seo_db::orgs::emergency_stop_active(
-                &mut conn,
-                run.crawl.organization_id,
-                Some(project_id),
-            )
-            .await?
-            {
-                run.save_stats(&mut stats).await?;
-                store::finish(&mut conn, crawl_id, "paused", Some("emergency_stop"), None).await?;
-                return Ok(RunOutcome::Paused("emergency_stop".into()));
-            }
-        }
-        let items = store::claim_batch(&mut conn, crawl_id, batch).await?;
-        drop(conn);
-        if items.is_empty() {
+            // Worker shutdown: leave at once. URLs still `fetching` are
+            // re-queued when the crawl resumes.
+            stop = Some(Stop::Interrupted);
             break;
         }
-        let concurrency = run.settings.concurrency_per_host.clamp(1, 8) as usize;
-        let run_ref = &run;
-        let results: Vec<Result<(), CrawlError>> = futures::stream::iter(items)
-            .map(|item| async move { run_ref.process(item).await })
-            .buffer_unordered(concurrency)
-            .collect()
-            .await;
-        for r in results {
-            r?;
+        if stop.is_none()
+            && failure.is_none()
+            && last_control.is_none_or(|t| t.elapsed() >= CONTROL_INTERVAL)
+        {
+            last_control = Some(Instant::now());
+            let mut conn = run_ref.conn().await?;
+            let flags = store::control_flags(&mut conn, crawl_id).await?;
+            if flags.cancel {
+                stop = Some(Stop::Cancelled);
+            } else if flags.pause {
+                stop = Some(Stop::PauseRequested);
+            } else if since_stop_check.elapsed() > Duration::from_secs(15) {
+                since_stop_check = Instant::now();
+                if seo_db::orgs::emergency_stop_active(
+                    &mut conn,
+                    run_ref.crawl.organization_id,
+                    Some(project_id),
+                )
+                .await?
+                {
+                    stop = Some(Stop::Emergency);
+                }
+            }
         }
-        run.save_stats(&mut stats).await?;
+        // Refill free slots unless the crawl is stopping (then the pages in
+        // flight finish normally and nothing new starts).
+        if stop.is_none() && failure.is_none() && inflight.len() < concurrency {
+            let mut conn = run_ref.conn().await?;
+            let free = (concurrency - inflight.len()) as i64;
+            let items = store::claim_batch(&mut conn, crawl_id, free).await?;
+            drop(conn);
+            for item in items {
+                inflight.push(run_ref.process(item));
+            }
+        }
+        if inflight.is_empty() {
+            // Nothing in flight and nothing left to claim: the frontier is done.
+            break;
+        }
+        // Wake when a page finishes, or after CONTROL_INTERVAL to look at the
+        // pause/cancel flags while every page in flight is still slow.
+        if let Ok(Some(Err(e))) = tokio::time::timeout(CONTROL_INTERVAL, inflight.next()).await {
+            failure.get_or_insert(e);
+        }
+        if last_stats.elapsed() >= STATS_INTERVAL {
+            last_stats = Instant::now();
+            run_ref.save_stats(&mut stats).await?;
+        }
     }
+    drop(inflight);
+    if let Some(e) = failure {
+        run.save_stats(&mut stats).await?;
+        return Err(e);
+    }
+    if let Some(stop) = stop {
+        run.save_stats(&mut stats).await?;
+        let (status, reason) = stop.status_and_reason();
+        let mut conn = run.conn().await?;
+        store::finish(&mut conn, crawl_id, status, Some(reason), None).await?;
+        return Ok(match stop {
+            Stop::Cancelled => RunOutcome::Cancelled,
+            _ => RunOutcome::Paused(reason.into()),
+        });
+    }
+    run.save_stats(&mut stats).await?;
 
     run.check_resources(cancel).await?;
 
@@ -303,14 +367,15 @@ impl Run {
         Ok(())
     }
 
-    /// Waits for the host's politeness gate, then reserves the next slot.
-    async fn wait_turn(&self, host: &str) {
+    /// Waits for the host's politeness gate, then reserves the next slot,
+    /// `delay` after this one.
+    async fn wait_turn(&self, host: &str, delay: Duration) {
         let wait = {
             let mut gates = self.gates.lock().await;
             let now = Instant::now();
             let next = gates.get(host).copied().unwrap_or(now);
             let slot = next.max(now);
-            gates.insert(host.to_string(), slot + self.delay);
+            gates.insert(host.to_string(), slot + delay);
             slot.saturating_duration_since(now)
         };
         if !wait.is_zero() {
@@ -323,7 +388,18 @@ impl Run {
         url: &Url,
         opts: &RequestOptions,
     ) -> Result<seo_fetch::Fetched, FetchError> {
-        self.wait_turn(url.host_str().unwrap_or_default()).await;
+        self.fetch_paced(url, opts, self.delay).await
+    }
+
+    /// `fetch` with an explicit per-host spacing (see `RESOURCE_DELAY`).
+    async fn fetch_paced(
+        &self,
+        url: &Url,
+        opts: &RequestOptions,
+        delay: Duration,
+    ) -> Result<seo_fetch::Fetched, FetchError> {
+        self.wait_turn(url.host_str().unwrap_or_default(), delay)
+            .await;
         let _permit = self.deps.global.acquire().await;
         let started = Instant::now();
         let r = self.deps.fetcher.get(url, opts).await;
@@ -417,7 +493,8 @@ impl Run {
             let _ = http.set_scheme("http");
             let _ = http.set_port(None);
             let probe = async {
-                self.wait_turn(http.host_str().unwrap_or_default()).await;
+                self.wait_turn(http.host_str().unwrap_or_default(), self.delay)
+                    .await;
                 self.deps
                     .fetcher
                     .request(&http, &RequestOptions::default())
@@ -1088,55 +1165,66 @@ impl Run {
         Ok(())
     }
 
-    /// HEAD requests (GET when HEAD is refused) for images and external links.
+    /// HEAD requests (GET when HEAD is refused) for images and external links,
+    /// `RESOURCE_CONCURRENCY` at a time as one continuous stream per round.
     async fn check_resources(&self, cancel: &CancellationToken) -> Result<(), CrawlError> {
         loop {
             if cancel.is_cancelled() {
                 return Ok(());
             }
             let mut conn = self.conn().await?;
-            let items = store::unchecked_resources(&mut conn, self.crawl.id, 40).await?;
+            let items = store::unchecked_resources(&mut conn, self.crawl.id, RESOURCE_PAGE).await?;
             drop(conn);
             if items.is_empty() {
                 return Ok(());
             }
-            let results: Vec<Result<(), CrawlError>> = futures::stream::iter(items)
-                .map(|r| async move {
-                    let (status, err) = match Url::parse(&r.url) {
-                        Err(_) => (None, Some("invalid_url".to_string())),
-                        Ok(u) => {
-                            let head = RequestOptions {
-                                method_head: true,
-                                max_body_bytes: Some(0),
-                                ..Default::default()
-                            };
-                            match self.fetch(&u, &head).await {
-                                Ok(f) if matches!(f.response.status, 405 | 501) => {
-                                    let get = RequestOptions {
-                                        max_body_bytes: Some(1024),
-                                        ..Default::default()
-                                    };
-                                    match self.fetch(&u, &get).await {
-                                        Ok(f) => (Some(i32::from(f.response.status)), None),
-                                        Err(e) => (None, Some(e.kind().to_string())),
-                                    }
-                                }
-                                Ok(f) => (Some(i32::from(f.response.status)), None),
-                                Err(e) => (None, Some(e.kind().to_string())),
-                            }
-                        }
-                    };
-                    let mut conn = self.conn().await?;
-                    store::record_resource(&mut conn, r.id, status, err.as_deref()).await?;
-                    Ok(())
-                })
-                .buffer_unordered(RESOURCE_CONCURRENCY)
-                .collect()
-                .await;
-            for r in results {
-                r?;
+            let mut checks = futures::stream::iter(items)
+                .map(|r| self.check_resource(r))
+                .buffer_unordered(RESOURCE_CONCURRENCY);
+            while let Some(done) = checks.next().await {
+                done?;
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
             }
         }
+    }
+
+    async fn check_resource(&self, r: store::ResourceItem) -> Result<(), CrawlError> {
+        let (status, err) = match Url::parse(&r.url) {
+            Err(_) => (None, Some("invalid_url".to_string())),
+            Ok(u) => {
+                // The site's own hosts keep the page delay (and any robots.txt
+                // crawl-delay); other hosts get the lighter resource spacing.
+                let delay = if self.scope.contains(&u) {
+                    self.delay
+                } else {
+                    self.delay.min(RESOURCE_DELAY)
+                };
+                let head = RequestOptions {
+                    method_head: true,
+                    max_body_bytes: Some(0),
+                    ..Default::default()
+                };
+                match self.fetch_paced(&u, &head, delay).await {
+                    Ok(f) if matches!(f.response.status, 405 | 501) => {
+                        let get = RequestOptions {
+                            max_body_bytes: Some(1024),
+                            ..Default::default()
+                        };
+                        match self.fetch_paced(&u, &get, delay).await {
+                            Ok(f) => (Some(i32::from(f.response.status)), None),
+                            Err(e) => (None, Some(e.kind().to_string())),
+                        }
+                    }
+                    Ok(f) => (Some(i32::from(f.response.status)), None),
+                    Err(e) => (None, Some(e.kind().to_string())),
+                }
+            }
+        };
+        let mut conn = self.conn().await?;
+        store::record_resource(&mut conn, r.id, status, err.as_deref()).await?;
+        Ok(())
     }
 }
 
@@ -1233,7 +1321,7 @@ pub fn settings_for(t: &seo_db::crawls::CrawlTarget) -> Result<CrawlSettings, St
         scope_hosts: hosts,
         max_pages: get_u32("max_pages", 5000, 1, 100_000),
         max_depth: get_u32("max_depth", 10, 1, 50),
-        concurrency_per_host: get_u32("concurrency_per_host", 2, 1, 8),
+        concurrency_per_host: get_u32("concurrency_per_host", 4, 1, 8),
         min_delay_ms: get_u32("min_delay_ms", 500, 0, 60_000),
         keep_query_params: c
             .get("keep_query_params")
