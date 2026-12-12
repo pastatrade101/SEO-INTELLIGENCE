@@ -83,8 +83,8 @@ pub async fn coverage(tx: &mut TenantTx, crawl_id: Uuid) -> DbResult<CoverageCou
     .await?)
 }
 
-/// Server response times of the snapshots taken by this crawl (pages
-/// answered with 304 are not re-measured and are excluded).
+/// Server response times of the 2xx pages this crawl fetched, whether or not
+/// they changed (redirect chains, 304 answers and failures are excluded).
 #[derive(Debug, Clone, Default, Serialize, FromRow, ToSchema)]
 pub struct Timing {
     pub samples: i64,
@@ -96,13 +96,20 @@ pub struct Timing {
 }
 
 pub async fn timing(tx: &mut TenantTx, crawl_id: Uuid) -> DbResult<Timing> {
+    // Timing comes from crawl_pages because a snapshot (and its response_ms)
+    // is only written when a page changed. Word counts come from the snapshot
+    // each crawl page points at, which also covers unchanged pages.
     Ok(sqlx::query_as(
-        "SELECT count(response_ms) AS samples,
-                percentile_cont(0.5) WITHIN GROUP (ORDER BY response_ms) AS p50_ms,
-                percentile_cont(0.9) WITHIN GROUP (ORDER BY response_ms) AS p90_ms,
-                max(response_ms) AS max_ms,
-                avg(word_count)::float8 AS avg_words
-         FROM page_snapshots WHERE crawl_id = $1",
+        "SELECT count(cp.response_ms) FILTER (WHERE cp.status_code BETWEEN 200 AND 299) AS samples,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY cp.response_ms)
+                    FILTER (WHERE cp.status_code BETWEEN 200 AND 299) AS p50_ms,
+                percentile_cont(0.9) WITHIN GROUP (ORDER BY cp.response_ms)
+                    FILTER (WHERE cp.status_code BETWEEN 200 AND 299) AS p90_ms,
+                max(cp.response_ms) FILTER (WHERE cp.status_code BETWEEN 200 AND 299) AS max_ms,
+                avg(ps.word_count)::float8 AS avg_words
+         FROM crawl_pages cp
+         LEFT JOIN page_snapshots ps ON ps.id = cp.snapshot_id
+         WHERE cp.crawl_id = $1 AND cp.state = 'done'",
     )
     .bind(crawl_id)
     .fetch_one(tx.conn())

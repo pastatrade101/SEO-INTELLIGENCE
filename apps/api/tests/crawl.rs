@@ -865,3 +865,207 @@ async fn javascript_rendering_is_refused_honestly() {
         "{b}"
     );
 }
+
+// ---- Second fixture: a site that changes between crawls (test fixture content).
+
+#[derive(Default)]
+struct ChangingSite {
+    /// After the first crawl, /gone is no longer linked from anywhere.
+    unlinked: AtomicBool,
+}
+
+async fn changing_home(State(s): State<Arc<ChangingSite>>) -> Response {
+    let old = if s.unlinked.load(Ordering::SeqCst) {
+        ""
+    } else {
+        "<a href=\"/gone\">Old page</a>"
+    };
+    page(html(
+        "Island Ferries | Fixture",
+        "Ferry routes between the islands, with timetables and fares.",
+        "Island ferries",
+        &format!(
+            "{FILLER}<a href=\"/routes\">Routes</a> <a href=\"/routes-print\">Print</a> {old}"
+        ),
+    ))
+}
+
+async fn ferry_routes() -> Response {
+    page(html(
+        "Ferry routes | Fixture",
+        "Every ferry route between the islands and the mainland harbour.",
+        "Ferry routes",
+        &format!("{FILLER}<a href=\"/\">Home</a>"),
+    ))
+}
+
+/// Print view whose canonical names /routes: not indexable itself.
+async fn ferry_routes_print() -> Response {
+    page(format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <title>Ferry routes (print) | Fixture</title>\
+         <meta name=\"description\" content=\"Printable list of every ferry route.\">\
+         <link rel=\"canonical\" href=\"/routes\"></head>\
+         <body><h1>Ferry routes, print view</h1>{FILLER}<a href=\"/\">Home</a></body></html>"
+    ))
+}
+
+async fn start_changing_site(s: Arc<ChangingSite>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{HOST}:{}", addr.port());
+    let robots = format!("User-agent: *\nSitemap: {base}/sitemap.xml\n");
+    // Image sitemap entries: <image:loc> must not be read as the page URL.
+    let sitemap = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" \
+                 xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\">\
+         <url><loc>{base}/</loc><image:image><image:loc>{base}/img/hero.webp</image:loc></image:image></url>\
+         <url><loc>{base}/routes</loc><image:image><image:loc>{base}/img/map.webp</image:loc></image:image></url>\
+         </urlset>"
+    );
+    let app = Router::new()
+        .route("/", get(changing_home))
+        .route("/routes", get(ferry_routes))
+        .route("/routes-print", get(ferry_routes_print))
+        .route(
+            "/gone",
+            get(|| async { (StatusCode::NOT_FOUND, "not found").into_response() }),
+        )
+        .route("/robots.txt", get(move || async move { robots }))
+        .route(
+            "/sitemap.xml",
+            get(move || async move { ([("content-type", "application/xml")], sitemap) }),
+        )
+        .with_state(s);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+async fn crawl_pages(app: &TestApp, org: Uuid, crawl_id: &str) -> Vec<Value> {
+    let (s, b) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/crawls/{crawl_id}/pages?limit=100"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    b["items"].as_array().unwrap().clone()
+}
+
+async fn timing_samples(app: &TestApp, org: Uuid, website: Uuid) -> i64 {
+    let (s, full) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/websites/{website}/report/full"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{full}");
+    full["coverage"]["timing"]["samples"].as_i64().unwrap()
+}
+
+#[tokio::test]
+async fn image_sitemaps_canonical_indexability_timing_and_vanished_urls() {
+    let app = TestApp::new().await;
+    let site = Arc::new(ChangingSite::default());
+    let addr = start_changing_site(site.clone()).await;
+    let org = app.org("changing-org").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let w = worker(&app);
+
+    // ---- first crawl
+    let c1 = crawl(&app, &w, org, website).await;
+    let pages1 = crawl_pages(&app, org, c1["id"].as_str().unwrap()).await;
+    let url_of = |p: &Value| p["url"].as_str().unwrap().to_string();
+
+    // Image sitemap entries did not produce glued page URLs.
+    assert!(
+        pages1.iter().all(|p| !url_of(p).contains("/img/")),
+        "{:#?}",
+        pages1.iter().map(url_of).collect::<Vec<_>>()
+    );
+    let routes = pages1
+        .iter()
+        .find(|p| url_of(p).ends_with("/routes"))
+        .unwrap();
+    assert_eq!(routes["in_sitemap"], true, "{routes}");
+    assert_eq!(routes["indexable"], true, "{routes}");
+    // Canonicalised to /routes: not indexable, same rule as the audit.
+    let print = pages1
+        .iter()
+        .find(|p| url_of(p).ends_with("/routes-print"))
+        .unwrap();
+    assert_eq!(print["indexable"], false, "{print}");
+
+    let open1 = findings(&app, org, website, "open").await;
+    assert!(
+        has(&open1, "http.client_error", Some("/gone")),
+        "{:#?}",
+        rules(&open1)
+    );
+    assert!(
+        !open1
+            .iter()
+            .any(|f| f["url"].as_str().unwrap_or("").contains("/img/")),
+        "{:#?}",
+        rules(&open1)
+    );
+    assert!(timing_samples(&app, org, website).await >= 3);
+
+    // ---- /gone is no longer linked anywhere; the next complete crawl never reaches it
+    site.unlinked.store(true, Ordering::SeqCst);
+    let c2 = crawl(&app, &w, org, website).await;
+    assert!(c2["stop_reason"].is_null(), "{c2}");
+    let pages2 = crawl_pages(&app, org, c2["id"].as_str().unwrap()).await;
+    assert!(pages2.iter().all(|p| !url_of(p).ends_with("/gone")));
+
+    // Its finding is resolved, with a note saying why, instead of staying open forever.
+    let open2 = findings(&app, org, website, "open").await;
+    assert!(
+        !has(&open2, "http.client_error", Some("/gone")),
+        "{:#?}",
+        rules(&open2)
+    );
+    let resolved = findings(&app, org, website, "resolved").await;
+    let gone = resolved
+        .iter()
+        .find(|f| {
+            f["rule_id"] == "http.client_error" && f["url"].as_str().unwrap().ends_with("/gone")
+        })
+        .unwrap_or_else(|| panic!("{:#?}", rules(&resolved)));
+    let (_, detail) = app
+        .call(
+            "GET",
+            &format!(
+                "/api/v1/orgs/{org}/findings/{}",
+                gone["id"].as_str().unwrap()
+            ),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    let last = detail["history"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["kind"], "resolved", "{detail}");
+    assert!(
+        last["note"]
+            .as_str()
+            .unwrap_or("")
+            .contains("no longer found"),
+        "{detail}"
+    );
+
+    // /routes and /routes-print did not change, so no new snapshots were
+    // written; their response times are still counted.
+    let unchanged = pages2.iter().filter(|p| p["changed"] == false).count();
+    assert!(unchanged >= 2, "{pages2:#?}");
+    assert!(timing_samples(&app, org, website).await >= 3);
+}

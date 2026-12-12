@@ -617,11 +617,26 @@ impl Run {
                     Some(d) => self.links_of(d, &base, item.depth, item.page_id),
                     None => (vec![], vec![], vec![]),
                 };
+                // Same rule as a fresh fetch (and seo_audit's PageInput::indexable):
+                // 200, no noindex in meta robots or X-Robots-Tag, and not
+                // canonicalised to another URL.
+                let noindex = prev
+                    .meta_robots
+                    .iter()
+                    .any(|d| d == "noindex" || d == "none")
+                    || prev
+                        .x_robots_tag
+                        .as_deref()
+                        .map(x_robots_noindex)
+                        .unwrap_or(false);
+                let final_url = Url::parse(&prev.final_url).ok();
                 let indexable = prev.status_code == Some(200)
-                    && !prev
-                        .meta_robots
-                        .iter()
-                        .any(|d| d == "noindex" || d == "none");
+                    && !noindex
+                    && !self.canonicalised_away(
+                        prev.canonical.as_deref(),
+                        &url,
+                        final_url.as_ref(),
+                    );
                 return self
                     .record_unchanged(
                         &item,
@@ -690,11 +705,11 @@ impl Run {
                 urls::normalize_url(&mut c, &self.rules);
                 c.to_string()
             });
-        let noindex = page.noindex()
-            || x_robots
-                .as_deref()
-                .map(|x| x.to_ascii_lowercase().contains("noindex"))
-                .unwrap_or(false);
+        let noindex = page.noindex() || x_robots.as_deref().map(x_robots_noindex).unwrap_or(false);
+        // A page whose canonical names another URL asks search engines to
+        // index that URL instead, so it is not indexable itself.
+        let canonical_away =
+            self.canonicalised_away(canonical_abs.as_deref(), &url, Some(&resp.url));
         let content_hash = html::content_hash(&page.text);
         let simhash = html::simhash(&page.text);
         let h1 = page.h1s().next().map(str::to_string);
@@ -735,7 +750,7 @@ impl Run {
             &item,
             Some(200),
             false,
-            Some(!noindex),
+            Some(!noindex && !canonical_away),
             snapshot,
             signature,
             etag(resp),
@@ -745,6 +760,25 @@ impl Run {
             resources,
         )
         .await
+    }
+
+    /// True when `canonical` (already absolute and normalised) names a URL
+    /// other than the requested URL and the final URL after redirects.
+    fn canonicalised_away(
+        &self,
+        canonical: Option<&str>,
+        requested: &Url,
+        final_url: Option<&Url>,
+    ) -> bool {
+        let Some(canonical) = canonical else {
+            return false;
+        };
+        let norm = |u: &Url| {
+            let mut u = u.clone();
+            urls::normalize_url(&mut u, &self.rules);
+            u.to_string()
+        };
+        canonical != norm(requested) && final_url.map(|f| canonical != norm(f)).unwrap_or(true)
     }
 
     fn discovered(&self, u: &Url, from_depth: i32, from: Uuid, sitemap: bool) -> Discovered {
@@ -859,6 +893,7 @@ impl Run {
                 indexable: Some(false),
                 error_kind: Some(e.kind().to_string()),
                 error: Some(e.to_string().chars().take(300).collect()),
+                response_ms: None,
                 signature: snapshot.as_ref().map(|_| signature(&[e.kind()])),
                 new_snapshot: snapshot,
                 etag: None,
@@ -886,6 +921,7 @@ impl Run {
         resources: Vec<(String, &'static str, bool)>,
     ) -> Result<(), CrawlError> {
         let mut conn = self.conn().await?;
+        let response_ms = snapshot.response_ms;
         let changed = item.latest_signature.as_deref() != Some(signature.as_str())
             || item.latest_snapshot_id.is_none();
         if changed {
@@ -921,6 +957,7 @@ impl Run {
                 indexable,
                 error_kind: None,
                 error: None,
+                response_ms,
                 new_snapshot: changed.then_some(snapshot),
                 signature: Some(signature),
                 etag,
@@ -955,6 +992,8 @@ impl Run {
                 indexable,
                 error_kind: None,
                 error: None,
+                // A 304 is not a full response; it is not counted as page timing.
+                response_ms: None,
                 new_snapshot: None,
                 signature: None,
                 etag: None,
@@ -1099,6 +1138,16 @@ impl Run {
             }
         }
     }
+}
+
+/// An X-Robots-Tag value that blocks indexing: `noindex` or `none`, with or
+/// without a user-agent prefix such as `googlebot: noindex`.
+fn x_robots_noindex(value: &str) -> bool {
+    value.split(',').any(|d| {
+        let d = d.trim().to_ascii_lowercase();
+        let directive = d.rsplit(':').next().unwrap_or("").trim();
+        directive == "noindex" || directive == "none"
+    })
 }
 
 fn signature(parts: &[&str]) -> String {
@@ -1272,4 +1321,23 @@ pub async fn enqueue_run(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::x_robots_noindex;
+
+    #[test]
+    fn x_robots_tag_noindex_forms() {
+        assert!(x_robots_noindex("noindex"));
+        assert!(x_robots_noindex("NOINDEX, nofollow"));
+        assert!(x_robots_noindex("none"));
+        assert!(x_robots_noindex("googlebot: noindex"));
+        assert!(x_robots_noindex("nofollow, googlebot: none"));
+        assert!(!x_robots_noindex("nofollow"));
+        assert!(!x_robots_noindex("noarchive, nosnippet"));
+        assert!(!x_robots_noindex(
+            "unavailable_after: 25 Jun 2010 15:00:00 PST"
+        ));
+    }
 }

@@ -10560,7 +10560,7 @@
       },
       "Timing": {
         "type": "object",
-        "description": "Server response times of the snapshots taken by this crawl (pages\nanswered with 304 are not re-measured and are excluded).",
+        "description": "Server response times of the 2xx pages this crawl fetched, whether or not\nthey changed (redirect chains, 304 answers and failures are excluded).",
         "required": [
           "samples"
         ],

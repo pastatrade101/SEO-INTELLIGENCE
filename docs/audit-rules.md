@@ -13,7 +13,7 @@ Each finding stores its evidence (the URLs, status codes, values or link sources
 **Confidence** (0-1) feeds the action-plan ranking together with severity, the number of affected URLs and effort.
 No rule uses ranking, traffic or other external data: findings describe what the crawler fetched.
 
-A finding is resolved only when a later crawl that covers the page (or the whole site, for site-level rules) no longer detects it. If it comes back, the same finding reopens and its regression count goes up. People can mark a finding `ignored` (with a note), but not `resolved`.
+A finding is resolved only when a later crawl that covers the page (or the whole site, for site-level rules) no longer detects it. A complete crawl that no longer reaches a page at all (no internal link, no sitemap entry) also resolves that page's findings, with the note "URL no longer found"; incomplete crawls never do. If it comes back, the same finding reopens and its regression count goes up. People can mark a finding `ignored` (with a note), but not `resolved`.
 
 | Rule | Category | Severity | Confidence | Classification | Effort | Recommendation |
 |---|---|---|---|---|---|---|

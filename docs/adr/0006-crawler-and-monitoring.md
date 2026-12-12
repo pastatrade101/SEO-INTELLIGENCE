@@ -32,6 +32,8 @@ Phase 2 adds outbound HTTP to arbitrary customer websites (crawler, monitors, we
 
 **Finding lifecycle is verified by crawls.**
 - A finding is resolved only when a crawl covering its page (or the whole site, for site-level rules) no longer detects it. Crawls stopped by budget or emergency stop do not resolve site-level findings.
+- A complete crawl that no longer reaches a page at all resolves that page's findings too (event note "URL no longer found"). Without this, findings on URLs that left the site stayed open forever. Pages the crawl reached but skipped (robots, scope) keep their findings.
+- A page counts as indexable only when it returns 200, has no `noindex` (meta robots or `X-Robots-Tag`, including `none` and user-agent prefixed forms) and its canonical does not name another URL. The crawler and the audit rules use the same definition.
 - A recurrence reopens the same finding and increments `regression_count`. People can ignore or reopen findings, but not resolve them.
 
 **Owner-facing outputs.**

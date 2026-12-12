@@ -498,6 +498,9 @@ pub struct FetchRecord {
     pub indexable: Option<bool>,
     pub error_kind: Option<String>,
     pub error: Option<String>,
+    /// Server response time of this fetch (None for 304 answers and failures).
+    /// Stored on the crawl page, so timing is known for unchanged pages too.
+    pub response_ms: Option<i32>,
     /// Some when the page changed: a new snapshot is written.
     pub new_snapshot: Option<SnapshotData>,
     pub signature: Option<String>,
@@ -580,7 +583,7 @@ pub async fn record_fetch(conn: &mut PgConnection, crawl: &Crawl, r: &FetchRecor
     sqlx::query(
         "UPDATE crawl_pages SET state = $2, status_code = $3, snapshot_id = $4, not_modified = $5,
                 changed = $6, indexable = $7, error_kind = $8, error = $9, fetched_at = now(),
-                outlinks = $10
+                outlinks = $10, response_ms = $11
          WHERE id = $1",
     )
     .bind(r.crawl_page_id)
@@ -598,6 +601,7 @@ pub async fn record_fetch(conn: &mut PgConnection, crawl: &Crawl, r: &FetchRecor
             .filter(|l| l.internal && l.kind == "link")
             .count() as i32,
     )
+    .bind(r.response_ms)
     .execute(&mut *tx)
     .await?;
 

@@ -50,9 +50,10 @@ pub struct ReconcileOutcome {
 
 /// Applies one crawl's candidates to the website's findings.
 ///
-/// `covered_pages`: pages fetched in this crawl; only their open findings
-/// can be resolved. `site_covered`: the crawl completed normally, so
-/// site-level findings (no page) can be resolved too.
+/// `covered_pages`: pages fetched in this crawl; their open findings that
+/// were not detected again are resolved. `site_covered`: the crawl completed
+/// normally, so site-level findings (no page) and findings on pages the crawl
+/// no longer reached at all can be resolved too.
 pub async fn reconcile(
     conn: &mut PgConnection,
     org_id: Uuid,
@@ -164,6 +165,40 @@ pub async fn reconcile(
         insert_event(&mut tx, org_id, *id, "resolved", Some(crawl_id), None, None).await?;
     }
     out.resolved = resolved.len() as u64;
+
+    // A complete crawl that did not reach a page at all (no internal link, no
+    // sitemap entry) shows the URL has left the site, so findings about it
+    // can no longer be verified and would otherwise stay open forever. Pages
+    // the crawl reached but skipped (robots, scope) are in crawl_pages and are
+    // left alone, and nothing is resolved this way after an incomplete crawl.
+    if site_covered {
+        let gone: Vec<(Uuid,)> = sqlx::query_as(
+            "UPDATE findings f SET status = 'resolved', resolved_at = now()
+             WHERE f.website_id = $1 AND f.status = 'open'
+               AND (f.last_crawl_id IS DISTINCT FROM $2)
+               AND f.page_id IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM crawl_pages cp
+                               WHERE cp.crawl_id = $2 AND cp.page_id = f.page_id)
+             RETURNING f.id",
+        )
+        .bind(website_id)
+        .bind(crawl_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id,) in &gone {
+            insert_event(
+                &mut tx,
+                org_id,
+                *id,
+                "resolved",
+                Some(crawl_id),
+                None,
+                Some("URL no longer found: a complete crawl did not reach it"),
+            )
+            .await?;
+        }
+        out.resolved += gone.len() as u64;
+    }
     tx.commit().await?;
     Ok(out)
 }

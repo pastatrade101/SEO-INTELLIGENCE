@@ -74,6 +74,11 @@ pub fn parse(body: &[u8]) -> Result<Sitemap, SitemapError> {
     let mut root: Option<String> = None;
     let mut entries = Vec::new();
     let mut in_entry = false;
+    // Nesting depth inside the current <url>/<sitemap>. Only direct children
+    // (depth 1) are the entry's own <loc>/<lastmod>; extension elements such
+    // as <image:image><image:loc> share the local name "loc" and must not be
+    // read as the page URL.
+    let mut depth: u32 = 0;
     let mut field: Option<&'static str> = None;
     let mut loc = String::new();
     let mut lastmod: Option<String> = None;
@@ -90,16 +95,22 @@ pub fn parse(body: &[u8]) -> Result<Sitemap, SitemapError> {
                     root = Some(name);
                     continue;
                 }
-                match name.as_str() {
-                    "url" | "sitemap" => {
+                if !in_entry {
+                    field = None;
+                    if name == "url" || name == "sitemap" {
                         in_entry = true;
+                        depth = 0;
                         loc.clear();
                         lastmod = None;
                     }
-                    "loc" if in_entry => field = Some("loc"),
-                    "lastmod" if in_entry => field = Some("lastmod"),
-                    _ => field = None,
+                    continue;
                 }
+                depth += 1;
+                field = match name.as_str() {
+                    "loc" if depth == 1 => Some("loc"),
+                    "lastmod" if depth == 1 => Some("lastmod"),
+                    _ => None,
+                };
             }
             Ok(Event::Text(t)) => {
                 if let Some(f) = field {
@@ -144,7 +155,9 @@ pub fn parse(body: &[u8]) -> Result<Sitemap, SitemapError> {
             }
             Ok(Event::End(e)) => {
                 let name = local(e.name().as_ref());
-                if (name == "url" || name == "sitemap") && in_entry {
+                if in_entry && depth > 0 {
+                    depth -= 1;
+                } else if (name == "url" || name == "sitemap") && in_entry {
                     in_entry = false;
                     if !loc.is_empty() && entries.len() < MAX_ENTRIES {
                         entries.push(SitemapEntry {
@@ -200,6 +213,29 @@ mod tests {
         );
         let idx = br#"<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://x.org/s1.xml.gz</loc></sitemap></sitemapindex>"#;
         assert!(matches!(parse(idx).expect("parse"), Sitemap::Index(v) if v.len() == 1));
+    }
+
+    #[test]
+    fn image_extension_loc_is_not_the_page_url() {
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url><loc>https://x.org/a</loc><lastmod>2026-01-02</lastmod><image:image><image:loc>https://cdn.x.org/a.webp</image:loc></image:image></url>
+  <url><image:image><image:loc>https://cdn.x.org/b.webp</image:loc></image:image><loc>https://x.org/b</loc></url>
+  <url><image:image><image:loc>https://cdn.x.org/orphan.webp</image:loc></image:image></url>
+</urlset>"#;
+        assert_eq!(
+            parse(xml).expect("parse"),
+            Sitemap::UrlSet(vec![
+                SitemapEntry {
+                    loc: "https://x.org/a".into(),
+                    lastmod: Some("2026-01-02".into())
+                },
+                SitemapEntry {
+                    loc: "https://x.org/b".into(),
+                    lastmod: None
+                },
+            ])
+        );
     }
 
     #[test]

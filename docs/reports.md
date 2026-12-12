@@ -25,7 +25,7 @@ All report endpoints are read-only and need `projects.read`. They are built from
 | `findings.by_category` | Per category: severity totals plus rules with affected counts. `label` is display-ready. | Table + accordion |
 | `findings.by_classification`, `by_status` | Counts. | Small charts |
 | `worst_pages` | Top 10 pages by severity-weighted open findings. | Table linking to the page report |
-| `coverage` | Status classes, skip reasons, indexability and sitemap counts, depth histogram, response-time percentiles (fresh fetches only). | Bars / histogram |
+| `coverage` | Status classes, skip reasons, indexability and sitemap counts, depth histogram, response-time percentiles (every 2xx page fetched by the crawl, changed or not; 304 answers, redirect chains and failures excluded). | Bars / histogram |
 | `link_structure` | PageRank leaders, orphan and deep page counts, top 10 internal-link suggestions. | Table |
 | `monitoring` | Monitors with 30-day up ratio, plus incidents (active or resolved in the last 30 days). | Status list |
 | `search` | Present when a Search Console property is linked and has data. Contains `source` ("Google Search Console"), the last 28 final days compared with the 28 days before (clicks, impressions, CTR, position), the top 10 open search opportunities, and `notes`. | KPI tiles plus an opportunity list; show `notes` |

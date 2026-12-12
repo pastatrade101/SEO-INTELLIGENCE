@@ -82,6 +82,16 @@ Last updated: 2026-12-11. Status values: **Done** (implemented with passing auto
 - Google was not contacted. The tests use `seo_google::mock`, a local stand-in for the OAuth token endpoint and the Search Console API. It is enabled only through the `mock` feature in dev-dependencies, and its data is labelled TEST FIXTURE.
 - Bug found by the tests and fixed: a manual sync requested in the same minute as the previous one returned the already finished job instead of starting a new one. Manual syncs are no longer deduplicated by key; overlap is prevented by the running-sync check.
 
+### First real-site run (2026-12-11/12, macOS, local PostgreSQL 16 in Docker)
+The first crawl of a live website (a ~320-URL tourism site with image sitemaps and a German section) found four defects. All are fixed and covered by `crawl::image_sitemaps_canonical_indexability_timing_and_vanished_urls` plus unit tests:
+1. **Image sitemaps produced fake URLs.** The sitemap parser matched elements by local name, so `<image:loc>` was appended to the page's `<loc>` (`/blog/xhttps://cdn…/lg.webp`). 172 fake 404s and 172 "sitemap lists non-indexable URL" findings resulted. Only direct children of `<url>`/`<sitemap>` are read now (`sitemap::tests::image_extension_loc_is_not_the_page_url`).
+2. **Findings on vanished URLs stayed open forever.** Only pages fetched again could resolve. A complete crawl now also resolves findings on pages it did not reach at all, with the event note "URL no longer found". Verified live: the 344 fake findings above closed on the next crawl.
+3. **Response times were empty on repeat crawls.** Timing was read from snapshots, which are written only when a page changes; an unchanged re-crawl gave 0 samples. `crawl_pages.response_ms` (migration `20261214000001`) now records every fresh fetch. Live: 0 → 269 samples.
+4. **The crawler's "indexable" ignored canonicals.** `crawl_pages.indexable` counted pages canonicalised to another URL as indexable, unlike the audit rules, and the 304 path ignored `X-Robots-Tag`. Both now use one definition (unit test `run::tests::x_robots_tag_noindex_forms`).
+- Also: `crates/db/build.rs` makes cargo rebuild when a migration is added (`sqlx::migrate!` embeds them at compile time).
+- `cargo fmt`, `cargo clippy --workspace --all-targets -D warnings`: clean. `cargo test --workspace`: **120 passed**, 0 failed.
+- Live Google Search Console verification is still pending: an OAuth client exists for local testing, but no account has been connected yet.
+
 ## Verification log (2026-12-11, development container: 4 vCPU, 15 GiB RAM)
 - `cargo fmt --all -- --check`: clean.
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean.
