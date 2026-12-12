@@ -1,0 +1,240 @@
+<?php
+
+namespace App\Services;
+
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
+
+/**
+ * Client for the Rust SEO engine's API (seo-api). Laravel signs in with one
+ * service account (config/seo.php) and keeps the session token in the cache.
+ * The engine does all crawling and analysis; this class only asks for it.
+ */
+class SeoEngine
+{
+    private const TOKEN_KEY = 'seo-engine.token';
+
+    /** @param array<string, mixed> $config */
+    public function __construct(private readonly array $config) {}
+
+    private function http(): PendingRequest
+    {
+        return Http::baseUrl(rtrim((string) $this->config['api_url'], '/').'/api/v1')
+            ->acceptJson()
+            ->timeout(30)
+            ->connectTimeout(5);
+    }
+
+    private function token(bool $fresh = false): string
+    {
+        if ($fresh) {
+            Cache::forget(self::TOKEN_KEY);
+        }
+
+        return Cache::remember(self::TOKEN_KEY, now()->addMinutes(50), function () {
+            if (blank($this->config['email']) || blank($this->config['password'])) {
+                throw new EngineException('Set SEO_API_EMAIL and SEO_API_PASSWORD in .env so the app can sign in to the SEO engine.');
+            }
+            $res = $this->send(fn () => $this->http()->post('/auth/login', [
+                'email' => $this->config['email'],
+                'password' => $this->config['password'],
+            ]));
+            if (! $res->successful()) {
+                throw new EngineException('The SEO engine refused the sign-in. Check SEO_API_EMAIL and SEO_API_PASSWORD.');
+            }
+
+            return (string) $res->json('token');
+        });
+    }
+
+    /** @param callable(): Response $request */
+    private function send(callable $request): Response
+    {
+        try {
+            return $request();
+        } catch (ConnectionException $e) {
+            throw new EngineException(
+                'The SEO engine is not reachable at '.$this->config['api_url'].'. Start seo-api and try again.',
+                0,
+                $e
+            );
+        }
+    }
+
+    /**
+     * One API call; signs in again once if the session has expired.
+     *
+     * @param  array<string, mixed>|null  $body
+     * @param  array<string, mixed>  $query
+     */
+    private function call(string $method, string $path, ?array $body = null, array $query = []): Response
+    {
+        $go = function (string $token) use ($method, $path, $body, $query) {
+            $req = $this->http()->withToken($token);
+            $options = ['query' => $query];
+            if ($body !== null) {
+                $options['json'] = $body;
+            }
+
+            return $this->send(fn () => $req->send($method, $path, $options));
+        };
+        $res = $go($this->token());
+        if ($res->status() === 401) {
+            $res = $go($this->token(true));
+        }
+
+        return $res;
+    }
+
+    /** @return array<string, mixed> */
+    private function ok(Response $res): array
+    {
+        if ($res->successful()) {
+            return $res->json() ?? [];
+        }
+        $message = $res->json('error.message') ?? $res->body();
+        throw new EngineException('The SEO engine answered '.$res->status().': '.$message);
+    }
+
+    public function orgId(): string
+    {
+        if (filled($this->config['org_id'])) {
+            return (string) $this->config['org_id'];
+        }
+
+        return Cache::rememberForever('seo-engine.org', function () {
+            $orgs = $this->ok($this->call('GET', '/orgs'));
+            $first = $orgs['items'][0]['id'] ?? $orgs[0]['id'] ?? null;
+            if (! $first) {
+                throw new EngineException('The service account is not a member of any organization on the SEO engine.');
+            }
+
+            return (string) $first;
+        });
+    }
+
+    public function projectId(): string
+    {
+        if (filled($this->config['project_id'])) {
+            return (string) $this->config['project_id'];
+        }
+
+        return Cache::rememberForever('seo-engine.project', function () {
+            $org = $this->orgId();
+            $projects = $this->ok($this->call('GET', "/orgs/$org/projects", null, ['limit' => 200]));
+            foreach ($projects['items'] ?? [] as $p) {
+                if (empty($p['archived_at']) && empty($p['emergency_stop'])) {
+                    return (string) $p['id'];
+                }
+            }
+            throw new EngineException('Create a project on the SEO engine first; new websites are added to it.');
+        });
+    }
+
+    /**
+     * The engine's website for this host, created on first use. The page
+     * limit is applied to every scan.
+     *
+     * @return array<string, mixed>
+     */
+    public function websiteFor(string $origin, string $host, int $maxPages): array
+    {
+        $org = $this->orgId();
+        $bare = preg_replace('/^www\./i', '', $host);
+        $config = ['crawl_config' => ['max_pages' => $maxPages]];
+
+        $found = $this->ok($this->call('GET', "/orgs/$org/websites", null, [
+            'q' => $bare,
+            'include_archived' => 'true',
+            'limit' => 50,
+        ]));
+        foreach ($found['items'] ?? [] as $w) {
+            $domain = strtolower((string) $w['primary_domain']);
+            if (in_array($domain, [strtolower($host), strtolower($bare), 'www.'.strtolower($bare)], true)) {
+                $patch = $config;
+                if (! empty($w['archived_at'])) {
+                    $patch['archived'] = false;
+                }
+
+                return $this->ok($this->call('PATCH', "/orgs/$org/websites/{$w['id']}", $patch));
+            }
+        }
+
+        $website = $this->ok($this->call('POST', "/orgs/$org/websites", [
+            'project_id' => $this->projectId(),
+            'name' => $host,
+            'primary_domain' => $host,
+            'industry' => 'other',
+        ] + $config));
+        $this->ok($this->call('POST', "/orgs/$org/websites/{$website['id']}/environments", [
+            'name' => 'Production',
+            'kind' => 'production',
+            'base_url' => $origin,
+        ]));
+
+        return $website;
+    }
+
+    /**
+     * Starts a crawl, or returns the one already running for this website.
+     *
+     * @return array<string, mixed>
+     */
+    public function startCrawl(string $websiteId): array
+    {
+        $org = $this->orgId();
+        $res = $this->call('POST', "/orgs/$org/websites/$websiteId/crawls");
+        if ($res->status() === 409) {
+            $crawls = $this->ok($this->call('GET', "/orgs/$org/websites/$websiteId/crawls", null, ['limit' => 200]));
+            foreach (array_reverse($crawls['items'] ?? []) as $c) {
+                if (in_array($c['status'], ['queued', 'running', 'paused'], true)) {
+                    return $c;
+                }
+            }
+        }
+
+        return $this->ok($res);
+    }
+
+    /** @return array<string, mixed> */
+    public function crawl(string $crawlId): array
+    {
+        return $this->ok($this->call('GET', '/orgs/'.$this->orgId()."/crawls/$crawlId"));
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function crawlPages(string $crawlId, string $state, int $limit = 20): array
+    {
+        $res = $this->ok($this->call('GET', '/orgs/'.$this->orgId()."/crawls/$crawlId/pages", null, [
+            'state' => $state,
+            'limit' => $limit,
+        ]));
+
+        return $res['items'] ?? [];
+    }
+
+    public function cancelCrawl(string $crawlId): void
+    {
+        $this->ok($this->call('POST', '/orgs/'.$this->orgId()."/crawls/$crawlId/cancel"));
+    }
+
+    /** @return array<string, mixed> */
+    public function report(string $websiteId): array
+    {
+        return $this->ok($this->call('GET', '/orgs/'.$this->orgId()."/websites/$websiteId/report/full"));
+    }
+
+    /** The engine's own export (markdown or html) of the website report. */
+    public function export(string $websiteId, string $format): string
+    {
+        $res = $this->call('GET', '/orgs/'.$this->orgId()."/websites/$websiteId/report/full", null, ['format' => $format]);
+        if (! $res->successful()) {
+            throw new EngineException('The SEO engine could not export the report ('.$res->status().').');
+        }
+
+        return $res->body();
+    }
+}

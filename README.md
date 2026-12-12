@@ -18,6 +18,7 @@ apps/       api, worker, scheduler, cli          (binaries)
 crates/     core, config, db, security, auth,    (libraries)
             job-engine, agent-protocol, observability, test-support
 migrations/ SQL migrations
+web/        Laravel front end "SEO Check": enter a URL, live progress, plain-language results (see web/README.md)
 deployment/ Dockerfile, docker-compose, Caddy, Postgres init
 docs/       ADRs, threat model, protocol, DB design, deployment, progress
 ```
