@@ -1,5 +1,5 @@
 import { Check, Send } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import DataGrid from '@/components/DataGrid';
 import SafeLink from '@/components/SafeLink';
 import { KindBadge, SeverityBadge } from '@/components/Severity';
@@ -10,8 +10,14 @@ import { SEVERITY_ORDER, effortLabel, kindLabel, num, plural } from '@/lib/forma
 import { gain } from '@/lib/quote';
 
 /** "Recommended follow-up": the ranked fix list, with the picked fix explained below. */
-export default function FollowUp({ items, quickWins, host, onQuote }) {
+export default function FollowUp({ items, quickWins, host, onQuote, selectedRule }) {
     const [picked, setPicked] = useState(items[0]?.rule_id ?? null);
+    const grid = useRef(null);
+    useEffect(() => {
+        if (!selectedRule?.id) return;
+        setPicked(selectedRule.id);
+        grid.current?.getRowNode(selectedRule.id)?.setSelected(true);
+    }, [selectedRule]);
     const quick = useMemo(() => new Set((quickWins ?? []).map((q) => q.rule_id)), [quickWins]);
     const rows = useMemo(() => items.map((it, i) => ({ ...it, rank: i + 1 })), [items]);
     const sel = rows.find((r) => r.rule_id === picked) ?? rows[0];
@@ -56,19 +62,26 @@ export default function FollowUp({ items, quickWins, host, onQuote }) {
                 <CardTitle>Recommended follow-up</CardTitle>
                 <CardDescription>Most useful first · pick a row for details</CardDescription>
             </CardHeader>
-            <DataGrid
+            <div className="hidden sm:block"><DataGrid
                 height={Math.min(420, 36 + rows.length * 40 + 4)}
                 rowData={rows}
                 columnDefs={columns}
                 getRowId={(p) => p.data.rule_id}
                 rowSelection={{ mode: 'singleRow', checkboxes: false, enableClickSelection: true }}
+                onGridReady={(e) => { grid.current = e.api; }}
                 onFirstDataRendered={(e) => e.api.getRowNode(sel.rule_id)?.setSelected(true)}
                 onSelectionChanged={(e) => {
                     const r = e.api.getSelectedRows()[0];
                     if (r) setPicked(r.rule_id);
                 }}
                 className="border-b border-hairline [&_.ag-root-wrapper]:rounded-none [&_.ag-root-wrapper]:border-0"
-            />
+            /></div>
+            <div className="sm:hidden border-b border-hairline p-4">
+                <label htmlFor="mobile-fix" className="mb-2 block text-sm font-medium">Choose an issue to explore</label>
+                <select id="mobile-fix" className="mobile-fix-select" value={sel?.rule_id ?? ''} onChange={(event) => setPicked(event.target.value)}>
+                    {rows.map((row) => <option key={row.rule_id} value={row.rule_id}>{row.rank}. {row.title}</option>)}
+                </select>
+            </div>
             {sel && (
                 <div className="space-y-3 p-4" aria-live="polite">
                     <div className="flex flex-wrap items-center gap-2">

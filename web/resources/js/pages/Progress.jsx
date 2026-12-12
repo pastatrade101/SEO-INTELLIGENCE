@@ -1,11 +1,18 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { Check, Circle, Loader2 } from 'lucide-react';
+import { Check, Circle, Lightbulb, Loader2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import Layout from '@/components/Layout';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { dateTime, num } from '@/lib/format';
 import { cn } from '@/lib/utils';
+
+const INSIGHTS = [
+    { title: 'Help search engines discover your pages', text: 'Google primarily finds new pages through links. Make sure your important pages are linked from other relevant pages on your site.' },
+    { title: 'Make each page easy to understand', text: 'Clear, unique page titles help people understand what a page offers and can influence how it appears in Google Search.' },
+    { title: 'Think beyond the technical fixes', text: 'A healthy website is a foundation. Useful, original content that answers your visitors’ questions matters too.' },
+    { title: 'Give changes time to work', text: 'Search changes can take time to show an effect. After making improvements, check again and monitor your results over time.' },
+];
 
 const COUNTS = [
     ['found', 'Found'],
@@ -28,8 +35,14 @@ export default function Progress({ scan, steps, poll }) {
     const [status, setStatus] = useState(null);
     const [shown, setShown] = useState(0);
     const [lost, setLost] = useState(null);
+    const [insightIndex, setInsightIndex] = useState(0);
     const seen = useRef(new Set());
     const timer = useRef(null);
+
+    useEffect(() => {
+        const interval = setInterval(() => setInsightIndex((index) => (index + 1) % INSIGHTS.length), 9000);
+        return () => clearInterval(interval);
+    }, []);
 
     useEffect(() => {
         let failures = 0;
@@ -90,7 +103,7 @@ export default function Progress({ scan, steps, poll }) {
                 </p>
             </div>
 
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
                 <Card>
                     <CardContent className="p-6">
                         <div className="flex items-baseline justify-between">
@@ -149,7 +162,7 @@ export default function Progress({ scan, steps, poll }) {
                     </CardContent>
                 </Card>
 
-                <Card className="self-start">
+                <div className="self-start"><Card>
                     <CardHeader>
                         <CardTitle className="flex items-center gap-2">
                             {running && <span className="size-2 animate-pulse rounded-full bg-primary" aria-hidden />} Live
@@ -178,6 +191,11 @@ export default function Progress({ scan, steps, poll }) {
                         </ul>
                     </CardContent>
                 </Card>
+                <aside className="progress-insight" aria-label="SEO insight">
+                    <h2 className="flex items-center gap-2"><Lightbulb size={17} aria-hidden /> While we check</h2>
+                    <p><strong>{INSIGHTS[insightIndex].title}.</strong> {INSIGHTS[insightIndex].text}</p>
+                    <a href="https://developers.google.com/search/docs/fundamentals/seo-starter-guide" target="_blank" rel="noreferrer">Learn more from Google Search Central</a>
+                </aside></div>
             </div>
         </Layout>
     );

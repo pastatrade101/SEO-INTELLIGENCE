@@ -1,85 +1,106 @@
-import { router } from '@inertiajs/react';
-import { Download, Printer, RotateCw, Send } from 'lucide-react';
-import { useState } from 'react';
+import { router, usePage } from '@inertiajs/react';
+import { ArrowRight, BarChart3, ClipboardList, Download, FileSearch, Info, LayoutDashboard, Printer, RotateCw, Send, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import Layout from '@/components/Layout';
 import DetailTabs from '@/components/report/DetailTabs';
 import FollowUp from '@/components/report/FollowUp';
 import Interpretation from '@/components/report/Interpretation';
 import Method from '@/components/report/Method';
-import QuoteCTA, { QuoteBar, scrollToQuote } from '@/components/report/QuoteCTA';
+import PrintReport from '@/components/report/PrintReport';
+import QuoteCTA from '@/components/report/QuoteCTA';
 import ResultsPanel from '@/components/report/ResultsPanel';
 import TrendChart from '@/components/report/TrendChart';
 import { Button } from '@/components/ui/button';
 import { dateTime, num } from '@/lib/format';
 
-function Meta({ label, children }) {
-    return (
-        <div className="min-w-0">
-            <dt className="label-caps text-muted-foreground">{label}</dt>
-            <dd className="mt-0.5 truncate text-sm">{children}</dd>
-        </div>
-    );
+const NAV = [
+    { key: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { key: 'fixes', label: 'Recommended fixes', icon: ClipboardList },
+    { key: 'details', label: 'Explore the data', icon: BarChart3 },
+    { key: 'method', label: 'About this check', icon: Info },
+];
+
+function ReportSection({ active, children, label }) {
+    return <section className={`report-view ${active ? 'is-active' : ''}`} aria-label={label}>{children}</section>;
 }
 
 export default function Results({ scan, report, verdict, facts, panel, severity_bar, changes, glossary, newer }) {
     const host = report.website?.primary_domain || scan.host;
     const crawl = report.basis?.crawl;
     const items = report.action_plan ?? [];
+    const { flash } = usePage().props;
+    const [section, setSection] = useState('overview');
+    const [quoteOpen, setQuoteOpen] = useState(Boolean(flash?.quote_sent));
     const [preselect, setPreselect] = useState(null);
-    const quoteFor = (ruleId) => {
-        setPreselect({ ruleId, at: Date.now() });
-        scrollToQuote();
+    const [selectedRule, setSelectedRule] = useState(null);
+    const dialog = useRef(null);
+    const changeSection = (next) => { setSection(next); window.scrollTo({ top: 0, behavior: 'auto' }); };
+    const openQuote = (ruleId = null) => {
+        setPreselect(ruleId ? { ruleId, at: Date.now() } : null);
+        setQuoteOpen(true);
     };
+    useEffect(() => {
+        const element = dialog.current;
+        if (!element) return;
+        if (quoteOpen && !element.open) element.showModal();
+        if (!quoteOpen && element.open) element.close();
+    }, [quoteOpen]);
+
     const actions = (
         <>
-            <Button variant="outline" size="sm" onClick={() => window.print()}><Printer aria-hidden /> <span className="hidden sm:inline">Print</span></Button>
-            <Button variant="outline" size="sm" asChild>
-                <a href={scan.links.markdown}><Download aria-hidden /> <span className="hidden sm:inline">Download</span></a>
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => router.post(scan.links.again)} title="Check again"><RotateCw aria-hidden /> <span className="hidden md:inline">Check again</span></Button>
-            <Button size="sm" onClick={scrollToQuote}><Send aria-hidden /> Request a quote</Button>
+            <Button variant="outline" size="sm" onClick={() => window.print()} aria-label="Save PDF or print report"><Printer aria-hidden /> <span className="hidden sm:inline">Save PDF / Print</span></Button>
+            <Button variant="outline" size="sm" asChild><a href={scan.links.markdown} aria-label="Download Markdown report"><Download aria-hidden /> <span className="hidden sm:inline">Markdown</span></a></Button>
+            <Button variant="outline" size="sm" onClick={() => router.post(scan.links.again)} aria-label="Check again"><RotateCw aria-hidden /> <span className="hidden md:inline">Check again</span></Button>
+            <Button size="sm" onClick={() => openQuote()}><Send aria-hidden /> <span>Request a quote</span></Button>
         </>
     );
 
     return (
-        <Layout title={`Report for ${host}`} actions={actions}>
-            <dl className="mb-5 grid grid-cols-2 gap-4 rounded-lg border border-border bg-card px-4 py-3 md:grid-cols-4">
-                <Meta label="Website"><span className="font-mono">{host}</span></Meta>
-                <Meta label="Checked">{dateTime(crawl?.finished_at ?? scan.created_at)}</Meta>
-                <Meta label="Sample">{num(report.summary.pages_checked)} pages · limit {num(scan.max_pages)}</Meta>
-                <Meta label="Report">{report.basis?.complete ? 'Complete' : 'Partial'} · schema v{report.schema_version}</Meta>
-            </dl>
-
-            {newer && (
-                <div role="status" className="mb-4 rounded-md border border-sev-low/30 bg-sev-low-bg px-4 py-2.5 text-sm text-sev-low">
-                    A newer check of this site has finished since this one. The report below shows the latest results.
-                </div>
-            )}
-            {report.basis && !report.basis.complete && (
-                <div role="status" className="mb-4 rounded-md border border-sev-medium/30 bg-sev-medium-bg px-4 py-2.5 text-sm text-sev-medium">
-                    This check did not cover the whole site, so some problems may be missing. The Method box lists why.
-                </div>
-            )}
-
-            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
-                <div className="min-w-0 space-y-6">
-                    <ResultsPanel rows={panel} />
-                    <FollowUp items={items} quickWins={report.quick_wins} host={host} onQuote={quoteFor} />
-                </div>
-                <aside className="space-y-6">
-                    <Interpretation verdict={verdict} severityBar={severity_bar} share={report.summary.share_without_serious_issues} onQuote={scrollToQuote} />
-                    <TrendChart trend={report.trend} />
-                    <Method basis={report.basis} />
-                </aside>
+        <Layout title={`Report for ${host}`} actions={actions} reportNav={NAV} activeSection={section} onSectionChange={changeSection}>
+            <PrintReport scan={scan} report={report} verdict={verdict} host={host} newer={newer} />
+            <div className="report-screen">
+            <div className="report-heading">
+                <div><p className="report-kicker">Website report</p><h1>{host}</h1><p>Checked {dateTime(crawl?.finished_at ?? scan.created_at)} <span aria-hidden>·</span> {num(report.summary.pages_checked)} pages</p></div>
+                <span className="report-status">{report.basis?.complete ? 'Complete check' : 'Partial check'}</span>
             </div>
+            {newer && <div role="status" className="report-notice">A newer check of this site has finished. This report shows the latest results.</div>}
+            {report.basis && !report.basis.complete && <div role="status" className="report-notice">This check did not cover the whole site, so some problems may be missing. See “About this check” for details.</div>}
 
-            <div className="mt-6">
+            <ReportSection active={section === 'overview'} label="Overview">
+                <div className="overview-layout">
+                    <div className="overview-main">
+                        <div className="overview-title"><div><h2>Your overview</h2><p>The most important things to know about this check.</p></div></div>
+                        <div className="overview-stats">
+                            <div><span>Pages checked</span><strong>{num(report.summary.pages_checked)}</strong><small>of {num(scan.max_pages)} page limit</small></div>
+                            <div><span>Pages needing attention</span><strong>{num(report.summary.pages_with_serious_issues)}</strong><small>with serious issues</small></div>
+                            <div><span>Recommended fixes</span><strong>{num(items.length)}</strong><small>prioritised for your site</small></div>
+                        </div>
+                        <div className="overview-priorities"><div className="overview-priorities-heading"><div><h3>Where to start</h3><p>Review the fixes with the most potential impact.</p></div><button type="button" onClick={() => changeSection('fixes')}>View all <ArrowRight size={16} /></button></div>
+                            {items.length ? <ol>{items.slice(0, 3).map((item, index) => <li key={item.rule_id}><span className="priority-number">{index + 1}</span><div><strong>{item.title}</strong><small>{num(item.affected)} {item.affected === 1 ? 'page' : 'pages'} affected</small></div><button type="button" onClick={() => { setSelectedRule({ id: item.rule_id, at: Date.now() }); changeSection('fixes'); }} aria-label={`View details for ${item.title}`}><ArrowRight size={17} /></button></li>)}</ol> : <p className="overview-empty">No open issues were found in this check.</p>}
+                        </div>
+                        <ResultsPanel rows={panel} />
+                    </div>
+                    <aside className="overview-aside"><Interpretation verdict={verdict} severityBar={severity_bar} share={report.summary.share_without_serious_issues} onQuote={() => openQuote()} /><TrendChart trend={report.trend} /></aside>
+                </div>
+            </ReportSection>
+            <ReportSection active={section === 'fixes'} label="Recommended fixes">
+                <div className="section-heading"><h2>Recommended fixes</h2><p>Pick an issue to see what to do and why it matters.</p></div>
+                <FollowUp items={items} quickWins={report.quick_wins} host={host} onQuote={openQuote} selectedRule={selectedRule} />
+            </ReportSection>
+            <ReportSection active={section === 'details'} label="Explore the data">
+                <div className="section-heading"><h2>Explore the data</h2><p>Look closer at issues, pages, links, and changes.</p></div>
+                <DetailTabs report={report} changes={changes} facts={facts} glossary={glossary} host={host} />
+            </ReportSection>
+            <ReportSection active={section === 'method'} label="About this check">
+                <div className="section-heading"><h2>About this check</h2><p>Understand what was checked and the limits of the report.</p></div>
+                <div className="method-layout"><Method basis={report.basis} /><div className="method-note"><FileSearch size={22} /><h3>A foundation for better search</h3><p>This report highlights technical issues that may affect a website’s visibility. Search rankings also depend on content, relevance, and other factors.</p><a href="https://developers.google.com/search/docs/fundamentals/seo-starter-guide" target="_blank" rel="noreferrer">Read Google’s SEO guide <ArrowRight size={15} /></a></div></div>
+            </ReportSection>
+
+            <dialog ref={dialog} className="quote-dialog no-print" aria-label="Request a quote" onClose={() => setQuoteOpen(false)} onClick={(event) => { if (event.target === dialog.current) setQuoteOpen(false); }}>
+                <button type="button" className="quote-dialog-close" onClick={() => setQuoteOpen(false)} aria-label="Close quote form"><X size={20} /></button>
                 <QuoteCTA scan={scan} host={host} verdict={verdict} summary={report.summary} items={items} preselect={preselect} />
+            </dialog>
             </div>
-
-            <DetailTabs report={report} changes={changes} facts={facts} glossary={glossary} host={host} />
-            <QuoteBar count={items.length} />
-            <div className="h-16 lg:hidden no-print" aria-hidden />
         </Layout>
     );
 }

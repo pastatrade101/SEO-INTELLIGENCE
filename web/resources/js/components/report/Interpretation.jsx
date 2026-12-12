@@ -18,7 +18,7 @@ export default function Interpretation({ verdict, severityBar, share, onQuote })
     return (
         <Card className={cn('p-5', tone[verdict.class])}>
             <p className="label-caps text-muted-foreground">Interpretation</p>
-            <h1 className={cn('mt-1 text-3xl font-semibold tracking-tight', word[verdict.class])}>{verdict.word}</h1>
+            <h2 className={cn('mt-1 text-3xl font-semibold tracking-tight', word[verdict.class])}>{verdict.word}</h2>
             <ul className="mt-3 space-y-1.5 text-sm">
                 {verdict.lines.map((l) => <li key={l}>{l}</li>)}
             </ul>

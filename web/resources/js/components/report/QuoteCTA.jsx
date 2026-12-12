@@ -22,7 +22,7 @@ function urgency(summary) {
     const serious = o.critical + o.high;
     const parts = [];
     if (summary.pages_with_serious_issues > 0) {
-        parts.push(`${num(summary.pages_with_serious_issues)} of your ${plural(summary.pages_checked, 'page', 'pages')} have a problem serious enough to cost you visitors.`);
+        parts.push(`${num(summary.pages_with_serious_issues)} of your ${plural(summary.pages_checked, 'page', 'pages')} have a serious issue to review.`);
     } else if (serious === 0 && o.medium + o.low > 0) {
         parts.push(`${plural(o.medium + o.low, 'smaller issue is', 'smaller issues are')} holding your pages back.`);
     }
@@ -45,11 +45,12 @@ export default function QuoteCTA({ scan, host, verdict, summary, items, preselec
 
     // "Get a quote for this fix" in the fix list narrows the form to one issue.
     useEffect(() => {
-        if (preselect?.ruleId) setPicked(new Set([preselect.ruleId]));
-    }, [preselect]);
+        setPicked(new Set(preselect?.ruleId ? [preselect.ruleId] : top.map((item) => item.rule_id)));
+    }, [preselect, top]);
 
     const form = useForm({ name: '', email: '', phone: '', message: '', company_site: '' });
     const chosen = items.filter((i) => picked.has(i.rule_id));
+    const displayed = [...top, ...chosen.filter((item) => !top.some((entry) => entry.rule_id === item.rule_id))];
 
     const submit = (e) => {
         e.preventDefault();
@@ -96,19 +97,22 @@ export default function QuoteCTA({ scan, host, verdict, summary, items, preselec
             <div className="bg-primary px-5 py-4 text-primary-foreground">
                 <p className="label-caps opacity-80">Free quote · No obligation</p>
                 <h2 id="quote-title" className="mt-1 text-xl font-semibold tracking-tight sm:text-2xl">
-                    {items.length > 0 ? `Get ${items.length === 1 ? 'this problem' : `these ${items.length} problems`} fixed on ${host}` : `Keep ${host} healthy`}
+                    {items.length > 0 ? 'Get help improving your website' : 'Keep your website healthy'}
+                    <span className="quote-host">{host}</span>
                 </h2>
                 {line && <p className="mt-1 text-sm opacity-90">{line}</p>}
             </div>
 
-            <div className="grid gap-6 p-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-                <fieldset>
-                    <legend className="label-caps text-muted-foreground">What you want fixed</legend>
+            <div className="quote-content grid grid-cols-1 gap-6 p-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+                <details className="quote-issues lg:order-first">
+                    <summary className="cursor-pointer text-sm font-semibold text-primary">Choose issues for your quote <span className="text-muted-foreground font-normal">({chosen.length} selected)</span></summary>
+                    <fieldset className="mt-3">
+                    <legend className="sr-only">What you want fixed</legend>
                     {top.length === 0 ? (
                         <p className="mt-2 text-sm text-muted-foreground">No problems were found. Ask {who} about keeping it that way as the site grows.</p>
                     ) : (
                         <ul className="mt-2 space-y-2">
-                            {top.map((it) => {
+                            {displayed.map((it) => {
                                 const on = picked.has(it.rule_id);
                                 const g = gain(it.category);
                                 return (
@@ -137,13 +141,15 @@ export default function QuoteCTA({ scan, host, verdict, summary, items, preselec
                             })}
                         </ul>
                     )}
-                    {items.length > top.length && (
-                        <p className="mt-2 text-xs text-muted-foreground">The other {items.length - top.length} are in the report the quote will look at.</p>
+                    {items.length > displayed.length && (
+                        <p className="mt-2 text-xs text-muted-foreground">The other {items.length - displayed.length} are in the report the quote will look at.</p>
                     )}
-                </fieldset>
+                    </fieldset>
+                </details>
 
-                <form onSubmit={submit} noValidate className="space-y-3">
+                <form onSubmit={submit} noValidate className="order-first space-y-3 lg:order-none">
                     <p className="text-sm">Ask {who} for a quote. Your report goes with the request, so you don't need to explain anything.</p>
+                    {chosen.length > 0 && <p className="text-xs text-muted-foreground">{chosen.length} {chosen.length === 1 ? 'issue' : 'issues'} selected for your quote. You can change your selection in the issue list.</p>}
                     <div>
                         <label htmlFor="quote-name" className="text-sm font-medium">Your name</label>
                         <Input id="quote-name" autoComplete="name" value={form.data.name} onChange={(e) => form.setData('name', e.target.value)}
