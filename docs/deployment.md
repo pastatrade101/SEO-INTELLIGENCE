@@ -33,7 +33,7 @@ The API refuses to start as a superuser or `BYPASSRLS` role. The worker and sche
 Branch `claude/seo-production-hardening`. Not yet merged or deployed. Steps for whoever deploys it:
 
 1. **Back up the database first** (see Backups below).
-2. **Migration:** `20261215000001_evidence_and_verification.sql` adds `crawl_pages.sitemap_url`, `crawl_pages.observations` (jsonb) and `findings.times_seen`. It only adds columns with defaults, so existing rows stay valid. With Docker Compose the one-shot `migrate` service applies it; without Docker run `seo-cli migrate` as the owner role before restarting the services.
+2. **Migration:** `20261215000001_evidence_and_verification.sql` adds `crawl_pages.sitemap_url`, `crawl_pages.observations` (jsonb) and `findings.times_seen`. It only adds columns (two nullable, one with a default), so existing rows stay valid. With Docker Compose the one-shot `migrate` service applies it; without Docker run `seo-cli migrate` as the owner role before restarting the services.
 3. **Engine:** rebuild the image and restart `api`, `worker` and `scheduler` together, so the worker writes the new columns and the API reads them.
 4. **Crawler settings** (optional, per crawl settings): `max_retries` (0-5, default 2), `retry_backoff_ms` (100-30 000, default 2 000), `request_timeout_ms` (1 000-60 000; unset keeps the fetcher default). The defaults suit most sites. Keep retries low on fragile sites.
 5. **Web app (`web/`):** add to `.env` (examples in `web/.env.example`):
