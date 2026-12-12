@@ -545,7 +545,7 @@ pub fn rank_actions(items: &mut [ActionItem]) {
         let mut reason = why.join(" · ");
         if let Some(dep) = &i.depends_on {
             reason.push_str(&format!(
-                ". {} of {} occurrence(s) share a root cause with `{dep}`: fix that first",
+                ". {} of {} occurrence(s) share a root cause with the {dep} findings: fix those first",
                 i.dependent, i.affected
             ));
         }
@@ -856,6 +856,6 @@ mod tests {
         rank_actions(&mut plan);
         assert!(plan[0]
             .priority_reason
-            .contains("90 of 104 occurrence(s) share a root cause with `http.server_error`"));
+            .contains("90 of 104 occurrence(s) share a root cause with the http.server_error findings"));
     }
 }

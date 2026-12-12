@@ -134,6 +134,23 @@ pub async fn pages_with_serious_findings(
     .await?)
 }
 
+/// Pages of this crawl with at least one open finding of any severity.
+pub async fn pages_with_open_findings(
+    tx: &mut TenantTx,
+    website_id: Uuid,
+    crawl_id: Uuid,
+) -> DbResult<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(DISTINCT cp.page_id) FROM crawl_pages cp
+         JOIN findings f ON f.page_id = cp.page_id AND f.website_id = $1
+         WHERE cp.crawl_id = $2 AND cp.state = 'done' AND f.status = 'open'",
+    )
+    .bind(website_id)
+    .bind(crawl_id)
+    .fetch_one(tx.conn())
+    .await?)
+}
+
 /// Pages of this crawl that were fetched (done), for the share above.
 pub async fn pages_done(tx: &mut TenantTx, crawl_id: Uuid) -> DbResult<i64> {
     Ok(sqlx::query_scalar(

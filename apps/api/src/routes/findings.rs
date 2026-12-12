@@ -321,11 +321,15 @@ async fn update_opportunity(
 
 #[derive(Deserialize, IntoParams)]
 pub struct FullReportQuery {
-    /// `json` (default), `html` (self-contained, printable) or `markdown`.
+    /// `json` (default), `html` (self-contained, printable), `markdown` or
+    /// `pdf` (A4, always sent as a file download).
     pub format: Option<String>,
     /// html/markdown: send as a file download.
     #[serde(default)]
     pub download: bool,
+    /// UTC offset used to print times, such as `+03:00` or `-05:30`.
+    /// Defaults to UTC. Stored data stays in UTC.
+    pub tz: Option<String>,
 }
 
 /// Locks the HTML report down: no scripts, no remote loads, no forms, no
@@ -340,7 +344,8 @@ const REPORT_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src
 /// Built from stored data only; generating it fetches nothing.
 #[utoipa::path(get, path = "/api/v1/orgs/{org_id}/websites/{website_id}/report/full", tag = "findings",
     security(("session" = [])), params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path), FullReportQuery),
-    responses((status = 200, body = seo_report::SiteReport, description = "JSON, or text/html / text/markdown per `format`"),
+    responses((status = 200, body = seo_report::SiteReport, description = "JSON, or text/html / text/markdown / application/pdf per `format`"),
+              (status = 400, description = "Unknown format or invalid `tz`"),
               (status = 404)))]
 async fn full_report(
     State(s): State<AppState>,
@@ -353,13 +358,20 @@ async fn full_report(
     let Path((_, website_id)) = path;
     a.require(Permission::ProjectsRead)?;
     let format = q.format.as_deref().unwrap_or("json");
-    if !matches!(format, "json" | "html" | "markdown") {
+    if !matches!(format, "json" | "html" | "markdown" | "pdf") {
         return Err(ApiError::BadRequest(
-            "format must be json, html or markdown".into(),
+            "format must be json, html, markdown or pdf".into(),
         ));
     }
+    let zone = match q.tz.as_deref() {
+        None | Some("") => seo_report::DisplayZone::default(),
+        Some(t) => seo_report::DisplayZone::parse(t).ok_or_else(|| {
+            ApiError::BadRequest("tz must be a UTC offset such as +03:00".into())
+        })?,
+    };
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
-    let report = seo_report::generate(&mut tx, website_id, chrono::Utc::now()).await?;
+    let mut report = seo_report::generate(&mut tx, website_id, chrono::Utc::now()).await?;
+    report.timezone = zone;
     drop(tx);
     let file = |ext: &str| {
         let domain: String = report
@@ -393,6 +405,17 @@ async fn full_report(
                 if let Ok(v) = file("html").parse() {
                     res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
                 }
+            }
+            res
+        }
+        "pdf" => {
+            let mut res = (
+                [(header::CONTENT_TYPE, "application/pdf")],
+                seo_report::pdf::render(&report),
+            )
+                .into_response();
+            if let Ok(v) = file("pdf").parse() {
+                res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
             }
             res
         }

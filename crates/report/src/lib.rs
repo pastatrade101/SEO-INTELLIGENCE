@@ -11,6 +11,8 @@
 
 pub mod html;
 pub mod markdown;
+pub mod pdf;
+mod pdf_metrics;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use seo_db::crawls::{self, Crawl};
@@ -33,13 +35,27 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub struct SiteReport {
     pub schema_version: u32,
     pub generated_at: DateTime<Utc>,
+    /// Time zone used for the times printed in HTML, Markdown and PDF
+    /// renderings. JSON timestamps are always UTC (RFC 3339).
+    pub timezone: DisplayZone,
     pub website: WebsiteInfo,
     pub basis: Basis,
     pub summary: Summary,
     pub coverage: Option<Coverage>,
     pub findings: FindingsSection,
-    /// Fixes ranked by value for effort (highest first, at most 15).
+    /// The first 15 issue groups of the ranked plan: availability and
+    /// indexing blockers first, then crawl/index correctness, on-page
+    /// content and enhancements (see each item's `priority_reason`).
     pub action_plan: Vec<ActionItem>,
+    /// Number of issue groups (rules with open findings) in the full plan.
+    pub action_plan_total: usize,
+    /// Every open issue group, ranked, with up to five example URLs each.
+    /// The complete per-URL list is the findings endpoint filtered by
+    /// `rule_id`.
+    pub all_issue_groups: Vec<ActionItem>,
+    /// Changes to the crawl setup that would make the next report more
+    /// complete. These are tool settings, not website fixes.
+    pub tool_configuration: Vec<String>,
     /// Low-effort fixes of medium severity or higher (at most 5).
     pub quick_wins: Vec<ActionItem>,
     /// Findings opened, resolved or regressed by the latest analysed crawl.
@@ -130,6 +146,96 @@ async fn search_section(tx: &mut TenantTx, website_id: Uuid) -> DbResult<Option<
     }))
 }
 
+/// A fixed UTC offset for display. The report has no time-zone database, so
+/// the caller passes the offset in effect (for example `+03:00`).
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq, Eq)]
+pub struct DisplayZone {
+    /// "UTC" or "UTC+03:00".
+    pub label: String,
+    pub offset_minutes: i32,
+}
+
+impl Default for DisplayZone {
+    fn default() -> Self {
+        Self {
+            label: "UTC".into(),
+            offset_minutes: 0,
+        }
+    }
+}
+
+impl DisplayZone {
+    /// Parses `+03:00`, `-0530`, `+3` or `UTC`. Offsets beyond ±14 h are
+    /// rejected.
+    pub fn parse(s: &str) -> Option<Self> {
+        let t = s.trim();
+        let t = t.strip_prefix("UTC").unwrap_or(t);
+        if t.is_empty() || t == "Z" {
+            return Some(Self::default());
+        }
+        let (sign, rest) = match t.as_bytes().first()? {
+            b'+' => (1, &t[1..]),
+            b'-' => (-1, &t[1..]),
+            _ => return None,
+        };
+        let digits: String = rest.chars().filter(|c| *c != ':').collect();
+        if digits.is_empty() || digits.len() > 4 || !digits.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let (h, m) = if digits.len() <= 2 {
+            (digits.parse::<i32>().ok()?, 0)
+        } else {
+            let (a, b) = digits.split_at(digits.len() - 2);
+            (a.parse::<i32>().ok()?, b.parse::<i32>().ok()?)
+        };
+        if h > 14 || m > 59 || h * 60 + m > 14 * 60 {
+            return None;
+        }
+        let offset = sign * (h * 60 + m);
+        if offset == 0 {
+            return Some(Self::default());
+        }
+        Some(Self {
+            label: format!("UTC{}{:02}:{:02}", if sign > 0 { '+' } else { '-' }, h, m),
+            offset_minutes: offset,
+        })
+    }
+
+    /// `2026-12-12 21:04 UTC+03:00`.
+    pub fn format(&self, t: DateTime<Utc>) -> String {
+        let local = t + chrono::Duration::minutes(i64::from(self.offset_minutes));
+        format!("{} {}", local.format("%Y-%m-%d %H:%M"), self.label)
+    }
+}
+
+/// What the crawler did, from the crawl's own counters. A counter that the
+/// crawl did not record (older crawls) is `None`, never 0.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CrawlActivity {
+    /// URLs found in links, sitemaps and redirects.
+    pub urls_discovered: i64,
+    /// URLs the crawler requested (answered or failed).
+    pub urls_requested: i64,
+    /// Requests that got an HTTP response (any status).
+    pub responses_received: i64,
+    /// Requests that got no usable response (timeout, DNS, connection).
+    pub requests_failed: i64,
+    /// HTML pages with a 2xx response that were analysed.
+    pub html_pages_analysed: i64,
+    /// URLs not requested: robots.txt rules, out of scope, crawl traps.
+    pub urls_skipped: i64,
+    /// Extra attempts made after a 429, 5xx, timeout or connection error.
+    pub retries: Option<i64>,
+    /// 429 or 503 answers that made the crawler slow down.
+    pub throttled_responses: Option<i64>,
+    /// URLs that failed first and then answered on a retry.
+    pub recovered_after_retry: Option<i64>,
+    /// How many times each failing URL could be retried.
+    pub max_retries: Option<i64>,
+    /// `raw_html`: pages were analysed as served, without running scripts.
+    pub rendering: String,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct WebsiteInfo {
     pub id: Uuid,
@@ -146,6 +252,7 @@ pub struct Basis {
     pub complete: bool,
     /// What the reader should keep in mind when reading the numbers.
     pub limitations: Vec<String>,
+    pub crawl_activity: Option<CrawlActivity>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -213,14 +320,24 @@ pub struct ChangeCounts {
 pub struct Summary {
     /// Plain-language overview, derived only from the numbers below.
     pub headline: String,
-    /// HTML pages fetched successfully in the latest analysed crawl.
+    /// URLs that answered with any HTTP status in the latest analysed crawl
+    /// (pages that failed with a 5xx count here too).
     pub pages_checked: i64,
     /// Of those, pages with at least one open critical or high finding.
     pub pages_with_serious_issues: i64,
+    /// Of those, pages with at least one open finding of any severity.
+    pub pages_with_any_issue: i64,
     /// Share of checked pages with no open critical or high finding (0-1).
     /// A transparent ratio, not a score: it says nothing about rankings.
     pub share_without_serious_issues: Option<f64>,
+    /// Open findings (occurrences), by severity. One page can carry several
+    /// findings, so this is not a page count.
     pub open_findings: SeverityTotals,
+    /// Kinds of issue (rules) with open findings.
+    pub issue_groups: usize,
+    /// True when no earlier crawl was analysed: this crawl is the baseline,
+    /// so nothing can be reported as fixed, new or recurring yet.
+    pub baseline: bool,
     pub changes_since_previous_crawl: ChangeCounts,
     pub active_incidents: i64,
 }
@@ -320,7 +437,7 @@ pub async fn generate(
     let history = q::crawl_history(tx, website_id, 12).await?;
     let search = search_section(tx, website_id).await?;
 
-    let (coverage, changes, change_counts, pages_checked, serious_pages, top_pages) = match &crawl {
+    let (coverage, changes, change_counts, pages_checked, serious_pages, any_issue_pages, top_pages) = match &crawl {
         Some(c) => {
             let cov = Coverage {
                 status_classes: q::status_classes(tx, c.id).await?,
@@ -331,12 +448,13 @@ pub async fn generate(
             };
             let changes = q::crawl_changes(tx, c.id, 50).await?;
             let counts = change_counts(&q::crawl_change_counts(tx, c.id).await?);
-            let checked = cov.counts.html_ok;
+            let checked = q::pages_done(tx, c.id).await?;
             let serious = q::pages_with_serious_findings(tx, website_id, c.id).await?;
+            let any = q::pages_with_open_findings(tx, website_id, c.id).await?;
             let top = q::top_pages(tx, c.id, 10).await?;
-            (Some(cov), changes, counts, checked, serious, top)
+            (Some(cov), changes, counts, checked, serious, any, top)
         }
-        None => (None, vec![], ChangeCounts::default(), 0, 0, vec![]),
+        None => (None, vec![], ChangeCounts::default(), 0, 0, 0, vec![]),
     };
 
     Ok(assemble(Parts {
@@ -361,6 +479,7 @@ pub async fn generate(
         change_counts,
         pages_checked,
         serious_pages,
+        any_issue_pages,
         top_pages,
         search,
     }))
@@ -385,6 +504,7 @@ pub struct Parts {
     pub change_counts: ChangeCounts,
     pub pages_checked: i64,
     pub serious_pages: i64,
+    pub any_issue_pages: i64,
     pub top_pages: Vec<ImportantPage>,
     pub search: Option<SearchSection>,
 }
@@ -502,6 +622,12 @@ pub fn assemble(mut p: Parts) -> SiteReport {
         pages_changed: c.pages_changed,
     });
     let complete = p.crawl.as_ref().is_some_and(|c| c.stop_reason.is_none());
+    let analysed_crawls = p.history.iter().filter(|h| h.analysis.is_some()).count();
+    let baseline = p.crawl.is_some() && analysed_crawls <= 1;
+    let activity = p
+        .crawl
+        .as_ref()
+        .map(|c| crawl_activity(c, p.coverage.as_ref().map(|x| x.counts.html_ok)));
 
     let summary = Summary {
         headline: headline(
@@ -509,13 +635,16 @@ pub fn assemble(mut p: Parts) -> SiteReport {
             &open,
             p.pages_checked,
             p.serious_pages,
-            &p.change_counts,
+            if baseline { None } else { Some(&p.change_counts) },
             active_incidents,
         ),
         pages_checked: p.pages_checked,
         pages_with_serious_issues: p.serious_pages,
+        pages_with_any_issue: p.any_issue_pages,
         share_without_serious_issues: share,
         open_findings: open,
+        issue_groups: p.plan.len(),
+        baseline,
         changes_since_previous_crawl: p.change_counts,
         active_incidents,
     };
@@ -553,11 +682,14 @@ pub fn assemble(mut p: Parts) -> SiteReport {
     SiteReport {
         schema_version: SCHEMA_VERSION,
         generated_at: p.now,
+        timezone: DisplayZone::default(),
+        tool_configuration: tool_configuration(p.crawl.as_ref(), p.search.is_some()),
         basis: Basis {
             statement: basis_statement(p.crawl.as_ref()),
             crawl: crawl_info,
             complete,
             limitations: limitations(p.crawl.as_ref()),
+            crawl_activity: activity,
         },
         website: p.website,
         summary,
@@ -569,6 +701,8 @@ pub fn assemble(mut p: Parts) -> SiteReport {
             by_status: p.by_status,
         },
         action_plan: p.plan.iter().take(15).cloned().collect(),
+        action_plan_total: p.plan.len(),
+        all_issue_groups: p.plan.clone(),
         quick_wins,
         changes: p.changes,
         worst_pages: p.worst_pages,
@@ -593,6 +727,86 @@ fn rule_title(i: &ActionItem) -> String {
     i.title.clone()
 }
 
+/// How many ranked issues the PDF and HTML reports show in full before
+/// pointing at the appendix.
+pub const TOP_ACTIONS: usize = 10;
+
+/// How the action plan is ordered, in words the reader can check.
+pub const PRIORITY_ORDER: &str = "Order: availability and indexing blockers first (server errors, pages that \
+     cannot be fetched, robots.txt), then crawling and indexing correctness (broken links, sitemaps, canonicals), \
+     then on-page content, then enhancements, security hardening and heuristics. Within a group: severity, then the \
+     engine's confidence, then pages affected. Effort only breaks ties, so a quick fix never jumps ahead of an \
+     outage. Findings the engine is unsure about move down one group.";
+
+impl CrawlActivity {
+    /// Label and value rows, in the order every report prints them. A
+    /// counter the crawl did not record reads "not recorded for this crawl".
+    pub fn rows(&self) -> Vec<(&'static str, String)> {
+        let opt = |v: Option<i64>| {
+            v.map(|n| n.to_string())
+                .unwrap_or_else(|| "not recorded for this crawl".into())
+        };
+        vec![
+            ("URLs discovered", self.urls_discovered.to_string()),
+            ("URLs requested", self.urls_requested.to_string()),
+            ("Answered (any HTTP status)", self.responses_received.to_string()),
+            ("No usable answer (timeout, DNS, connection)", self.requests_failed.to_string()),
+            ("HTML pages analysed (2xx)", self.html_pages_analysed.to_string()),
+            ("Not requested (robots.txt, scope, crawl traps)", self.urls_skipped.to_string()),
+            ("Retries made", opt(self.retries)),
+            ("Recovered on retry", opt(self.recovered_after_retry)),
+            ("Slow-down answers (429/503)", opt(self.throttled_responses)),
+            (
+                "Rendering",
+                if self.rendering == "raw_html" {
+                    "Raw HTML only, no JavaScript run".into()
+                } else {
+                    self.rendering.clone()
+                },
+            ),
+        ]
+    }
+}
+
+impl SiteReport {
+    /// The basis statement with the crawl time printed in the report's zone.
+    pub fn statement_in_zone(&self) -> String {
+        let mut statement = self.basis.statement.clone();
+        if let Some(f) = self.basis.crawl.as_ref().and_then(|c| c.finished_at) {
+            statement = statement.replace(
+                &f.format("%Y-%m-%d %H:%M UTC").to_string(),
+                &self.timezone.format(f),
+            );
+        }
+        statement
+    }
+}
+
+/// "55 pages (61 findings)", or "1 site-wide finding".
+pub fn scope_text(i: &ActionItem) -> String {
+    let mut s = if i.affected_pages > 0 {
+        plural(i.affected_pages, "page", "pages")
+    } else {
+        plural(i.affected, "site-wide finding", "site-wide findings")
+    };
+    if i.affected_pages > 0 && i.affected != i.affected_pages {
+        s.push_str(&format!(" ({} findings)", i.affected));
+    }
+    s
+}
+
+/// The shared root cause sentence, when most of an issue's findings point
+/// at URLs that fail with another issue.
+pub fn root_cause_text(i: &ActionItem) -> Option<String> {
+    let dep = i.depends_on.as_deref()?;
+    Some(format!(
+        "{} of {} findings point at URLs that fail with \"{}\". Fix that first; many of these may clear with it.",
+        i.dependent,
+        i.affected,
+        seo_audit::rules::rule_name(dep).unwrap_or(dep)
+    ))
+}
+
 fn plural(n: i64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -602,7 +816,7 @@ pub fn headline(
     open: &SeverityTotals,
     checked: i64,
     serious_pages: i64,
-    changes: &ChangeCounts,
+    changes: Option<&ChangeCounts>,
     active_incidents: i64,
 ) -> String {
     if !analysed {
@@ -641,11 +855,16 @@ pub fn headline(
         ));
     }
     let mut s = parts.join("; ") + ".";
-    if changes.opened + changes.resolved + changes.regressed > 0 {
-        s.push_str(&format!(
+    match changes {
+        None => s.push_str(
+            " This is the first analysed crawl, so it is the baseline: later crawls will show what was fixed, \
+             what is new and what keeps coming back.",
+        ),
+        Some(c) if c.opened + c.resolved + c.regressed > 0 => s.push_str(&format!(
             " Since the previous crawl: {} new, {} confirmed fixed, {} came back.",
-            changes.opened, changes.resolved, changes.regressed
-        ));
+            c.opened, c.resolved, c.regressed
+        )),
+        Some(_) => s.push_str(" Nothing changed since the previous crawl."),
     }
     if active_incidents > 0 {
         s.push_str(&format!(
@@ -707,7 +926,24 @@ pub fn limitations(crawl: Option<&Crawl>) -> Vec<String> {
         ));
     }
     l.push(
-        "Pages were analysed as served, without running JavaScript; content added by scripts is not seen."
+        "Pages were analysed as served (raw HTML), without running JavaScript. Content added by scripts is \
+         not seen; findings on pages that look script-built are marked with lower confidence and need a check \
+         in a browser."
+            .into(),
+    );
+    l.push(
+        "\"Not indexable in this crawl\" describes what the crawler saw. It is not Google's index status, which \
+         only Search Console can confirm."
+            .into(),
+    );
+    l.push(
+        "Server errors and timeouts are what the crawler met at crawl time, retried a few times within the \
+         crawl. One crawl cannot show whether a problem is persistent; the same error in two or more crawls can."
+            .into(),
+    );
+    l.push(
+        "Response times are measured by the crawler for the raw HTML only. They are not Core Web Vitals and \
+         not real-user (field) data, which this report does not have."
             .into(),
     );
     l.push(
@@ -715,6 +951,68 @@ pub fn limitations(crawl: Option<&Crawl>) -> Vec<String> {
             .into(),
     );
     l
+}
+
+fn stat(stats: &Value, key: &str) -> Option<i64> {
+    stats.get(key).and_then(Value::as_i64)
+}
+
+pub fn crawl_activity(c: &Crawl, html_ok: Option<i64>) -> CrawlActivity {
+    let crawled = i64::from(c.pages_crawled);
+    let failed = i64::from(c.pages_failed);
+    CrawlActivity {
+        urls_discovered: i64::from(c.pages_discovered),
+        urls_requested: crawled + failed,
+        responses_received: crawled,
+        requests_failed: failed,
+        html_pages_analysed: html_ok.unwrap_or(0),
+        urls_skipped: i64::from(c.pages_skipped),
+        retries: stat(&c.stats, "retries"),
+        throttled_responses: stat(&c.stats, "throttled_responses"),
+        recovered_after_retry: stat(&c.stats, "recovered_after_retry"),
+        max_retries: stat(&c.stats, "max_retries"),
+        rendering: c
+            .stats
+            .get("rendering")
+            .and_then(Value::as_str)
+            .unwrap_or("raw_html")
+            .to_string(),
+    }
+}
+
+/// Settings of the crawl itself (not website fixes) that limited this report.
+pub fn tool_configuration(crawl: Option<&Crawl>, search_connected: bool) -> Vec<String> {
+    let mut t = Vec::new();
+    let Some(c) = crawl else {
+        return t;
+    };
+    if c.stop_reason.as_deref() == Some("page_budget") {
+        t.push("Raise the page limit (max_pages) so the next crawl covers the whole site.".into());
+    }
+    if c.config.get("check_external_links").and_then(Value::as_bool) == Some(false) {
+        t.push("Turn on check_external_links to check links to other websites.".into());
+    }
+    if stat(&c.stats, "max_retries") == Some(0) {
+        t.push(
+            "Retries are off (max_retries = 0), so a single slow or failed answer is reported as is. \
+             Set max_retries to 2 to tell one-off errors from reproducible ones."
+                .into(),
+        );
+    }
+    if stat(&c.stats, "throttled_responses").unwrap_or(0) > 0 {
+        t.push(
+            "The site asked the crawler to slow down (HTTP 429 or 503). Lower the crawl speed \
+             (requests per second) for the next crawl."
+                .into(),
+        );
+    }
+    if !search_connected {
+        t.push(
+            "Connect Google Search Console to see Google's own indexing and search data next to these findings."
+                .into(),
+        );
+    }
+    t
 }
 
 #[cfg(test)]
@@ -729,7 +1027,7 @@ mod tests {
             &SeverityTotals::default(),
             0,
             0,
-            &ChangeCounts::default(),
+            None,
             0,
         );
         assert!(h.starts_with("No crawl"));
@@ -749,11 +1047,11 @@ mod tests {
             &open,
             40,
             5,
-            &ChangeCounts {
+            Some(&ChangeCounts {
                 opened: 2,
                 resolved: 6,
                 regressed: 1,
-            },
+            }),
             1,
         );
         assert_eq!(
@@ -771,12 +1069,41 @@ mod tests {
             &SeverityTotals::default(),
             1,
             0,
-            &ChangeCounts::default(),
+            Some(&ChangeCounts::default()),
             0,
         );
         assert_eq!(
             h,
-            "No critical or high-severity issues are open across the 1 page checked."
+            "No critical or high-severity issues are open across the 1 page checked. Nothing changed since \
+             the previous crawl."
+        );
+    }
+
+    #[test]
+    fn first_crawl_is_a_baseline() {
+        let open = SeverityTotals {
+            high: 2,
+            ..Default::default()
+        };
+        let h = headline(true, &open, 10, 2, None, 0);
+        assert!(h.contains("first analysed crawl, so it is the baseline"), "{h}");
+        assert!(!h.contains("Since the previous crawl"), "{h}");
+    }
+
+    #[test]
+    fn display_zone_parsing() {
+        assert_eq!(DisplayZone::parse("+03:00").unwrap().offset_minutes, 180);
+        assert_eq!(DisplayZone::parse("+03:00").unwrap().label, "UTC+03:00");
+        assert_eq!(DisplayZone::parse("-0530").unwrap().offset_minutes, -330);
+        assert_eq!(DisplayZone::parse("UTC").unwrap(), DisplayZone::default());
+        assert!(DisplayZone::parse("+15:00").is_none());
+        assert!(DisplayZone::parse("Africa/Dar_es_Salaam").is_none());
+        let t = chrono::DateTime::parse_from_rfc3339("2026-12-12T18:04:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            DisplayZone::parse("+3").unwrap().format(t),
+            "2026-12-12 21:04 UTC+03:00"
         );
     }
 

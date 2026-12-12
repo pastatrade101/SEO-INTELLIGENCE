@@ -29,22 +29,13 @@ fn link(url: &str) -> String {
         format!(
             "<a href=\"{}\" rel=\"noopener noreferrer nofollow\" target=\"_blank\">{}</a>",
             escape(url),
-            escape(&shorten(url, 90))
+            escape(url)
         )
     } else {
         escape(url)
     }
 }
 
-fn shorten(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut t: String = s.chars().take(max - 1).collect();
-        t.push('…');
-        t
-    }
-}
 
 fn badge(sev: &str) -> String {
     let class = match sev {
@@ -54,8 +45,12 @@ fn badge(sev: &str) -> String {
     format!("<span class=\"sev {class}\">{}</span>", escape(sev))
 }
 
-fn pct(x: f64) -> String {
-    format!("{:.0}%", x * 100.0)
+
+fn sev_text(t: &SeverityTotals) -> String {
+    format!(
+        "{} critical, {} high, {} medium, {} low, {} info",
+        t.critical, t.high, t.medium, t.low, t.info
+    )
 }
 
 fn sev_row(t: &SeverityTotals) -> String {
@@ -84,7 +79,10 @@ th{background:#f5f7fa;font-weight:600}td.n,th.n{text-align:right}\
 .bar span{display:block;height:10px;border-radius:3px;background:#3b5bdb}\
 .rec{margin:4px 0 0}.box{border:1px solid #e6e9ef;border-radius:8px;padding:12px 16px;margin:10px 0}\
 a{color:#3b5bdb;word-break:break-all}ul{padding-left:20px}\
-@media print{body{padding:0}a{color:#1d2433;text-decoration:none}h2{break-after:avoid}.box,tr{break-inside:avoid}}";
+.facts td:first-child{color:#5d6678;width:34%}.note{background:#fff8e6;border-left:4px solid #f59f00;padding:10px 14px;border-radius:4px}\
+@page{size:A4;margin:0}\
+@media print{body{max-width:none;padding:0}main{padding:16mm 14mm;box-decoration-break:clone;-webkit-box-decoration-break:clone}\
+a{color:#1d2433;text-decoration:none;overflow-wrap:anywhere}h2,h3{break-after:avoid}.box,tr,.card,li{break-inside:avoid}.cards{break-inside:avoid}}";
 
 pub fn render(r: &SiteReport) -> String {
     let mut h = String::with_capacity(64 * 1024);
@@ -93,16 +91,31 @@ pub fn render(r: &SiteReport) -> String {
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <meta name=\"robots\" content=\"noindex,nofollow\">\
-         <title>SEO report: {}</title><style>{STYLE}</style></head><body>",
+         <title>SEO report: {}</title><style>{STYLE}</style></head><body><main>",
         escape(&r.website.primary_domain)
     );
+    let z = &r.timezone;
     let _ = write!(
         h,
         "<h1>Technical SEO report: {}</h1><p class=\"muted\">{} · generated {}</p>",
         escape(&r.website.name),
         escape(&r.website.primary_domain),
-        r.generated_at.format("%Y-%m-%d %H:%M UTC")
+        escape(&z.format(r.generated_at))
     );
+    if let Some(c) = &r.basis.crawl {
+        h.push_str("<table class=\"facts small\">");
+        let _ = write!(h, "<tr><td>Start URL</td><td>{}</td></tr>", link(&c.start_url));
+        if let Some(f) = c.finished_at {
+            let _ = write!(h, "<tr><td>Crawl finished</td><td>{}</td></tr>", escape(&z.format(f)));
+        }
+        if let Some(d) = c.duration_seconds {
+            let _ = write!(h, "<tr><td>Crawl duration</td><td>{d} s</td></tr>");
+        }
+        h.push_str(
+            "<tr><td>Method</td><td>Raw HTML as the server sends it (no JavaScript run), following links and \
+             sitemaps within the website and respecting robots.txt. Failing URLs were retried within the crawl.</td></tr></table>",
+        );
+    }
     let _ = write!(
         h,
         "<p class=\"headline\">{}</p>",
@@ -114,88 +127,130 @@ pub fn render(r: &SiteReport) -> String {
     let _ = write!(
         h,
         "<div class=\"cards\">\
-         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">pages checked</div></div>\
-         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">without critical or high issues</div></div>\
-         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">critical + high open</div></div>\
-         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">confirmed fixed last crawl</div></div>\
-         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">open incidents</div></div></div>",
+         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">pages checked (URLs that answered in this crawl)</div></div>\
+         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">pages with serious issues (critical or high)</div></div>\
+         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">pages with any open issue</div></div>\
+         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">open findings across {} kinds of issue</div></div>\
+         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">open incidents</div></div></div>\
+         <p class=\"muted small\">Open findings by severity: {}. A page can have several findings, so findings and pages \
+         are counted separately and never added together.</p>",
         s.pages_checked,
-        s.share_without_serious_issues.map(pct).unwrap_or_else(|| "–".into()),
-        s.open_findings.critical + s.open_findings.high,
-        s.changes_since_previous_crawl.resolved,
-        s.active_incidents
+        s.pages_with_serious_issues,
+        s.pages_with_any_issue,
+        s.open_findings.total(),
+        s.issue_groups,
+        s.active_incidents,
+        sev_text(&s.open_findings)
     );
-
-    // Basis
-    let _ = write!(
-        h,
-        "<h2>What this report is based on</h2><p>{}</p>",
-        escape(&r.basis.statement)
-    );
-    if !r.basis.limitations.is_empty() {
-        h.push_str("<ul class=\"small\">");
-        for l in &r.basis.limitations {
-            let _ = write!(h, "<li>{}</li>", escape(l));
-        }
-        h.push_str("</ul>");
+    if s.baseline && r.basis.crawl.is_some() {
+        h.push_str(
+            "<p class=\"muted small\">This is the first analysed crawl of the website, so it is the baseline. Nothing is \
+             reported as fixed, new or recurring until a later crawl rechecks the same pages.</p>",
+        );
+    }
+    if r.basis.crawl.is_some() && !r.basis.complete {
+        h.push_str(
+            "<p class=\"note small\">This was a partial crawl. Some pages were not checked, so some issues may be missing \
+             and site-wide findings were not marked fixed. See Coverage and limitations.</p>",
+        );
     }
 
-    // Quick wins + action plan
+    // Action plan
+    if r.basis.crawl.is_some() {
+        h.push_str("<h2>Fix these first</h2>");
+        if r.all_issue_groups.is_empty() {
+            h.push_str("<p>No open issues were found in the latest analysed crawl.</p>");
+        } else {
+            let _ = write!(h, "<p class=\"muted small\">{}</p>", escape(crate::PRIORITY_ORDER));
+            let shown = r.all_issue_groups.len().min(crate::TOP_ACTIONS);
+            for (n, i) in r.all_issue_groups.iter().take(shown).enumerate() {
+                let _ = write!(
+                    h,
+                    "<div class=\"box\"><b>{}. {}</b> {} <span class=\"muted small\">{} · confidence {:.0}% · {} · {} · effort {}{}</span>\
+                     <p class=\"rec\"><b>What to do:</b> {}</p><p class=\"rec muted small\"><b>Why it matters:</b> {}</p>",
+                    n + 1,
+                    escape(&i.title),
+                    badge(&i.severity),
+                    escape(&i.priority_label),
+                    i.confidence * 100.0,
+                    escape(&crate::scope_text(i)),
+                    escape(&i.classification.replace('_', " ")),
+                    escape(&i.effort),
+                    if i.regressions > 0 {
+                        format!(" · came back {} time(s)", i.regressions)
+                    } else {
+                        String::new()
+                    },
+                    escape(&i.recommendation),
+                    escape(&i.impact)
+                );
+                if let Some(t) = crate::root_cause_text(i) {
+                    let _ = write!(h, "<p class=\"rec small\"><b>Shared root cause:</b> {}</p>", escape(&t));
+                }
+                let _ = write!(
+                    h,
+                    "<p class=\"rec muted small\"><b>Why this position:</b> {}</p>",
+                    escape(&i.priority_reason)
+                );
+                if !i.example_urls.is_empty() {
+                    let ex: Vec<String> = i.example_urls.iter().take(3).map(|u| link(u)).collect();
+                    let _ = write!(
+                        h,
+                        "<p class=\"rec small\">Examples ({} of {}): {}</p>",
+                        ex.len(),
+                        i.affected.max(ex.len() as i64),
+                        ex.join(", ")
+                    );
+                }
+                h.push_str("</div>");
+            }
+            if r.all_issue_groups.len() > shown {
+                let _ = write!(
+                    h,
+                    "<p class=\"muted small\">Showing the top {shown} of {} kinds of issue. All of them are listed in \
+                     \"All open issues\" at the end; the complete URL list for each is in the app's findings view.</p>",
+                    r.all_issue_groups.len()
+                );
+            }
+        }
+    }
     if !r.quick_wins.is_empty() {
-        h.push_str("<h2>Quick wins</h2><p class=\"muted small\">Low-effort fixes of medium severity or higher.</p><ul>");
+        h.push_str(
+            "<h2>Quick wins</h2><p class=\"muted small\">Low-effort fixes. Listed separately; they are not ranked above outages.</p><ul>",
+        );
         for i in &r.quick_wins {
             let _ = write!(
                 h,
-                "<li>{} <b>{}</b>: {} ({} affected)</li>",
+                "<li>{} <b>{}</b>: {} ({})</li>",
                 badge(&i.severity),
                 escape(&i.title),
                 escape(&i.recommendation),
-                i.affected
+                escape(&crate::scope_text(i))
             );
         }
         h.push_str("</ul>");
     }
-    if !r.action_plan.is_empty() {
+    if !r.tool_configuration.is_empty() {
         h.push_str(
-            "<h2>Fix these first</h2><p class=\"muted small\">Ranked by severity, confidence and number of \
-             affected pages, relative to the effort.</p>",
+            "<h2>Settings to change for the next crawl</h2><p class=\"muted small\">These are settings of this tool, not fixes to the website.</p><ul>",
         );
-        for (n, i) in r.action_plan.iter().enumerate() {
-            let _ = write!(
-                h,
-                "<div class=\"box\"><b>{}. {}</b> {} <span class=\"muted small\">{} · {} · effort {} · {} affected{}</span>\
-                 <p class=\"rec\"><b>What to do:</b> {}</p><p class=\"rec muted small\"><b>Why it matters:</b> {}</p>",
-                n + 1,
-                escape(&i.title),
-                badge(&i.severity),
-                escape(&seo_audit::rules::category_label(&i.category)),
-                escape(&i.classification.replace('_', " ")),
-                escape(&i.effort),
-                i.affected,
-                if i.regressions > 0 {
-                    format!(" · came back {} time(s)", i.regressions)
-                } else {
-                    String::new()
-                },
-                escape(&i.recommendation),
-                escape(&i.impact)
-            );
-            if !i.example_urls.is_empty() {
-                h.push_str("<p class=\"rec small\">Examples: ");
-                let links: Vec<String> = i.example_urls.iter().map(|u| link(u)).collect();
-                h.push_str(&links.join(", "));
-                h.push_str("</p>");
-            }
-            h.push_str("</div>");
+        for t in &r.tool_configuration {
+            let _ = write!(h, "<li>{}</li>", escape(t));
         }
+        h.push_str("</ul>");
     }
 
     // Changes
-    if !r.changes.is_empty() {
+    if r.basis.crawl.is_some() && s.baseline {
+        h.push_str(
+            "<h2>Changes since the previous crawl</h2><p>There is no earlier crawl to compare with. This crawl is the baseline.</p>",
+        );
+    } else if !r.changes.is_empty() {
         let c = &r.summary.changes_since_previous_crawl;
         let _ = write!(
             h,
-            "<h2>Changes since the previous crawl</h2><p>{} new · {} confirmed fixed · {} came back</p>\
+            "<h2>Changes since the previous crawl</h2><p>{} new · {} confirmed fixed (rechecked and gone) · {} came back. \
+             Findings on pages this crawl could not read stay open as not rechecked; they are never counted as fixed.</p>\
              <table><tr><th>Change</th><th>Severity</th><th>Issue</th><th>URL</th></tr>",
             c.opened, c.resolved, c.regressed
         );
@@ -219,6 +274,27 @@ pub fn render(r: &SiteReport) -> String {
             );
         }
         h.push_str("</table>");
+    }
+
+    // What the crawler did, and what the report rests on
+    if let Some(a) = &r.basis.crawl_activity {
+        h.push_str("<h2>What the crawler did</h2><table class=\"facts\">");
+        for (l, v) in a.rows() {
+            let _ = write!(h, "<tr><td>{}</td><td>{}</td></tr>", escape(l), escape(&v));
+        }
+        h.push_str("</table>");
+    }
+    let _ = write!(
+        h,
+        "<h2>Coverage and limitations</h2><p>{}</p>",
+        escape(&r.statement_in_zone())
+    );
+    if !r.basis.limitations.is_empty() {
+        h.push_str("<ul class=\"small\">");
+        for l in &r.basis.limitations {
+            let _ = write!(h, "<li>{}</li>", escape(l));
+        }
+        h.push_str("</ul>");
     }
 
     // Findings by category
@@ -520,6 +596,31 @@ pub fn render(r: &SiteReport) -> String {
         h.push_str("</table>");
     }
 
+    // Every open kind of issue, in priority order
+    if !r.all_issue_groups.is_empty() {
+        let _ = write!(
+            h,
+            "<h2>All open issues ({})</h2><p class=\"muted small\">In priority order. The complete URL list for each is in \
+             the app's findings view (filter by the rule shown).</p><table class=\"small\"><tr><th class=\"n\">#</th><th>Issue</th>\
+             <th>Priority group</th><th class=\"n\">Confidence</th><th>Scope</th><th>Rule</th></tr>",
+            r.all_issue_groups.len()
+        );
+        for (n, i) in r.all_issue_groups.iter().enumerate() {
+            let _ = write!(
+                h,
+                "<tr><td class=\"n\">{}</td><td>{} {}</td><td>{}</td><td class=\"n\">{:.0}%</td><td>{}</td><td>{}</td></tr>",
+                n + 1,
+                badge(&i.severity),
+                escape(&i.title),
+                escape(&i.priority_label),
+                i.confidence * 100.0,
+                escape(&crate::scope_text(i)),
+                escape(&i.rule_id)
+            );
+        }
+        h.push_str("</table>");
+    }
+
     h.push_str(
         "<h2>How to read this report</h2><ul class=\"small\">\
          <li><b>Severity</b> is how much an issue can hurt visitors or search visibility: critical, high, medium, low, info.</li>\
@@ -528,7 +629,7 @@ pub fn render(r: &SiteReport) -> String {
          <li>An issue counts as <b>fixed</b> only when a later crawl confirms it is gone. If it returns, it is reported as <b>came back</b>.</li>\
          <li>Technical findings come only from this platform's crawls and monitors. Search figures, when shown, are observed Google Search Console data for the stated period. Nothing is estimated.</li></ul>",
     );
-    h.push_str("</body></html>");
+    h.push_str("</main></body></html>");
     h
 }
 

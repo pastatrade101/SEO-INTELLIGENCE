@@ -494,15 +494,42 @@ async fn crawl_finds_issues_verifies_fixes_and_detects_regressions() {
     let md = md.as_str().unwrap();
     assert!(md.starts_with("# Technical SEO report"), "{md}");
     assert!(!md.contains("<script") && !md.contains("<img"));
-    let (s, _) = app
-        .call(
-            "GET",
-            &format!("/api/v1/orgs/{org}/websites/{website}/report/full?format=pdf"),
-            Some(&app.admin_token),
-            None,
+    // PDF: a real file download, times printed in the requested zone.
+    let raw = app
+        .router
+        .clone()
+        .oneshot(
+            axum::http::Request::get(format!(
+                "/api/v1/orgs/{org}/websites/{website}/report/full?format=pdf&tz=%2B03:00"
+            ))
+            .header("authorization", format!("Bearer {}", app.admin_token))
+            .body(axum::body::Body::empty())
+            .unwrap(),
         )
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
+        .await
+        .unwrap();
+    assert_eq!(raw.status(), StatusCode::OK);
+    assert_eq!(raw.headers()["content-type"], "application/pdf");
+    let disposition = raw.headers()["content-disposition"].to_str().unwrap();
+    assert!(disposition.contains(".pdf"), "{disposition}");
+    let bytes = axum::body::to_bytes(raw.into_body(), 20_000_000)
+        .await
+        .unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("UTC+03:00"));
+    assert!(!text.contains("127.0.0.1") && !text.contains("localhost"));
+    for bad in ["format=docx", "format=pdf&tz=Mars", "format=pdf&tz=%2B20:00"] {
+        let (s, _) = app
+            .call(
+                "GET",
+                &format!("/api/v1/orgs/{org}/websites/{website}/report/full?{bad}"),
+                Some(&app.admin_token),
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
 
     // Per-page report with snapshot.
     let home_finding = open

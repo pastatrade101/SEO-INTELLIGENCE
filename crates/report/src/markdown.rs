@@ -32,107 +32,180 @@ fn url(u: &str) -> String {
 }
 
 pub fn render(r: &SiteReport) -> String {
+    let z = &r.timezone;
     let mut m = String::new();
     let _ = writeln!(m, "# Technical SEO report: {}\n", escape(&r.website.name));
     let _ = writeln!(
         m,
         "{} · generated {}\n",
         escape(&r.website.primary_domain),
-        r.generated_at.format("%Y-%m-%d %H:%M UTC")
+        z.format(r.generated_at)
     );
+    if let Some(c) = &r.basis.crawl {
+        let _ = writeln!(m, "| | |\n|---|---|");
+        let _ = writeln!(m, "| Start URL | {} |", url(&c.start_url));
+        if let Some(f) = c.finished_at {
+            let _ = writeln!(m, "| Crawl finished | {} |", z.format(f));
+        }
+        if let Some(d) = c.duration_seconds {
+            let _ = writeln!(m, "| Crawl duration | {d} s |");
+        }
+        let _ = writeln!(
+            m,
+            "| Method | Raw HTML as the server sends it (no JavaScript run), links and sitemaps within the website, robots.txt respected |\n"
+        );
+    }
     let _ = writeln!(m, "> {}\n", escape(&r.summary.headline));
 
     let s = &r.summary;
-    let _ = writeln!(m, "| Pages checked | Without critical/high issues | Critical + high open | Fixed last crawl | Open incidents |");
+    let _ = writeln!(
+        m,
+        "| Pages checked | Pages with serious issues | Pages with any issue | Open findings | Active incidents |"
+    );
     let _ = writeln!(m, "|---:|---:|---:|---:|---:|");
     let _ = writeln!(
         m,
-        "| {} | {} | {} | {} | {} |\n",
+        "| {} | {} | {} | {} across {} kinds | {} |\n",
         s.pages_checked,
-        s.share_without_serious_issues
-            .map(|x| format!("{:.0}%", x * 100.0))
-            .unwrap_or_else(|| "–".into()),
-        s.open_findings.critical + s.open_findings.high,
-        s.changes_since_previous_crawl.resolved,
+        s.pages_with_serious_issues,
+        s.pages_with_any_issue,
+        s.open_findings.total(),
+        s.issue_groups,
         s.active_incidents
     );
-
     let _ = writeln!(
         m,
-        "## What this report is based on\n\n{}\n",
-        escape(&r.basis.statement)
+        "_Pages checked: URLs that answered with any HTTP status in the latest crawl. Serious: at least one critical or high finding. \
+         A page can have several findings, so findings and pages are counted separately and never added together._\n"
     );
-    for l in &r.basis.limitations {
-        let _ = writeln!(m, "- {}", escape(l));
+    if s.baseline && r.basis.crawl.is_some() {
+        m.push_str("This is the first analysed crawl of the website, so it is the baseline. Nothing is reported as fixed, new or recurring until a later crawl rechecks the same pages.\n\n");
     }
-    m.push('\n');
+
+    if r.basis.crawl.is_some() {
+        m.push_str("## Fix these first\n\n");
+        if r.all_issue_groups.is_empty() {
+            m.push_str("No open issues were found in the latest analysed crawl.\n\n");
+        } else {
+            let _ = writeln!(m, "_{}_\n", escape(crate::PRIORITY_ORDER));
+            let shown = r.all_issue_groups.len().min(crate::TOP_ACTIONS);
+            for (n, i) in r.all_issue_groups.iter().take(shown).enumerate() {
+                let _ = writeln!(
+                    m,
+                    "{}. **{}** · {} · {} · confidence {:.0}% · {} · effort {}\n   - What to do: {}\n   - Why it matters: {}",
+                    n + 1,
+                    escape(&i.title),
+                    escape(&i.severity),
+                    escape(&i.priority_label),
+                    i.confidence * 100.0,
+                    escape(&crate::scope_text(i)),
+                    escape(&i.effort),
+                    escape(&i.recommendation),
+                    escape(&i.impact)
+                );
+                if let Some(t) = crate::root_cause_text(i) {
+                    let _ = writeln!(m, "   - Shared root cause: {}", escape(&t));
+                }
+                let _ = writeln!(m, "   - Why this position: {}", escape(&i.priority_reason));
+                if !i.example_urls.is_empty() {
+                    let ex: Vec<String> = i.example_urls.iter().take(3).map(|u| url(u)).collect();
+                    let _ = writeln!(
+                        m,
+                        "   - Examples ({} of {}): {}",
+                        ex.len(),
+                        i.affected.max(ex.len() as i64),
+                        ex.join(", ")
+                    );
+                }
+            }
+            if r.all_issue_groups.len() > shown {
+                let _ = writeln!(
+                    m,
+                    "\nShowing the top {shown} of {} kinds of issue. All of them are listed under \"All open issues\" below; the complete URL list for each is in the app's findings view.",
+                    r.all_issue_groups.len()
+                );
+            }
+            m.push('\n');
+        }
+    }
 
     if !r.quick_wins.is_empty() {
-        m.push_str("## Quick wins\n\n");
+        m.push_str("## Quick wins\n\n_Low-effort fixes. They are listed separately and are not ranked above outages._\n\n");
         for i in &r.quick_wins {
             let _ = writeln!(
                 m,
-                "- **{}** ({}, {} affected): {}",
+                "- **{}** ({}, {}): {}",
                 escape(&i.title),
                 escape(&i.severity),
-                i.affected,
+                escape(&crate::scope_text(i)),
                 escape(&i.recommendation)
             );
         }
         m.push('\n');
     }
 
-    if !r.action_plan.is_empty() {
-        m.push_str("## Fix these first\n\n");
-        for (n, i) in r.action_plan.iter().enumerate() {
-            let _ = writeln!(
-                m,
-                "{}. **{}** · {} · {} · effort {} · {} affected\n   - What to do: {}\n   - Why it matters: {}",
-                n + 1,
-                escape(&i.title),
-                escape(&i.severity),
-                escape(&i.classification.replace('_', " ")),
-                escape(&i.effort),
-                i.affected,
-                escape(&i.recommendation),
-                escape(&i.impact)
-            );
-            if !i.example_urls.is_empty() {
-                let ex: Vec<String> = i.example_urls.iter().map(|u| url(u)).collect();
-                let _ = writeln!(m, "   - Examples: {}", ex.join(", "));
-            }
+    if !r.tool_configuration.is_empty() {
+        m.push_str("## Settings to change for the next crawl\n\n_These are settings of this tool, not fixes to the website._\n\n");
+        for t in &r.tool_configuration {
+            let _ = writeln!(m, "- {}", escape(t));
         }
         m.push('\n');
     }
 
-    if !r.changes.is_empty() {
-        let c = &r.summary.changes_since_previous_crawl;
-        let _ = writeln!(
-            m,
-            "## Changes since the previous crawl\n\n{} new · {} confirmed fixed · {} came back\n\n| Change | Severity | Issue | URL |\n|---|---|---|---|",
-            c.opened, c.resolved, c.regressed
-        );
-        for ch in &r.changes {
-            let label = match ch.kind.as_str() {
-                "opened" => "new",
-                "resolved" => "fixed",
-                "regressed" => "came back",
-                k => k,
-            };
+    if r.basis.crawl.is_some() {
+        m.push_str("## Changes since the previous crawl\n\n");
+        if s.baseline {
+            m.push_str("There is no earlier crawl to compare with. This crawl is the baseline.\n\n");
+        } else {
+            let c = &s.changes_since_previous_crawl;
             let _ = writeln!(
                 m,
-                "| {} | {} | {} | {} |",
-                escape(label),
-                escape(&ch.severity),
-                escape(&ch.title),
-                ch.url
-                    .as_deref()
-                    .map(url)
-                    .unwrap_or_else(|| "site-wide".into())
+                "{} new · {} confirmed fixed (rechecked and gone) · {} came back. Findings on pages this crawl could not read stay open as not rechecked; they are never counted as fixed.\n",
+                c.opened, c.resolved, c.regressed
             );
+            if !r.changes.is_empty() {
+                m.push_str("| Change | Severity | Issue | URL |\n|---|---|---|---|\n");
+                for ch in &r.changes {
+                    let label = match ch.kind.as_str() {
+                        "opened" => "new",
+                        "resolved" => "fixed",
+                        "regressed" => "came back",
+                        k => k,
+                    };
+                    let _ = writeln!(
+                        m,
+                        "| {} | {} | {} | {} |",
+                        escape(label),
+                        escape(&ch.severity),
+                        escape(&ch.title),
+                        ch.url
+                            .as_deref()
+                            .map(url)
+                            .unwrap_or_else(|| "site-wide".into())
+                    );
+                }
+                m.push('\n');
+            }
+        }
+    }
+
+    if let Some(a) = &r.basis.crawl_activity {
+        m.push_str("## What the crawler did\n\n| | |\n|---|---:|\n");
+        for (l, v) in a.rows() {
+            let _ = writeln!(m, "| {} | {} |", l, escape(&v));
         }
         m.push('\n');
     }
+
+    let _ = writeln!(
+        m,
+        "## What this report is based on\n\n{}\n",
+        escape(&r.statement_in_zone())
+    );
+    for l in &r.basis.limitations {
+        let _ = writeln!(m, "- {}", escape(l));
+    }
+    m.push('\n');
 
     m.push_str("## Open issues by area\n\n");
     if r.findings.by_category.is_empty() {
@@ -311,6 +384,27 @@ pub fn render(r: &SiteReport) -> String {
             escape(&i.status),
             i.opened_at.format("%Y-%m-%d %H:%M")
         );
+    }
+
+    if !r.all_issue_groups.is_empty() {
+        let _ = writeln!(
+            m,
+            "\n## All open issues ({})\n\n| # | Issue | Severity | Priority group | Confidence | Scope | Rule |\n|---:|---|---|---|---:|---|---|",
+            r.all_issue_groups.len()
+        );
+        for (n, i) in r.all_issue_groups.iter().enumerate() {
+            let _ = writeln!(
+                m,
+                "| {} | {} | {} | {} | {:.0}% | {} | {} |",
+                n + 1,
+                escape(&i.title),
+                escape(&i.severity),
+                escape(&i.priority_label),
+                i.confidence * 100.0,
+                escape(&crate::scope_text(i)),
+                escape(&i.rule_id)
+            );
+        }
     }
 
     m.push_str(
