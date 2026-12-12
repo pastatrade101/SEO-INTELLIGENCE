@@ -16,6 +16,11 @@ return [
     'org_id' => env('SEO_ORG_ID'),
     'project_id' => env('SEO_PROJECT_ID'),
 
+    // Pages fetched at the same time from the checked site (1-8). Requests
+    // still start at least min_delay_ms apart, so this mostly helps on slow
+    // sites, where each page takes seconds to arrive.
+    'parallel_requests' => (int) env('SEO_PARALLEL_REQUESTS', 4),
+
     // Page limits offered on the form; the first is the default.
     'page_limits' => [500, 100, 2000, 5000],
 

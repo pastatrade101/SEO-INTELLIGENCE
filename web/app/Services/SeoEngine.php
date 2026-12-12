@@ -135,8 +135,9 @@ class SeoEngine
     }
 
     /**
-     * The engine's website for this host, created on first use. The page
-     * limit is applied to every scan.
+     * The engine's website for this host, created on first use. Every scan
+     * sets the page limit and the number of parallel requests; the website's
+     * other crawl settings are kept.
      *
      * @return array<string, mixed>
      */
@@ -144,7 +145,8 @@ class SeoEngine
     {
         $org = $this->orgId();
         $bare = preg_replace('/^www\./i', '', $host);
-        $config = ['crawl_config' => ['max_pages' => $maxPages]];
+        $parallel = max(1, min(8, (int) ($this->config['parallel_requests'] ?? 4)));
+        $config = ['crawl_config' => ['max_pages' => $maxPages, 'concurrency_per_host' => $parallel]];
 
         $found = $this->ok($this->call('GET', "/orgs/$org/websites", null, [
             'q' => $bare,
@@ -154,7 +156,9 @@ class SeoEngine
         foreach ($found['items'] ?? [] as $w) {
             $domain = strtolower((string) $w['primary_domain']);
             if (in_array($domain, [strtolower($host), strtolower($bare), 'www.'.strtolower($bare)], true)) {
-                $patch = $config;
+                // The engine replaces crawl_config as a whole, so start from
+                // the stored one (schedule, kept query parameters, delays).
+                $patch = ['crawl_config' => $config['crawl_config'] + (array) ($w['crawl_config'] ?? [])];
                 if (! empty($w['archived_at'])) {
                     $patch['archived'] = false;
                 }

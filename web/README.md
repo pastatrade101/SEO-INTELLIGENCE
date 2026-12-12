@@ -40,7 +40,10 @@ SEO_API_EMAIL=...        # an engine user who may manage projects
 SEO_API_PASSWORD=...
 SEO_ORG_ID=              # optional; empty = the account's first organization
 SEO_PROJECT_ID=          # optional; empty = that organization's first active project
+SEO_PARALLEL_REQUESTS=4  # pages fetched at once from the checked site, 1-8
 ```
+
+Each check sets the website's page limit and parallel requests. Its other crawl settings in the engine (delays, schedule, kept query parameters) are left as they are.
 
 Serve it with several PHP workers, so the progress requests don't queue behind each other:
 

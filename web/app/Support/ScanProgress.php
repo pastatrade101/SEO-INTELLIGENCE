@@ -56,11 +56,14 @@ class ScanProgress
         $keys = array_keys(self::STEPS);
         $steps = [];
         foreach ($keys as $i => $key) {
+            $state = $i < $step ? 'done' : ($i === $step ? 'current' : 'todo');
             $steps[] = [
                 'key' => $key,
                 'label' => self::STEPS[$key],
-                'state' => $i < $step ? 'done' : ($i === $step ? 'current' : 'todo'),
-                'detail' => self::detail($key, $stats, $found, $checked, $failed, $skipped, $host),
+                'state' => $state,
+                // Steps not reached yet stay quiet ("0 checked of 1 found" while
+                // waiting for a worker reads like a fault).
+                'detail' => $state === 'todo' ? null : self::detail($key, $stats, $found, $checked, $failed, $skipped, $host),
             ];
         }
 

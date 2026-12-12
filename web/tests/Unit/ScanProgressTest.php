@@ -23,6 +23,7 @@ class ScanProgressTest extends TestCase
         $this->assertSame('running', $p['state']);
         $this->assertSame('current', $p['steps'][0]['state']);
         $this->assertStringContainsString('example.com', $p['headline']);
+        $this->assertNull($p['steps'][2]['detail'], 'steps not reached yet have no detail');
     }
 
     public function test_page_step_reports_counts_and_moves_the_bar(): void
