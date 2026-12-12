@@ -30,7 +30,7 @@ export default function PrintReport({ scan, report, verdict, host, newer }) {
                     <div className="pdf-summary-grid">
                         <div><span>Pages checked</span><strong>{num(report.summary?.pages_checked)}</strong><small>Up to {num(scan.max_pages)} pages</small></div>
                         <div><span>Pages needing attention</span><strong>{num(report.summary?.pages_with_serious_issues)}</strong><small>With serious issues</small></div>
-                        <div><span>Recommended fixes</span><strong>{num(actions.length)}</strong><small>Ranked by the check</small></div>
+                        <div><span>Kinds of issue found</span><strong>{num(report.action_plan_total ?? actions.length)}</strong><small>{(report.action_plan_total ?? actions.length) > actions.length ? `Top ${num(actions.length)} shown here` : 'Ranked by the check'}</small></div>
                     </div>
                     <div className="pdf-insight"><strong>What this means</strong>{(verdict.lines ?? []).map((line) => <p key={line}>{line}</p>)}</div>
                     {newer && <p className="pdf-notice">A newer check of this site has finished. This document shows the latest available report.</p>}
@@ -38,7 +38,7 @@ export default function PrintReport({ scan, report, verdict, host, newer }) {
                 </section>
 
                 <section className="pdf-section pdf-actions">
-                    <div className="pdf-section-heading"><div><span>02 / YOUR ACTION PLAN</span><h2>What to do next</h2></div><p>Start with the items at the top, then work through the list.</p></div>
+                    <div className="pdf-section-heading"><div><span>02 / YOUR ACTION PLAN</span><h2>What to do next</h2></div><p>Outages and pages search engines cannot reach come first, then crawl and index problems, then on-page fixes. Quick fixes never jump ahead of an outage.{(report.action_plan_total ?? actions.length) > actions.length ? ` Showing ${num(actions.length)} of ${num(report.action_plan_total)}; the PDF download lists every issue.` : ''}</p></div>
                     {actions.length === 0 ? <p className="pdf-empty">No open issues were found in this check. Continue monitoring the site as it changes.</p> : actions.map((item, index) => (
                         <article className="pdf-action" key={item.rule_id ?? index}>
                             <div className="pdf-action-top"><div className="pdf-action-number">{String(index + 1).padStart(2, '0')}</div><div className="pdf-action-title"><h3>{item.title}</h3><p>{severityLabel(item.severity)} · {kindLabel(item.classification)} · {effortLabel(item.effort)}{quickWins.has(item.rule_id) ? ' · Quick win' : ''}</p></div><div className="pdf-affected"><strong>{num(item.affected)}</strong><span>{item.affected === 1 ? 'page affected' : 'pages affected'}</span></div></div>

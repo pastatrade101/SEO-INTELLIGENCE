@@ -278,9 +278,7 @@ pub async fn analyse_crawl(
     let covered: Vec<Uuid> = ds
         .pages
         .iter()
-        .filter(|p| {
-            p.state == "done" && !p.status.map(|s| s >= 500 || s == 429).unwrap_or(true)
-        })
+        .filter(|p| rechecked(p))
         .map(|p| p.page_id)
         .collect();
     // Site-level findings are only resolved by a crawl that saw everything.
@@ -394,4 +392,38 @@ pub async fn analyse_crawl(
         }
     }
     Ok(summary)
+}
+
+/// Whether this crawl read the page well enough to show that a finding on
+/// it is gone. Failed fetches, 5xx and 429 answers do not count.
+fn rechecked(p: &seo_audit::PageInput) -> bool {
+    p.state == "done" && matches!(p.status, Some(s) if s < 500 && s != 429)
+}
+
+#[cfg(test)]
+mod recheck_tests {
+    use super::rechecked;
+    use seo_audit::PageInput;
+
+    fn page(state: &str, status: Option<u16>) -> PageInput {
+        PageInput {
+            state: state.into(),
+            status,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_readable_answers_can_resolve_findings() {
+        assert!(rechecked(&page("done", Some(200))));
+        assert!(rechecked(&page("done", Some(404))));
+        assert!(rechecked(&page("done", Some(301))));
+        // A single failed crawl never marks anything fixed.
+        assert!(!rechecked(&page("done", Some(503))));
+        assert!(!rechecked(&page("done", Some(500))));
+        assert!(!rechecked(&page("done", Some(429))));
+        assert!(!rechecked(&page("failed", None)));
+        assert!(!rechecked(&page("done", None)));
+        assert!(!rechecked(&page("skipped", Some(200))));
+    }
 }

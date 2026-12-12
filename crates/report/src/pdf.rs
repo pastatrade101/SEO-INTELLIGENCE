@@ -30,7 +30,6 @@ const BOTTOM: f32 = 58.0;
 const CONTENT_W: f32 = PAGE_W - 2.0 * MARGIN_X;
 const USABLE_H: f32 = PAGE_H - TOP - BOTTOM;
 
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Rgb(f32, f32, f32);
 
@@ -42,11 +41,94 @@ const fn hex(v: u32) -> Rgb {
     )
 }
 
+/// Who the PDF is from: a name for the header and footer, an optional
+/// http(s) link, and an accent colour for the brand bar and section labels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Brand {
+    pub name: String,
+    pub url: Option<String>,
+    accent: Rgb,
+}
+
+impl Default for Brand {
+    fn default() -> Self {
+        Self {
+            name: "SEO Check".into(),
+            url: None,
+            accent: PRIMARY,
+        }
+    }
+}
+
+impl Brand {
+    /// `accent` is `#rrggbb`. A name is cut to 60 characters; a link that is
+    /// not http(s) is dropped. Returns `None` for a malformed colour.
+    pub fn new(name: &str, url: Option<&str>, accent: Option<&str>) -> Option<Self> {
+        let accent = match accent {
+            None => PRIMARY,
+            Some(a) => {
+                let h = a.strip_prefix('#').unwrap_or(a);
+                if h.len() != 6 {
+                    return None;
+                }
+                hex(u32::from_str_radix(h, 16).ok()?)
+            }
+        };
+        let name: String = name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(60)
+            .collect();
+        let url = url
+            .map(str::trim)
+            .filter(|u| {
+                let l = u.to_ascii_lowercase();
+                (l.starts_with("https://") || l.starts_with("http://")) && u.len() <= 200
+            })
+            .map(String::from);
+        Some(Self {
+            name: if name.is_empty() {
+                "SEO Check".into()
+            } else {
+                name
+            },
+            url,
+            accent,
+        })
+    }
+
+    /// The accent darkened until small text on white reads (contrast 4.5:1).
+    fn text(&self) -> Rgb {
+        let lum = |c: f32| {
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let mut c = self.accent;
+        for _ in 0..40 {
+            let l = 0.2126 * lum(c.0) + 0.7152 * lum(c.1) + 0.0722 * lum(c.2);
+            if 1.05 / (l + 0.05) >= 4.5 {
+                break;
+            }
+            c = Rgb(c.0 * 0.92, c.1 * 0.92, c.2 * 0.92);
+        }
+        c
+    }
+
+    /// A pale tint of the accent for panels.
+    fn tint(&self) -> Rgb {
+        let m = |c: f32| c * 0.12 + 0.88;
+        Rgb(m(self.accent.0), m(self.accent.1), m(self.accent.2))
+    }
+}
+
 // The app's palette (web/resources/css/app.css).
 const FG: Rgb = hex(0x16202a);
 const MUTED: Rgb = hex(0x56636f);
 const PRIMARY: Rgb = hex(0x0f5f58);
-const ACCENT: Rgb = hex(0xe3f3ef);
 const BORDER: Rgb = hex(0xd5dbe1);
 const HAIRLINE: Rgb = hex(0xe4e7eb);
 const PANEL: Rgb = hex(0xf4f6f8);
@@ -179,16 +261,17 @@ fn win_ansi(c: char) -> u8 {
 
 fn char_width(b: u8, bold: bool) -> f32 {
     let table = if bold { &HELVETICA_BOLD } else { &HELVETICA };
-    let w = if b >= 32 { table[usize::from(b - 32)] } else { 0 };
+    let w = if b >= 32 {
+        table[usize::from(b - 32)]
+    } else {
+        0
+    };
     // Codes without a glyph fall back to the width of a digit.
     f32::from(if w == 0 { 556 } else { w })
 }
 
 fn text_width(s: &str, style: Style) -> f32 {
-    let w: f32 = s
-        .chars()
-        .map(|c| char_width(win_ansi(c), style.bold))
-        .sum();
+    let w: f32 = s.chars().map(|c| char_width(win_ansi(c), style.bold)).sum();
     let pad = if style.badge.is_some() {
         2.0 * BADGE_PAD
     } else {
@@ -322,7 +405,10 @@ fn wrap(runs: &[Run], max: f32) -> Vec<Line> {
     }
     for t in toks {
         let w = text_width(&t.text, t.style);
-        let plain = Style { badge: None, ..t.style };
+        let plain = Style {
+            badge: None,
+            ..t.style
+        };
         let sw = if pending_space {
             text_width(" ", plain)
         } else {
@@ -338,9 +424,8 @@ fn wrap(runs: &[Run], max: f32) -> Vec<Line> {
             width += text_width(" ", plain);
         }
         width += w;
-        let same = |last: &Run| {
-            last.style == t.style && last.link == t.link && last.style.badge.is_none()
-        };
+        let same =
+            |last: &Run| last.style == t.style && last.link == t.link && last.style.badge.is_none();
         match line.runs.last_mut() {
             Some(last) if same(last) => {
                 if gap {
@@ -445,6 +530,7 @@ struct PageBuf {
 }
 
 struct Canvas {
+    brand: Brand,
     pages: Vec<PageBuf>,
     /// Index of the page being drawn on.
     current: usize,
@@ -483,8 +569,9 @@ fn pdf_string(s: &str) -> String {
 }
 
 impl Canvas {
-    fn new() -> Self {
+    fn new(brand: Brand) -> Self {
         Self {
+            brand,
             pages: vec![PageBuf::default()],
             current: 0,
             y: TOP,
@@ -530,14 +617,7 @@ impl Canvas {
             (false, true) => "S",
             (false, false) => return,
         };
-        let _ = writeln!(
-            op,
-            "{} {} {} {} re {paint}",
-            num(x),
-            num(y),
-            num(w),
-            num(h)
-        );
+        let _ = writeln!(op, "{} {} {} {} re {paint}", num(x), num(y), num(w), num(h));
         self.page().content.push_str(&op);
     }
 
@@ -612,7 +692,7 @@ impl Canvas {
                     self.y += 14.0;
                 }
                 let k = wrap(
-                    &[run(kicker, BODY.size(7.5).bold().color(PRIMARY))],
+                    &[run(kicker, BODY.size(7.5).bold().color(self.brand.text()))],
                     CONTENT_W,
                 );
                 self.draw_lines(&k, MARGIN_X);
@@ -679,7 +759,7 @@ impl Canvas {
                 for (i, (value, label, note)) in items.iter().enumerate() {
                     let x = MARGIN_X + i as f32 * (w + gap);
                     self.rect(x, self.y, w, FIGURE_H, Some(WHITE), Some(BORDER));
-                    self.rect(x, self.y, w, 2.5, Some(PRIMARY), None);
+                    self.rect(x, self.y, w, 2.5, Some(self.brand.accent), None);
                     let label_style = BODY.size(7.0).bold().color(MUTED);
                     let mut top = self.y + 8.0;
                     for (k, l) in wrap(&[run(label, label_style)], w - 14.0)
@@ -737,10 +817,17 @@ impl Canvas {
         let total = self.pages.len();
         for i in 0..total {
             self.current = i;
-            self.rect(0.0, 0.0, PAGE_W, 5.0, Some(PRIMARY), None);
-            let brand = Line {
-                runs: vec![run("SEO Check", BODY.size(10.0).bold().color(PRIMARY))],
-            };
+            self.rect(0.0, 0.0, PAGE_W, 5.0, Some(self.brand.accent), None);
+            let brand = wrap(
+                &[run(
+                    self.brand.name.clone(),
+                    BODY.size(10.0).bold().color(self.brand.text()),
+                )],
+                CONTENT_W * 0.33,
+            )
+            .into_iter()
+            .next()
+            .unwrap_or_default();
             self.draw_line(&brand, MARGIN_X, 22.0);
             let right = wrap(
                 &[run(
@@ -758,12 +845,21 @@ impl Canvas {
 
             let fy = PAGE_H - BOTTOM + 22.0;
             self.hline(MARGIN_X, PAGE_W - MARGIN_X, fy - 6.0, HAIRLINE, 0.75);
-            let left = Line {
-                runs: vec![run(
-                    format!("Generated {generated}"),
+            let mut runs = vec![run(
+                format!("Generated {generated}"),
+                BODY.size(7.5).color(MUTED),
+            )];
+            if let Some(u) = self.brand.url.clone() {
+                runs.push(run(
+                    "\u{a0}\u{a0}·\u{a0}\u{a0}",
                     BODY.size(7.5).color(MUTED),
-                )],
-            };
+                ));
+                runs.push(url_run(&u, BODY.size(7.5)));
+            }
+            let left = wrap(&runs, CONTENT_W * 0.75)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
             self.draw_line(&left, MARGIN_X, fy);
             let pn = Line {
                 runs: vec![run(
@@ -778,8 +874,8 @@ impl Canvas {
     }
 }
 
-fn layout(blocks: &[Block], domain: &str, generated: &str) -> Vec<PageBuf> {
-    let mut c = Canvas::new();
+fn layout(blocks: &[Block], domain: &str, generated: &str, brand: &Brand) -> Vec<PageBuf> {
+    let mut c = Canvas::new(brand.clone());
     for (i, b) in blocks.iter().enumerate() {
         let next = blocks.get(i + 1).map(Block::min_height).unwrap_or(0.0);
         c.place(b, next);
@@ -1041,7 +1137,7 @@ fn action_card(n: usize, i: &ActionItem, examples: usize) -> Block {
     }
 }
 
-fn build(r: &SiteReport) -> Vec<Block> {
+fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
     let z = &r.timezone;
     let mut b = Vec::new();
     let s = &r.summary;
@@ -1049,7 +1145,10 @@ fn build(r: &SiteReport) -> Vec<Block> {
     // Title
     b.push(Block::Text {
         lines: wrap(
-            &[run("TECHNICAL SEO REPORT", BODY.size(8.0).bold().color(PRIMARY))],
+            &[run(
+                "TECHNICAL SEO REPORT",
+                BODY.size(8.0).bold().color(brand.text()),
+            )],
             CONTENT_W,
         ),
         after: 2.0,
@@ -1119,9 +1218,9 @@ fn build(r: &SiteReport) -> Vec<Block> {
     });
     b.push(Block::Card {
         lines: wrap(&[run(&s.headline, BODY.size(10.5))], card_inner()),
-        fill: ACCENT,
-        border: ACCENT,
-        accent: Some(PRIMARY),
+        fill: brand.tint(),
+        border: brand.tint(),
+        accent: Some(brand.accent),
     });
     if r.basis.crawl.is_some() {
         b.push(Block::Figures(vec![
@@ -1183,7 +1282,9 @@ fn build(r: &SiteReport) -> Vec<Block> {
         title: "Fix these first".into(),
     });
     if r.basis.crawl.is_none() {
-        b.push(plain("No crawl has been analysed yet, so there is nothing to prioritise."));
+        b.push(plain(
+            "No crawl has been analysed yet, so there is nothing to prioritise.",
+        ));
     } else if r.all_issue_groups.is_empty() {
         b.push(plain(
             "No open issues were found in the latest analysed crawl.",
@@ -1449,9 +1550,14 @@ fn build(r: &SiteReport) -> Vec<Block> {
 
 /// Renders the report as a PDF document.
 pub fn render(r: &SiteReport) -> Vec<u8> {
-    let blocks = build(r);
+    render_branded(r, &Brand::default())
+}
+
+/// Renders the report as a PDF with the given name, link and accent.
+pub fn render_branded(r: &SiteReport, brand: &Brand) -> Vec<u8> {
+    let blocks = build(r, brand);
     let generated = r.timezone.format(r.generated_at);
-    let pages = layout(&blocks, &r.website.primary_domain, &generated);
+    let pages = layout(&blocks, &r.website.primary_domain, &generated, brand);
     write_pdf(
         &pages,
         &format!("SEO report: {}", r.website.primary_domain),
@@ -1463,6 +1569,24 @@ pub fn render(r: &SiteReport) -> Vec<u8> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brand_accepts_only_safe_values() {
+        let b = Brand::new(
+            "Pastory Joseph",
+            Some("https://pastatrade101.com"),
+            Some("#f7931a"),
+        )
+        .unwrap();
+        assert_eq!(b.name, "Pastory Joseph");
+        assert_eq!(b.url.as_deref(), Some("https://pastatrade101.com"));
+        // Orange is too light for small text: the label colour is darker.
+        assert!(b.text().0 < b.accent.0);
+        assert!(Brand::new("x", None, Some("orange")).is_none());
+        let js = Brand::new("x", Some("javascript:alert(1)"), None).unwrap();
+        assert_eq!(js.url, None);
+        assert_eq!(Brand::new("  ", None, None).unwrap().name, "SEO Check");
+    }
 
     #[test]
     fn wraps_long_urls_inside_the_width() {
@@ -1477,9 +1601,10 @@ mod tests {
             .flat_map(|l| l.runs.iter().map(|r| r.text.clone()))
             .collect();
         assert_eq!(joined, url, "wrapping must not drop or add characters");
-        assert!(lines
+        assert!(lines.iter().all(|l| l
+            .runs
             .iter()
-            .all(|l| l.runs.iter().all(|r| r.link.as_deref() == Some(url.as_str()))));
+            .all(|r| r.link.as_deref() == Some(url.as_str()))));
     }
 
     #[test]
@@ -1505,7 +1630,7 @@ mod tests {
 
     #[test]
     fn writes_a_valid_file_structure() {
-        let mut c = Canvas::new();
+        let mut c = Canvas::new(Brand::default());
         c.place(&plain("Hello"), 0.0);
         c.new_page();
         c.place(&para(vec![url_run("https://example.com/", BODY)]), 0.0);
@@ -1521,7 +1646,11 @@ mod tests {
         assert!(text.contains("/URI (https://example.com/)"));
         assert!(!text.contains("127.0.0.1"));
         // xref offsets (byte positions) point at the objects.
-        let find = |needle: &[u8]| pdf.windows(needle.len()).rposition(|w| w == needle).unwrap();
+        let find = |needle: &[u8]| {
+            pdf.windows(needle.len())
+                .rposition(|w| w == needle)
+                .unwrap()
+        };
         let sx = find(b"startxref\n") + "startxref\n".len();
         let start: usize = std::str::from_utf8(&pdf[sx..])
             .unwrap()
@@ -1544,7 +1673,7 @@ mod tests {
 
     #[test]
     fn cards_move_to_the_next_page_instead_of_splitting() {
-        let mut c = Canvas::new();
+        let mut c = Canvas::new(Brand::default());
         c.y = PAGE_H - BOTTOM - 40.0;
         let lines = wrap(&[run("word ".repeat(200), BODY)], card_inner());
         let card = Block::Card {
@@ -1563,7 +1692,7 @@ mod tests {
 
     #[test]
     fn very_long_cards_split_across_pages() {
-        let mut c = Canvas::new();
+        let mut c = Canvas::new(Brand::default());
         let lines = wrap(&[run("word ".repeat(4000), BODY)], card_inner());
         c.place(
             &Block::Card {
@@ -1580,7 +1709,7 @@ mod tests {
 
     #[test]
     fn headings_are_not_left_alone_at_a_page_bottom() {
-        let mut c = Canvas::new();
+        let mut c = Canvas::new(Brand::default());
         c.y = PAGE_H - BOTTOM - 60.0;
         let h = Block::Heading {
             kicker: "K".into(),

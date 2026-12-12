@@ -6,7 +6,9 @@ All report endpoints are read-only and need `projects.read`. They are built from
 |---|---|
 | `GET /api/v1/orgs/{org}/websites/{website}/report` | Small overview card: latest crawl, open counts per severity, top 10 actions, basis sentence. |
 | `GET /api/v1/orgs/{org}/websites/{website}/report/full` | Complete report as JSON (`SiteReport`, `schema_version` 1). The main source for a report page. |
-| `…/report/full?format=html` | Self-contained printable HTML (no scripts; served with a sandboxing CSP). Add `&download=true` for a file. Print to PDF from the browser. |
+| `…/report/full?format=pdf` | A4 PDF, always sent as a file. Drawn by the engine (`crates/report/src/pdf.rs`, no browser and no new dependency), so it has its own header, footer and page numbers and no browser print header. Optional `brand_name`, `brand_url` (http(s) only) and `brand_accent` (`#rrggbb`). |
+| `…?tz=+03:00` | Any format: prints times with this UTC offset (default UTC). Stored data stays in UTC. 400 for anything that is not an offset between -14:00 and +14:00. |
+| `…/report/full?format=html` | Self-contained printable HTML (no scripts; served with a sandboxing CSP). Add `&download=true` for a file. |
 | `…/report/full?format=markdown` | Markdown for tickets or documents. Crawled text is escaped. |
 | `GET …/websites/{website}/action-plan?limit=N` | The ranked fix list on its own (1-100 items). |
 | `GET …/pages/{page}` | Per-page report: latest snapshot plus that page's open findings. |
@@ -17,10 +19,12 @@ All report endpoints are read-only and need `projects.read`. They are built from
 | Field | Content | Suggested UI |
 |---|---|---|
 | `summary.headline` | One sentence derived only from the numbers. | Banner |
-| `summary.*` | Pages checked, pages with critical/high issues, `share_without_serious_issues` (0-1 ratio; not a score), open counts, changes since the previous crawl, active incidents. | KPI tiles |
-| `basis` | `statement`, crawl metadata, `complete`, `limitations[]`. | Always visible under the KPIs. Never hide the limitations. |
+| `summary.*` | `pages_checked` (URLs that answered with any HTTP status in the latest crawl), `pages_with_serious_issues` (at least one critical or high finding), `pages_with_any_issue`, `share_without_serious_issues` (0-1 ratio; not a score), open finding counts (occurrences, not pages), `issue_groups` (kinds of issue), `baseline` (true for the first analysed crawl: nothing is new or fixed yet), changes since the previous crawl, active incidents. Pages and findings are different units; never add them. | KPI tiles |
+| `basis` | `statement`, crawl metadata, `complete`, `limitations[]`, `crawl_activity` (discovered, requested, answered, failed, analysed, skipped, retries, recovered, slow-down answers, rendering). A counter an older crawl did not record is `null`, never 0: show "not recorded". | Always visible under the KPIs. Never hide the limitations. |
+| `timezone` | Label and offset used to print times (from `tz`). | Use for every displayed time. |
+| `tool_configuration` | Settings of this tool to change for the next crawl (page budget reached, external links off, retries off, rate limiting met, Search Console not connected). Not website fixes. | Separate box |
 | `quick_wins` | At most 5 low-effort items of medium severity or higher. | Checklist |
-| `action_plan` | Top 15 rule groups ranked by `priority_score`, each with `recommendation`, `impact`, `effort`, `affected` and `example_urls`. | Cards; link to findings filtered by `rule_id` |
+| `action_plan` | Top 15 rule groups ranked as described in `audit-rules.md` (group, severity, confidence, pages; effort breaks ties). Each has `recommendation`, `impact`, `effort`, `affected` (findings), `affected_pages`, `confidence`, `priority_tier`, `priority_label`, `priority_reason` (why it sits there), `depends_on`/`dependent` (shared root cause), `reproduced`/`observed_once`/`persistent` and `example_urls`. `action_plan_total` is the number of groups; `all_issue_groups` lists every one in the same order. | Cards; say "showing N of M"; link to findings filtered by `rule_id` |
 | `changes` | Findings opened, resolved or regressed by the latest crawl. | Diff list |
 | `findings.by_category` | Per category: severity totals plus rules with affected counts. `label` is display-ready. | Table + accordion |
 | `findings.by_classification`, `by_status` | Counts. | Small charts |

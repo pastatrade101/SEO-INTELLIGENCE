@@ -649,7 +649,10 @@ fn availability(cx: &mut Ctx<'_>) {
             }
             (Some(s), _) if (400..500).contains(&s) => {
                 if matches!(s, 401 | 403) {
-                    let ev = merge(common, json!({"status": s, "note": "Access was refused. This can be bot protection or a login wall rather than a missing page; open the URL in a browser to confirm."}));
+                    let ev = merge(
+                        common,
+                        json!({"status": s, "note": "Access was refused. This can be bot protection or a login wall rather than a missing page; open the URL in a browser to confirm."}),
+                    );
                     cx.page(&HTTP_4XX, p, format!("Page refused access (HTTP {s})"), ev);
                     cx.tune(0.6, "heuristic");
                 } else {
@@ -1009,9 +1012,12 @@ fn content(cx: &mut Ctx<'_>) {
         }
         if indexable {
             match h.meta_description.as_deref().map(str::trim) {
-                None | Some("") => {
-                    cx.page(&META_DESC_MISSING, p, "Missing meta description", raw(json!({})))
-                }
+                None | Some("") => cx.page(
+                    &META_DESC_MISSING,
+                    p,
+                    "Missing meta description",
+                    raw(json!({})),
+                ),
                 Some(d) if d.chars().count() > META_DESCRIPTION_MAX_CHARS => {
                     let n = d.chars().count();
                     cx.page(
@@ -1373,7 +1379,9 @@ fn sitemap_reason(p: &PageInput) -> Option<(String, Option<&'static str>)> {
         ));
     }
     match (p.status, p.error_kind.as_deref()) {
-        (Some(s), _) if s >= 500 => return Some((format!("server error (HTTP {s})"), Some("server_error"))),
+        (Some(s), _) if s >= 500 => {
+            return Some((format!("server error (HTTP {s})"), Some("server_error")))
+        }
         (Some(s), _) if s != 200 => return Some((format!("HTTP {s}"), None)),
         (None, kind) => {
             return Some((
@@ -1755,7 +1763,11 @@ fn site_level(cx: &mut Ctx<'_>) {
         let wasted = fetched.iter().filter(|p| !p.indexable()).count();
         let share = wasted as f64 / fetched.len() as f64;
         if share > 0.25 {
-            let sev = if fetched.len() < 1000 { "low" } else { "medium" };
+            let sev = if fetched.len() < 1000 {
+                "low"
+            } else {
+                "medium"
+            };
             cx.site(&BUDGET_WASTE, "budget_waste", format!("{:.0}% of crawled URLs are not indexable", share * 100.0), json!({"crawled": fetched.len(), "not_indexable": wasted, "share": (share * 1000.0).round() / 1000.0}));
             if let Some(last) = cx.issues.last_mut() {
                 last.severity = sev;
@@ -1866,7 +1878,10 @@ pub const RULE_NAMES: &[(&str, &str)] = &[
         "http.intermittent_error",
         "Pages that failed once and worked on retry",
     ),
-    ("http.rate_limited", "Crawler rate-limited by the server (429)"),
+    (
+        "http.rate_limited",
+        "Crawler rate-limited by the server (429)",
+    ),
     (
         "performance.slow_server_response",
         "Slow server response time",

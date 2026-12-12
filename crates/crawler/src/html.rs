@@ -515,7 +515,10 @@ mod tests {
         assert!(!d.structured_data[1].valid);
         assert!(d.text.contains("Serengeti National Park"));
         assert!(!d.text.contains("not text"));
-        assert_eq!(d.script_count, 1, "JSON-LD blocks are not counted as scripts");
+        assert_eq!(
+            d.script_count, 1,
+            "JSON-LD blocks are not counted as scripts"
+        );
         assert!(!d.js_app_root);
         assert!(!d.js_dependent());
     }
@@ -531,7 +534,9 @@ mod tests {
 
         // A server-rendered page with a mount point and real text is not a shell.
         let words = "word ".repeat(400);
-        let ssr = format!(r#"<html><body><div id="__next"><h1>Title</h1><p>{words}</p></div></body></html>"#);
+        let ssr = format!(
+            r#"<html><body><div id="__next"><h1>Title</h1><p>{words}</p></div></body></html>"#
+        );
         assert!(!extract(&ssr, "bot").js_dependent());
     }
 

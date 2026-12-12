@@ -48,7 +48,8 @@ export default function Results({ scan, report, verdict, facts, panel, severity_
 
     const actions = (
         <>
-            <Button variant="outline" size="sm" onClick={() => window.print()} aria-label="Save PDF or print report"><Printer aria-hidden /> <span className="hidden sm:inline">Save PDF / Print</span></Button>
+            <Button variant="outline" size="sm" asChild><a href={scan.links.pdf} aria-label="Download PDF report"><Download aria-hidden /> <span className="hidden sm:inline">Download PDF</span></a></Button>
+            <Button variant="outline" size="sm" onClick={() => window.print()} aria-label="Print report"><Printer aria-hidden /> <span className="hidden md:inline">Print</span></Button>
             <Button variant="outline" size="sm" asChild><a href={scan.links.markdown} aria-label="Download Markdown report"><Download aria-hidden /> <span className="hidden sm:inline">Markdown</span></a></Button>
             <Button variant="outline" size="sm" onClick={() => router.post(scan.links.again)} aria-label="Check again"><RotateCw aria-hidden /> <span className="hidden md:inline">Check again</span></Button>
             <Button size="sm" onClick={() => openQuote()}><Send aria-hidden /> <span>Request a quote</span></Button>

@@ -155,7 +155,9 @@ pub fn render(r: &SiteReport) -> String {
     if r.basis.crawl.is_some() {
         m.push_str("## Changes since the previous crawl\n\n");
         if s.baseline {
-            m.push_str("There is no earlier crawl to compare with. This crawl is the baseline.\n\n");
+            m.push_str(
+                "There is no earlier crawl to compare with. This crawl is the baseline.\n\n",
+            );
         } else {
             let c = &s.changes_since_previous_crawl;
             let _ = writeln!(

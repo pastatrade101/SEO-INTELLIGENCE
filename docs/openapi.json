@@ -4571,7 +4571,7 @@
           {
             "name": "format",
             "in": "query",
-            "description": "`json` (default), `html` (self-contained, printable) or `markdown`.",
+            "description": "`json` (default), `html` (self-contained, printable), `markdown` or\n`pdf` (A4, always sent as a file download).",
             "required": false,
             "schema": {
               "type": [
@@ -4588,11 +4588,59 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "description": "UTC offset used to print times, such as `+03:00` or `-05:30`.\nDefaults to UTC. Stored data stays in UTC.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "brand_name",
+            "in": "query",
+            "description": "pdf: name printed in the header (default \"SEO Check\").",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "brand_url",
+            "in": "query",
+            "description": "pdf: http(s) link printed in the footer.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "brand_accent",
+            "in": "query",
+            "description": "pdf: accent colour as `#rrggbb`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "JSON, or text/html / text/markdown per `format`",
+            "description": "JSON, or text/html / text/markdown / application/pdf per `format`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4600,6 +4648,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Unknown format or invalid `tz`"
           },
           "404": {
             "description": ""
@@ -5122,21 +5173,52 @@
           "effort",
           "impact",
           "affected",
+          "affected_pages",
           "regressions",
           "example_urls",
+          "confidence",
+          "reproduced",
+          "observed_once",
+          "persistent",
+          "dependent",
+          "priority_tier",
+          "priority_label",
+          "priority_reason",
           "priority_score"
         ],
         "properties": {
           "affected": {
             "type": "integer",
             "format": "int64",
-            "description": "Number of open occurrences (usually pages) affected."
+            "description": "Number of open occurrences (findings) of the rule. For page rules this\nis one per page; for site rules it counts site-level findings."
+          },
+          "affected_pages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct pages with at least one open occurrence (0 for site-level\nrules)."
           },
           "category": {
             "type": "string"
           },
           "classification": {
             "type": "string"
+          },
+          "confidence": {
+            "type": "number",
+            "format": "double",
+            "description": "Average confidence of the open occurrences (0-1)."
+          },
+          "dependent": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Occurrences that carry the `depends_on` root cause."
+          },
+          "depends_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Rule that this group depends on (shared root cause), when most of its\noccurrences point at pages failing for that rule."
           },
           "effort": {
             "type": "string"
@@ -5151,10 +5233,32 @@
           "impact": {
             "type": "string"
           },
+          "observed_once": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Occurrences seen once (no retry) in the crawl."
+          },
+          "persistent": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Occurrences reported by 2 or more consecutive crawls."
+          },
+          "priority_label": {
+            "type": "string"
+          },
+          "priority_reason": {
+            "type": "string",
+            "description": "Plain-language reason for the position in the plan."
+          },
           "priority_score": {
             "type": "number",
             "format": "double",
-            "description": "Ordering score: severity weight × confidence × log2(1 + affected) ÷\neffort weight. Only meaningful for ranking within one website."
+            "description": "Sort key derived from the ordering (tier, then severity, confidence,\npages affected; effort only breaks ties). Higher comes first. It has\nno meaning beyond ordering one website's plan."
+          },
+          "priority_tier": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 = availability and indexing blockers, 2 = crawl and index\ncorrectness, 3 = on-page content, 4 = enhancements, heuristics,\nsecurity hardening and accessibility. See [`priority_tier`]."
           },
           "recommendation": {
             "type": "string"
@@ -5162,6 +5266,11 @@
           "regressions": {
             "type": "integer",
             "format": "int64"
+          },
+          "reproduced": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Occurrences whose evidence says every attempt in the crawl failed."
           },
           "rule_id": {
             "type": "string"
@@ -5416,6 +5525,16 @@
               },
               {
                 "$ref": "#/components/schemas/CrawlInfo"
+              }
+            ]
+          },
+          "crawl_activity": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CrawlActivity"
               }
             ]
           },
@@ -5858,6 +5977,87 @@
           "website_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "CrawlActivity": {
+        "type": "object",
+        "description": "What the crawler did, from the crawl's own counters. A counter that the\ncrawl did not record (older crawls) is `None`, never 0.",
+        "required": [
+          "urls_discovered",
+          "urls_requested",
+          "responses_received",
+          "requests_failed",
+          "html_pages_analysed",
+          "urls_skipped",
+          "rendering"
+        ],
+        "properties": {
+          "html_pages_analysed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "HTML pages with a 2xx response that were analysed."
+          },
+          "max_retries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many times each failing URL could be retried."
+          },
+          "recovered_after_retry": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "URLs that failed first and then answered on a retry."
+          },
+          "rendering": {
+            "type": "string",
+            "description": "`raw_html`: pages were analysed as served, without running scripts."
+          },
+          "requests_failed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requests that got no usable response (timeout, DNS, connection)."
+          },
+          "responses_received": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Requests that got an HTTP response (any status)."
+          },
+          "retries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Extra attempts made after a 429, 5xx, timeout or connection error."
+          },
+          "throttled_responses": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "429 or 503 answers that made the crawler slow down."
+          },
+          "urls_discovered": {
+            "type": "integer",
+            "format": "int64",
+            "description": "URLs found in links, sitemaps and redirects."
+          },
+          "urls_requested": {
+            "type": "integer",
+            "format": "int64",
+            "description": "URLs the crawler requested (answered or failed)."
+          },
+          "urls_skipped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "URLs not requested: robots.txt rules, out of scope, crawl traps."
           }
         }
       },
@@ -6430,6 +6630,24 @@
           }
         ]
       },
+      "DisplayZone": {
+        "type": "object",
+        "description": "A fixed UTC offset for display. The report has no time-zone database, so\nthe caller passes the offset in effect (for example `+03:00`).",
+        "required": [
+          "label",
+          "offset_minutes"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "\"UTC\" or \"UTC+03:00\"."
+          },
+          "offset_minutes": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "EmergencyStop": {
         "type": "object",
         "required": [
@@ -6582,7 +6800,8 @@
           "first_seen_at",
           "last_seen_at",
           "detected_at",
-          "regression_count"
+          "regression_count",
+          "times_seen"
         ],
         "properties": {
           "category": {
@@ -6668,6 +6887,11 @@
               "string",
               "null"
             ]
+          },
+          "times_seen": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Consecutive crawls that reported the finding (reset when it is\nreopened). 2 or more means it persisted across crawls."
           },
           "title": {
             "type": "string"
@@ -8635,7 +8859,8 @@
                 "first_seen_at",
                 "last_seen_at",
                 "detected_at",
-                "regression_count"
+                "regression_count",
+                "times_seen"
               ],
               "properties": {
                 "category": {
@@ -8721,6 +8946,11 @@
                     "string",
                     "null"
                   ]
+                },
+                "times_seen": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Consecutive crawls that reported the finding (reset when it is\nreopened). 2 or more means it persisted across crawls."
                 },
                 "title": {
                   "type": "string"
@@ -10221,11 +10451,15 @@
         "required": [
           "schema_version",
           "generated_at",
+          "timezone",
           "website",
           "basis",
           "summary",
           "findings",
           "action_plan",
+          "action_plan_total",
+          "all_issue_groups",
+          "tool_configuration",
           "quick_wins",
           "changes",
           "worst_pages",
@@ -10239,7 +10473,19 @@
             "items": {
               "$ref": "#/components/schemas/ActionItem"
             },
-            "description": "Fixes ranked by value for effort (highest first, at most 15)."
+            "description": "The first 15 issue groups of the ranked plan: availability and\nindexing blockers first, then crawl/index correctness, on-page\ncontent and enhancements (see each item's `priority_reason`)."
+          },
+          "action_plan_total": {
+            "type": "integer",
+            "description": "Number of issue groups (rules with open findings) in the full plan.",
+            "minimum": 0
+          },
+          "all_issue_groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionItem"
+            },
+            "description": "Every open issue group, ranked, with up to five example URLs each.\nThe complete per-URL list is the findings endpoint filtered by\n`rule_id`."
           },
           "basis": {
             "$ref": "#/components/schemas/Basis"
@@ -10299,6 +10545,17 @@
           },
           "summary": {
             "$ref": "#/components/schemas/Summary"
+          },
+          "timezone": {
+            "$ref": "#/components/schemas/DisplayZone",
+            "description": "Time zone used for the times printed in HTML, Markdown and PDF\nrenderings. JSON timestamps are always UTC (RFC 3339)."
+          },
+          "tool_configuration": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Changes to the crawl setup that would make the next report more\ncomplete. These are tool settings, not website fixes."
           },
           "trend": {
             "type": "array",
@@ -10455,7 +10712,10 @@
           "headline",
           "pages_checked",
           "pages_with_serious_issues",
+          "pages_with_any_issue",
           "open_findings",
+          "issue_groups",
+          "baseline",
           "changes_since_previous_crawl",
           "active_incidents"
         ],
@@ -10464,6 +10724,10 @@
             "type": "integer",
             "format": "int64"
           },
+          "baseline": {
+            "type": "boolean",
+            "description": "True when no earlier crawl was analysed: this crawl is the baseline,\nso nothing can be reported as fixed, new or recurring yet."
+          },
           "changes_since_previous_crawl": {
             "$ref": "#/components/schemas/ChangeCounts"
           },
@@ -10471,13 +10735,24 @@
             "type": "string",
             "description": "Plain-language overview, derived only from the numbers below."
           },
+          "issue_groups": {
+            "type": "integer",
+            "description": "Kinds of issue (rules) with open findings.",
+            "minimum": 0
+          },
           "open_findings": {
-            "$ref": "#/components/schemas/SeverityTotals"
+            "$ref": "#/components/schemas/SeverityTotals",
+            "description": "Open findings (occurrences), by severity. One page can carry several\nfindings, so this is not a page count."
           },
           "pages_checked": {
             "type": "integer",
             "format": "int64",
-            "description": "HTML pages fetched successfully in the latest analysed crawl."
+            "description": "URLs that answered with any HTTP status in the latest analysed crawl\n(pages that failed with a 5xx count here too)."
+          },
+          "pages_with_any_issue": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of those, pages with at least one open finding of any severity."
           },
           "pages_with_serious_issues": {
             "type": "integer",

@@ -437,7 +437,15 @@ pub async fn generate(
     let history = q::crawl_history(tx, website_id, 12).await?;
     let search = search_section(tx, website_id).await?;
 
-    let (coverage, changes, change_counts, pages_checked, serious_pages, any_issue_pages, top_pages) = match &crawl {
+    let (
+        coverage,
+        changes,
+        change_counts,
+        pages_checked,
+        serious_pages,
+        any_issue_pages,
+        top_pages,
+    ) = match &crawl {
         Some(c) => {
             let cov = Coverage {
                 status_classes: q::status_classes(tx, c.id).await?,
@@ -635,7 +643,11 @@ pub fn assemble(mut p: Parts) -> SiteReport {
             &open,
             p.pages_checked,
             p.serious_pages,
-            if baseline { None } else { Some(&p.change_counts) },
+            if baseline {
+                None
+            } else {
+                Some(&p.change_counts)
+            },
             active_incidents,
         ),
         pages_checked: p.pages_checked,
@@ -749,10 +761,22 @@ impl CrawlActivity {
         vec![
             ("URLs discovered", self.urls_discovered.to_string()),
             ("URLs requested", self.urls_requested.to_string()),
-            ("Answered (any HTTP status)", self.responses_received.to_string()),
-            ("No usable answer (timeout, DNS, connection)", self.requests_failed.to_string()),
-            ("HTML pages analysed (2xx)", self.html_pages_analysed.to_string()),
-            ("Not requested (robots.txt, scope, crawl traps)", self.urls_skipped.to_string()),
+            (
+                "Answered (any HTTP status)",
+                self.responses_received.to_string(),
+            ),
+            (
+                "No usable answer (timeout, DNS, connection)",
+                self.requests_failed.to_string(),
+            ),
+            (
+                "HTML pages analysed (2xx)",
+                self.html_pages_analysed.to_string(),
+            ),
+            (
+                "Not requested (robots.txt, scope, crawl traps)",
+                self.urls_skipped.to_string(),
+            ),
             ("Retries made", opt(self.retries)),
             ("Recovered on retry", opt(self.recovered_after_retry)),
             ("Slow-down answers (429/503)", opt(self.throttled_responses)),
@@ -989,7 +1013,11 @@ pub fn tool_configuration(crawl: Option<&Crawl>, search_connected: bool) -> Vec<
     if c.stop_reason.as_deref() == Some("page_budget") {
         t.push("Raise the page limit (max_pages) so the next crawl covers the whole site.".into());
     }
-    if c.config.get("check_external_links").and_then(Value::as_bool) == Some(false) {
+    if c.config
+        .get("check_external_links")
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
         t.push("Turn on check_external_links to check links to other websites.".into());
     }
     if stat(&c.stats, "max_retries") == Some(0) {
@@ -1022,14 +1050,7 @@ mod tests {
 
     #[test]
     fn headline_without_crawl() {
-        let h = headline(
-            false,
-            &SeverityTotals::default(),
-            0,
-            0,
-            None,
-            0,
-        );
+        let h = headline(false, &SeverityTotals::default(), 0, 0, None, 0);
         assert!(h.starts_with("No crawl"));
     }
 
@@ -1086,7 +1107,10 @@ mod tests {
             ..Default::default()
         };
         let h = headline(true, &open, 10, 2, None, 0);
-        assert!(h.contains("first analysed crawl, so it is the baseline"), "{h}");
+        assert!(
+            h.contains("first analysed crawl, so it is the baseline"),
+            "{h}"
+        );
         assert!(!h.contains("Since the previous crawl"), "{h}");
     }
 

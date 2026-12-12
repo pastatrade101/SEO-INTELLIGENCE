@@ -73,6 +73,34 @@ class ResultsPageTest extends TestCase
                 ->has('severity_bar', 4));
     }
 
+    public function test_pdf_download_asks_the_engine_for_a_branded_pdf_in_the_report_time_zone(): void
+    {
+        config([
+            'seo.report.timezone' => 'Africa/Dar_es_Salaam',
+            'seo.report.brand_name' => 'Pastory Joseph',
+            'seo.report.brand_accent' => '#f7931a',
+        ]);
+        Http::fake([
+            'engine.test/api/v1/auth/login' => Http::response(['token' => 't']),
+            'engine.test/api/v1/orgs/org-1/websites/*/report/full*' => Http::response('%PDF-1.4 test', 200, ['Content-Type' => 'application/pdf']),
+        ]);
+        $scan = $this->scan();
+
+        $res = $this->get(route('scans.download', [$scan, 'pdf']));
+        $res->assertOk();
+        $this->assertSame('application/pdf', $res->headers->get('Content-Type'));
+        $this->assertStringContainsString('.pdf"', (string) $res->headers->get('Content-Disposition'));
+        $this->assertStringStartsWith('%PDF', $res->getContent());
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'format=pdf')
+            && str_contains($request->url(), 'tz=%2B03%3A00')
+            && str_contains($request->url(), 'brand_name=Pastory'));
+    }
+
+    public function test_unknown_download_formats_are_not_found(): void
+    {
+        $this->get(route('scans.download', [$this->scan(), 'docx']))->assertNotFound();
+    }
+
     public function test_results_page_explains_when_the_engine_is_down(): void
     {
         Http::fake(['*' => Http::response([], 500)]);

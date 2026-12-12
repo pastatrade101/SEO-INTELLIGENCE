@@ -126,11 +126,24 @@ The first crawl of a live website (a ~320-URL tourism site with image sitemaps a
 | 19 | Strict tenant isolation | **Done** for every Phase 1 table; new tables must add the RLS policy and a test |
 | 20 | Recover from interrupted jobs and worker failures | **Done**: `crashed_worker_job_is_reclaimed_and_stale_worker_cannot_overwrite`, `lease_expiry_on_final_attempt_dead_letters`, `graceful_shutdown_drains_in_flight_work` |
 
+## Production hardening of crawler and reports (2026-12-12)
+
+- Crawler: per-request timeout setting (`request_timeout_ms`, 1 000-60 000; unset keeps the fetcher default), retries for 429, 5xx, timeouts and connection errors (`max_retries` 0-5, default 2) with exponential backoff (`retry_backoff_ms`, default 2 000, honours Retry-After, capped at 30 s), per-host slow-down after 429/503. Every attempt is kept on the crawl page (`observations`: time, status, ms, request id).
+- Findings: three new rules (`http.intermittent_error`, `http.rate_limited`, `performance.slow_server_response`), persistence within a crawl (observed once, reproduced, intermittent), richer evidence, `times_seen` across crawls, JS-shell detection with lower confidence.
+- Ranking: four priority groups so outages come first; shared root cause (`depends_on`) for broken links and sitemap entries that point at 5xx pages.
+- Fix verification: failed fetches, 5xx and 429 answers no longer resolve findings on that page.
+- Reports: counts in separate units, first crawl reported as a baseline, crawl activity with "not recorded" instead of 0, settings to change kept apart from website fixes, every kind of issue in an appendix, times in a chosen offset (`tz`).
+- PDF: drawn by the engine (`format=pdf`), branded from the web app's config; the web app's print stylesheet no longer leaves room for the browser's own header and footer.
+- Tests: `crates/audit/tests/evidence.rs`, `crates/report/tests/pdf_render.rs` (renders seven fixture PDFs; set `PDF_OUT` to keep them), ranking tests in `seo-db`, API PDF test, worker recheck test.
+
 ## Known limitations and open items
 - **Caddy / automatic HTTPS:** not exercised; it needs a real public hostname and DNS.
 - **cargo-audit:** run manually (see Phase 2 log); still to be added to CI (threat T19).
 - **Rate limiting** is per API instance (in memory); see the note in `crates/auth/src/ratelimit.rs`.
 - **Users** are created by platform admins with an initial password. Invitations, password reset, MFA and SSO are not implemented.
 - **Backup restore** is documented but not yet rehearsed.
+- **No JavaScript rendering.** Pages are analysed as raw HTML; findings on script-built pages carry lower confidence and a note. A rendering service is not included.
+- **PDF fonts:** the engine's PDF uses the standard Helvetica fonts (Latin-1 text). Characters outside that set print as "?"; embedding a Unicode font would add a dependency.
+- **No real-user or Core Web Vitals data.** Response times are what the crawler measured from one place.
 - **No benchmarks yet.** None are claimed. Throughput and memory measurements are a Phase 7 deliverable.
 - **Existing SEO agents** have not been inspected: none were available in this environment (risk R1).

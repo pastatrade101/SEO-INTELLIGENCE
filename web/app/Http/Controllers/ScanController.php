@@ -160,15 +160,27 @@ class ScanController extends Controller
 
     public function download(Scan $scan, string $format): Response
     {
-        abort_unless(in_array($format, ['markdown', 'html'], true), 404);
+        $types = [
+            'markdown' => ['md', 'text/markdown; charset=utf-8'],
+            'html' => ['html', 'text/html; charset=utf-8'],
+            'pdf' => ['pdf', 'application/pdf'],
+        ];
+        abort_unless(isset($types[$format]), 404);
+        [$ext, $type] = $types[$format];
         $body = $this->engine->export($scan->website_id, $format);
-        $ext = $format === 'markdown' ? 'md' : 'html';
         $name = 'seo-report-'.preg_replace('/[^a-z0-9.-]/i', '', $scan->host).'-'.now()->format('Ymd').'.'.$ext;
 
-        return response($body, 200, [
-            'Content-Type' => $format === 'markdown' ? 'text/markdown; charset=utf-8' : 'text/html; charset=utf-8',
+        $headers = [
+            'Content-Type' => $type,
             'Content-Disposition' => 'attachment; filename="'.$name.'"',
-        ]);
+            'X-Content-Type-Options' => 'nosniff',
+        ];
+        if ($format === 'html') {
+            // Crawled text is untrusted: no scripts, no remote loads.
+            $headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+        }
+
+        return response($body, 200, $headers);
     }
 
     // ------------------------------------------------------------------
@@ -191,6 +203,7 @@ class ScanController extends Controller
                 'cancel' => route('scans.cancel', $scan),
                 'again' => route('scans.again', $scan),
                 'markdown' => route('scans.download', [$scan, 'markdown']),
+                'pdf' => route('scans.download', [$scan, 'pdf']),
                 'quote' => route('scans.quote', $scan),
             ],
         ];

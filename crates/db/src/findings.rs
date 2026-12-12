@@ -540,7 +540,10 @@ pub fn rank_actions(items: &mut [ActionItem]) {
             ));
         }
         if i.persistent > 0 {
-            why.push(format!("{} also reported by the previous crawl", i.persistent));
+            why.push(format!(
+                "{} also reported by the previous crawl",
+                i.persistent
+            ));
         }
         let mut reason = why.join(" · ");
         if let Some(dep) = &i.depends_on {
@@ -854,8 +857,8 @@ mod tests {
         i.dependent = 90;
         let mut plan = vec![i];
         rank_actions(&mut plan);
-        assert!(plan[0]
-            .priority_reason
-            .contains("90 of 104 occurrence(s) share a root cause with the http.server_error findings"));
+        assert!(plan[0].priority_reason.contains(
+            "90 of 104 occurrence(s) share a root cause with the http.server_error findings"
+        ));
     }
 }

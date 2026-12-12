@@ -394,9 +394,10 @@ const REQUEST_ID_HEADERS: &[&str] = &[
 ];
 
 fn request_id(r: &seo_fetch::Response) -> Option<String> {
-    REQUEST_ID_HEADERS
-        .iter()
-        .find_map(|h| r.header(h).map(|v| format!("{h}: {}", v.chars().take(120).collect::<String>())))
+    REQUEST_ID_HEADERS.iter().find_map(|h| {
+        r.header(h)
+            .map(|v| format!("{h}: {}", v.chars().take(120).collect::<String>()))
+    })
 }
 
 fn stat_map(stats: &Value, key: &str) -> HashMap<String, u64> {
@@ -1414,7 +1415,9 @@ impl Run {
                 // failure was reproduced.
                 let again = match &first {
                     (Some(s), _) => u16::try_from(*s).map(retryable_status).unwrap_or(false),
-                    (None, Some(kind)) => matches!(kind.as_str(), "timeout" | "connect" | "request"),
+                    (None, Some(kind)) => {
+                        matches!(kind.as_str(), "timeout" | "connect" | "request")
+                    }
                     _ => false,
                 };
                 if again && self.settings.max_retries > 0 {

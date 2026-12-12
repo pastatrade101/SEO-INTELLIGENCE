@@ -127,11 +127,26 @@ fn parts(crawl: Option<Crawl>, plan: Vec<ActionItem>, history: usize) -> Parts {
             .collect(),
         coverage: has_crawl.then(|| Coverage {
             status_classes: vec![
-                Bucket { key: "2xx".into(), count: 170 },
-                Bucket { key: "3xx".into(), count: 12 },
-                Bucket { key: "4xx".into(), count: 8 },
-                Bucket { key: "5xx".into(), count: 55 },
-                Bucket { key: "failed".into(), count: 3 },
+                Bucket {
+                    key: "2xx".into(),
+                    count: 170,
+                },
+                Bucket {
+                    key: "3xx".into(),
+                    count: 12,
+                },
+                Bucket {
+                    key: "4xx".into(),
+                    count: 8,
+                },
+                Bucket {
+                    key: "5xx".into(),
+                    count: 55,
+                },
+                Bucket {
+                    key: "failed".into(),
+                    count: 3,
+                },
             ],
             skipped: vec![],
             counts: CoverageCounts {
@@ -188,24 +203,104 @@ fn parts(crawl: Option<Crawl>, plan: Vec<ActionItem>, history: usize) -> Parts {
 }
 
 fn realistic_plan() -> Vec<ActionItem> {
-    let mut broken = item("links.broken_internal", "Broken internal links", "links", "medium", 1.0, 104, 104, "low", urls(5, "blog"));
+    let mut broken = item(
+        "links.broken_internal",
+        "Broken internal links",
+        "links",
+        "medium",
+        1.0,
+        104,
+        104,
+        "low",
+        urls(5, "blog"),
+    );
     broken.depends_on = Some("http.server_error".into());
     broken.dependent = 90;
-    let mut sitemap = item("sitemap.non_indexable_url", "Sitemap lists URLs that are not indexable", "sitemap", "medium", 1.0, 42, 42, "low", urls(5, "packages"));
+    let mut sitemap = item(
+        "sitemap.non_indexable_url",
+        "Sitemap lists URLs that are not indexable",
+        "sitemap",
+        "medium",
+        1.0,
+        42,
+        42,
+        "low",
+        urls(5, "packages"),
+    );
     sitemap.depends_on = Some("http.server_error".into());
     sitemap.dependent = 38;
-    let mut server = item("http.server_error", "Server error (5xx)", "availability", "high", 0.95, 55, 55, "medium", urls(5, "safari"));
+    let mut server = item(
+        "http.server_error",
+        "Server error (5xx)",
+        "availability",
+        "high",
+        0.95,
+        55,
+        55,
+        "medium",
+        urls(5, "safari"),
+    );
     server.reproduced = 41;
     server.observed_once = 14;
     vec![
-        item("meta_description.missing", "Missing meta description", "content", "low", 1.0, 80, 80, "low", urls(5, "tours")),
-        item("title.length", "Title length outside the usual range", "content", "low", 1.0, 30, 30, "low", urls(5, "trips")),
+        item(
+            "meta_description.missing",
+            "Missing meta description",
+            "content",
+            "low",
+            1.0,
+            80,
+            80,
+            "low",
+            urls(5, "tours"),
+        ),
+        item(
+            "title.length",
+            "Title length outside the usual range",
+            "content",
+            "low",
+            1.0,
+            30,
+            30,
+            "low",
+            urls(5, "trips"),
+        ),
         broken,
         sitemap,
         server,
-        item("security.headers", "Security headers missing", "security", "low", 0.9, 1, 0, "low", vec![]),
-        item("headings.h1_missing", "No H1 heading in the raw HTML", "content", "medium", 0.4, 12, 12, "low", urls(5, "app")),
-        item("images.missing_dimensions", "Images without a reserved size", "performance", "low", 0.8, 60, 60, "medium", urls(5, "gallery")),
+        item(
+            "security.headers",
+            "Security headers missing",
+            "security",
+            "low",
+            0.9,
+            1,
+            0,
+            "low",
+            vec![],
+        ),
+        item(
+            "headings.h1_missing",
+            "No H1 heading in the raw HTML",
+            "content",
+            "medium",
+            0.4,
+            12,
+            12,
+            "low",
+            urls(5, "app"),
+        ),
+        item(
+            "images.missing_dimensions",
+            "Images without a reserved size",
+            "performance",
+            "low",
+            0.8,
+            60,
+            60,
+            "medium",
+            urls(5, "gallery"),
+        ),
     ]
 }
 
@@ -233,11 +328,23 @@ fn render(name: &str, report: &SiteReport) -> (Vec<u8>, usize) {
 
 #[test]
 fn realistic_report_puts_outages_first_and_explains_counts() {
-    let mut r = assemble(parts(Some(crawl(None, json!({"retries": 84, "throttled_responses": 20, "recovered_after_retry": 26, "max_retries": 2, "rendering": "raw_html"}))), realistic_plan(), 1));
+    let mut r = assemble(parts(
+        Some(crawl(
+            None,
+            json!({"retries": 84, "throttled_responses": 20, "recovered_after_retry": 26, "max_retries": 2, "rendering": "raw_html"}),
+        )),
+        realistic_plan(),
+        1,
+    ));
     r.timezone = DisplayZone::parse("+03:00").unwrap();
     assert!(r.summary.baseline);
     assert_eq!(r.all_issue_groups[0].rule_id, "http.server_error");
-    let pos = |rule: &str| r.all_issue_groups.iter().position(|i| i.rule_id == rule).unwrap();
+    let pos = |rule: &str| {
+        r.all_issue_groups
+            .iter()
+            .position(|i| i.rule_id == rule)
+            .unwrap()
+    };
     assert!(pos("http.server_error") < pos("meta_description.missing"));
     assert!(pos("links.broken_internal") < pos("title.length"));
     assert!(pos("security.headers") > pos("title.length"));
@@ -252,7 +359,11 @@ fn realistic_report_puts_outages_first_and_explains_counts() {
 
 #[test]
 fn second_crawl_shows_changes() {
-    let r = assemble(parts(Some(crawl(None, json!({"retries": 3, "max_retries": 2}))), realistic_plan(), 3));
+    let r = assemble(parts(
+        Some(crawl(None, json!({"retries": 3, "max_retries": 2}))),
+        realistic_plan(),
+        3,
+    ));
     assert!(!r.summary.baseline);
     let (pdf, _) = render("second-crawl", &r);
     assert!(String::from_utf8_lossy(&pdf).contains("confirmed fixed"));
@@ -286,7 +397,11 @@ fn long_text_and_urls_wrap() {
 
 #[test]
 fn no_findings() {
-    let r = assemble(parts(Some(crawl(None, json!({"retries": 0, "max_retries": 2}))), vec![], 1));
+    let r = assemble(parts(
+        Some(crawl(None, json!({"retries": 0, "max_retries": 2}))),
+        vec![],
+        1,
+    ));
     let (pdf, pages) = render("no-findings", &r);
     assert!(pages <= 4, "{pages}");
     assert!(String::from_utf8_lossy(&pdf).contains("No open issues"));
@@ -316,7 +431,10 @@ fn many_findings() {
     assert!(pages > 10);
     let text = String::from_utf8_lossy(&pdf);
     assert!(text.contains("Showing the top 10 of 80 kinds of issue"));
-    assert!(text.contains("80. Issue number"), "appendix lists every group");
+    assert!(
+        text.contains("80. Issue number"),
+        "appendix lists every group"
+    );
 }
 
 #[test]
@@ -337,7 +455,14 @@ fn missing_data_is_not_shown_as_zero() {
 
 #[test]
 fn html_and_markdown_share_the_ranking_counts_and_zone() {
-    let mut r = assemble(parts(Some(crawl(None, json!({"retries": 84, "max_retries": 2, "rendering": "raw_html"}))), realistic_plan(), 1));
+    let mut r = assemble(parts(
+        Some(crawl(
+            None,
+            json!({"retries": 84, "max_retries": 2, "rendering": "raw_html"}),
+        )),
+        realistic_plan(),
+        1,
+    ));
     r.timezone = DisplayZone::parse("+03:00").unwrap();
     let html = seo_report::html::render(&r);
     let md = seo_report::markdown::render(&r);
@@ -346,7 +471,10 @@ fn html_and_markdown_share_the_ranking_counts_and_zone() {
         assert!(text.contains("baseline"));
         assert!(text.contains("Shared root cause"));
         assert!(text.contains("Why this position"));
-        assert!(text.contains("pages with serious issues") || text.contains("Pages with serious issues"));
+        assert!(
+            text.contains("pages with serious issues")
+                || text.contains("Pages with serious issues")
+        );
         assert!(!text.contains("relative to the effort"));
         assert!(!text.contains("127.0.0.1"));
         // Outages before on-page fixes.
@@ -362,4 +490,27 @@ fn html_and_markdown_share_the_ranking_counts_and_zone() {
     let none = assemble(parts(Some(crawl(None, json!({}))), realistic_plan(), 1));
     let md = seo_report::markdown::render(&none);
     assert!(md.contains("| Retries made | not recorded for this crawl |"));
+}
+
+#[test]
+fn branded_pdf_keeps_the_layout() {
+    let r = assemble(parts(
+        Some(crawl(None, json!({"retries": 2, "max_retries": 2}))),
+        realistic_plan(),
+        1,
+    ));
+    let brand = seo_report::pdf::Brand::new(
+        "Pastory Joseph",
+        Some("https://pastatrade101.com"),
+        Some("#f7931a"),
+    )
+    .unwrap();
+    let pdf = seo_report::pdf::render_branded(&r, &brand);
+    if let Ok(dir) = std::env::var("PDF_OUT") {
+        std::fs::write(format!("{dir}/branded.pdf"), &pdf).unwrap();
+    }
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("(Pastory Joseph)"));
+    assert!(text.contains("/URI (https://pastatrade101.com)"));
+    assert!(!text.contains("127.0.0.1"));
 }

@@ -330,6 +330,12 @@ pub struct FullReportQuery {
     /// UTC offset used to print times, such as `+03:00` or `-05:30`.
     /// Defaults to UTC. Stored data stays in UTC.
     pub tz: Option<String>,
+    /// pdf: name printed in the header (default "SEO Check").
+    pub brand_name: Option<String>,
+    /// pdf: http(s) link printed in the footer.
+    pub brand_url: Option<String>,
+    /// pdf: accent colour as `#rrggbb`.
+    pub brand_accent: Option<String>,
 }
 
 /// Locks the HTML report down: no scripts, no remote loads, no forms, no
@@ -365,10 +371,15 @@ async fn full_report(
     }
     let zone = match q.tz.as_deref() {
         None | Some("") => seo_report::DisplayZone::default(),
-        Some(t) => seo_report::DisplayZone::parse(t).ok_or_else(|| {
-            ApiError::BadRequest("tz must be a UTC offset such as +03:00".into())
-        })?,
+        Some(t) => seo_report::DisplayZone::parse(t)
+            .ok_or_else(|| ApiError::BadRequest("tz must be a UTC offset such as +03:00".into()))?,
     };
+    let brand = seo_report::pdf::Brand::new(
+        q.brand_name.as_deref().unwrap_or("SEO Check"),
+        q.brand_url.as_deref(),
+        q.brand_accent.as_deref().filter(|x| !x.is_empty()),
+    )
+    .ok_or_else(|| ApiError::BadRequest("brand_accent must be a colour such as #0f5f58".into()))?;
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     let mut report = seo_report::generate(&mut tx, website_id, chrono::Utc::now()).await?;
     report.timezone = zone;
@@ -411,7 +422,7 @@ async fn full_report(
         "pdf" => {
             let mut res = (
                 [(header::CONTENT_TYPE, "application/pdf")],
-                seo_report::pdf::render(&report),
+                seo_report::pdf::render_branded(&report, &brand),
             )
                 .into_response();
             if let Ok(v) = file("pdf").parse() {

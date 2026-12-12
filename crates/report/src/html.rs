@@ -36,7 +36,6 @@ fn link(url: &str) -> String {
     }
 }
 
-
 fn badge(sev: &str) -> String {
     let class = match sev {
         "critical" | "high" | "medium" | "low" | "info" => sev,
@@ -44,7 +43,6 @@ fn badge(sev: &str) -> String {
     };
     format!("<span class=\"sev {class}\">{}</span>", escape(sev))
 }
-
 
 fn sev_text(t: &SeverityTotals) -> String {
     format!(
@@ -104,9 +102,17 @@ pub fn render(r: &SiteReport) -> String {
     );
     if let Some(c) = &r.basis.crawl {
         h.push_str("<table class=\"facts small\">");
-        let _ = write!(h, "<tr><td>Start URL</td><td>{}</td></tr>", link(&c.start_url));
+        let _ = write!(
+            h,
+            "<tr><td>Start URL</td><td>{}</td></tr>",
+            link(&c.start_url)
+        );
         if let Some(f) = c.finished_at {
-            let _ = write!(h, "<tr><td>Crawl finished</td><td>{}</td></tr>", escape(&z.format(f)));
+            let _ = write!(
+                h,
+                "<tr><td>Crawl finished</td><td>{}</td></tr>",
+                escape(&z.format(f))
+            );
         }
         if let Some(d) = c.duration_seconds {
             let _ = write!(h, "<tr><td>Crawl duration</td><td>{d} s</td></tr>");
@@ -161,7 +167,11 @@ pub fn render(r: &SiteReport) -> String {
         if r.all_issue_groups.is_empty() {
             h.push_str("<p>No open issues were found in the latest analysed crawl.</p>");
         } else {
-            let _ = write!(h, "<p class=\"muted small\">{}</p>", escape(crate::PRIORITY_ORDER));
+            let _ = write!(
+                h,
+                "<p class=\"muted small\">{}</p>",
+                escape(crate::PRIORITY_ORDER)
+            );
             let shown = r.all_issue_groups.len().min(crate::TOP_ACTIONS);
             for (n, i) in r.all_issue_groups.iter().take(shown).enumerate() {
                 let _ = write!(
@@ -185,7 +195,11 @@ pub fn render(r: &SiteReport) -> String {
                     escape(&i.impact)
                 );
                 if let Some(t) = crate::root_cause_text(i) {
-                    let _ = write!(h, "<p class=\"rec small\"><b>Shared root cause:</b> {}</p>", escape(&t));
+                    let _ = write!(
+                        h,
+                        "<p class=\"rec small\"><b>Shared root cause:</b> {}</p>",
+                        escape(&t)
+                    );
                 }
                 let _ = write!(
                     h,

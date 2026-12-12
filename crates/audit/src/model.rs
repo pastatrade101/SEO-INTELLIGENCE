@@ -181,7 +181,10 @@ impl PageInput {
     /// The page HTML looks like a JavaScript shell (see
     /// [`PageData::js_dependent`]).
     pub fn js_dependent(&self) -> bool {
-        self.html.as_ref().map(PageData::js_dependent).unwrap_or(false)
+        self.html
+            .as_ref()
+            .map(PageData::js_dependent)
+            .unwrap_or(false)
     }
 }
 

@@ -21,6 +21,16 @@ return [
     // sites, where each page takes seconds to arrive.
     'parallel_requests' => (int) env('SEO_PARALLEL_REQUESTS', 4),
 
+    // The PDF download: times are printed in this time zone (an IANA name
+    // such as Africa/Dar_es_Salaam), and the header and footer carry this
+    // name, link and accent colour.
+    'report' => [
+        'timezone' => env('SEO_REPORT_TIMEZONE', 'Africa/Dar_es_Salaam'),
+        'brand_name' => env('SEO_REPORT_BRAND_NAME', 'Pastory Joseph'),
+        'brand_url' => env('SEO_REPORT_BRAND_URL', 'https://pastatrade101.com'),
+        'brand_accent' => env('SEO_REPORT_BRAND_ACCENT', '#f7931a'),
+    ],
+
     // Page limits offered on the form; the first is the default.
     'page_limits' => [500, 100, 2000, 5000],
 

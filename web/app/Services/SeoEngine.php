@@ -231,14 +231,37 @@ class SeoEngine
         return $this->ok($this->call('GET', '/orgs/'.$this->orgId()."/websites/$websiteId/report/full"));
     }
 
-    /** The engine's own export (markdown or html) of the website report. */
+    /**
+     * The engine's own export (markdown, html or pdf) of the website report.
+     * Times are printed in the configured report time zone; the PDF also
+     * carries the configured brand.
+     */
     public function export(string $websiteId, string $format): string
     {
-        $res = $this->call('GET', '/orgs/'.$this->orgId()."/websites/$websiteId/report/full", null, ['format' => $format]);
+        $report = $this->config['report'] ?? [];
+        $query = ['format' => $format, 'tz' => self::utcOffset($report['timezone'] ?? 'UTC')];
+        if ($format === 'pdf') {
+            $query += array_filter([
+                'brand_name' => $report['brand_name'] ?? null,
+                'brand_url' => $report['brand_url'] ?? null,
+                'brand_accent' => $report['brand_accent'] ?? null,
+            ]);
+        }
+        $res = $this->call('GET', '/orgs/'.$this->orgId()."/websites/$websiteId/report/full", null, $query);
         if (! $res->successful()) {
             throw new EngineException('The SEO engine could not export the report ('.$res->status().').');
         }
 
         return $res->body();
+    }
+
+    /** The current UTC offset of a time zone, as "+03:00". Unknown zones fall back to UTC. */
+    public static function utcOffset(string $zone): string
+    {
+        try {
+            return (new \DateTimeImmutable('now', new \DateTimeZone($zone)))->format('P');
+        } catch (\Throwable) {
+            return '+00:00';
+        }
     }
 }

@@ -500,7 +500,7 @@ async fn crawl_finds_issues_verifies_fixes_and_detects_regressions() {
         .clone()
         .oneshot(
             axum::http::Request::get(format!(
-                "/api/v1/orgs/{org}/websites/{website}/report/full?format=pdf&tz=%2B03:00"
+                "/api/v1/orgs/{org}/websites/{website}/report/full?format=pdf&tz=%2B03:00&brand_name=Acme%20Studio&brand_accent=%23f7931a"
             ))
             .header("authorization", format!("Bearer {}", app.admin_token))
             .body(axum::body::Body::empty())
@@ -518,8 +518,14 @@ async fn crawl_finds_issues_verifies_fixes_and_detects_regressions() {
     assert!(bytes.starts_with(b"%PDF-"));
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.contains("UTC+03:00"));
+    assert!(text.contains("(Acme Studio)"));
     assert!(!text.contains("127.0.0.1") && !text.contains("localhost"));
-    for bad in ["format=docx", "format=pdf&tz=Mars", "format=pdf&tz=%2B20:00"] {
+    for bad in [
+        "format=docx",
+        "format=pdf&tz=Mars",
+        "format=pdf&tz=%2B20:00",
+        "format=pdf&brand_accent=red",
+    ] {
         let (s, _) = app
             .call(
                 "GET",
