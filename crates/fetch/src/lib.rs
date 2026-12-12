@@ -211,6 +211,9 @@ pub struct RequestOptions {
     /// Overrides [`FetchConfig::max_body_bytes`] for this request.
     pub max_body_bytes: Option<usize>,
     pub extra_headers: Vec<(&'static str, String)>,
+    /// Overrides [`FetchConfig::request_timeout`] for this request (it can
+    /// only shorten it: the client-wide timeout still applies).
+    pub timeout: Option<Duration>,
 }
 
 /// Adapts [`Resolve`] to reqwest, dropping disallowed addresses.
@@ -370,6 +373,9 @@ impl Fetcher {
         }
         for (k, v) in &opts.extra_headers {
             req = req.header(*k, v);
+        }
+        if let Some(t) = opts.timeout {
+            req = req.timeout(t);
         }
         let started = Instant::now();
         let resp = req.send().await.map_err(map_reqwest)?;

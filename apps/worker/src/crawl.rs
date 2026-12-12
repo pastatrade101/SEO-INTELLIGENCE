@@ -152,6 +152,15 @@ pub async fn load_dataset(conn: &mut PgConnection, crawl: &Crawl) -> Result<Data
                 content_hash: r.content_hash,
                 simhash: r.simhash.map(|h| h as u64),
                 previous,
+                sitemap_url: r.sitemap_url,
+                observations: r
+                    .observations
+                    .and_then(|o| serde_json::from_value(o).ok())
+                    .unwrap_or_default(),
+                fetched_at: r
+                    .fetched_at
+                    .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+                response_ms: r.response_ms.and_then(|m| u32::try_from(m).ok()),
             }
         })
         .collect();
@@ -263,10 +272,15 @@ pub async fn analyse_crawl(
             impact: i.impact.to_string(),
         })
         .collect();
+    // Only pages this crawl could actually read can show that a finding is
+    // gone. A failed fetch or a 5xx/429 answer says nothing about the page's
+    // title, links or other findings, so they stay open ("not rechecked").
     let covered: Vec<Uuid> = ds
         .pages
         .iter()
-        .filter(|p| p.state == "done" || p.state == "failed")
+        .filter(|p| {
+            p.state == "done" && !p.status.map(|s| s >= 500 || s == 429).unwrap_or(true)
+        })
         .map(|p| p.page_id)
         .collect();
     // Site-level findings are only resolved by a crawl that saw everything.

@@ -275,6 +275,8 @@ pub struct Discovered {
     pub from_page: Option<Uuid>,
     pub in_sitemap: bool,
     pub sitemap_lastmod: Option<String>,
+    /// The sitemap file that listed the URL (sitemap entries only).
+    pub sitemap_url: Option<String>,
 }
 
 /// Registers URLs in the website's page registry and adds the ones new to
@@ -296,6 +298,7 @@ pub async fn discover(
     let froms: Vec<Option<Uuid>> = items.iter().map(|i| i.from_page).collect();
     let sitemaps: Vec<bool> = items.iter().map(|i| i.in_sitemap).collect();
     let lastmods: Vec<Option<&str>> = items.iter().map(|i| i.sitemap_lastmod.as_deref()).collect();
+    let sitemap_urls: Vec<Option<&str>> = items.iter().map(|i| i.sitemap_url.as_deref()).collect();
     let ids: Vec<Uuid> = items.iter().map(|_| Uuid::now_v7()).collect();
     let cp_ids: Vec<Uuid> = items.iter().map(|_| Uuid::now_v7()).collect();
 
@@ -304,8 +307,9 @@ pub async fn discover(
     let added: i64 = sqlx::query_scalar(
         "WITH input AS (
              SELECT * FROM unnest($4::text[], $5::bytea[], $6::int[], $7::smallint[], $8::uuid[],
-                                  $9::bool[], $10::text[], $11::uuid[], $12::uuid[])
-                 AS t(url, url_hash, depth, priority, from_page, in_sitemap, lastmod, page_id, cp_id)
+                                  $9::bool[], $10::text[], $11::uuid[], $12::uuid[], $14::text[])
+                 AS t(url, url_hash, depth, priority, from_page, in_sitemap, lastmod, page_id, cp_id,
+                      sitemap_url)
          ),
          up AS (
              INSERT INTO pages (id, organization_id, website_id, url, url_hash)
@@ -325,6 +329,7 @@ pub async fn discover(
              UPDATE crawl_pages cp SET
                  in_sitemap = cp.in_sitemap OR r.in_sitemap,
                  sitemap_lastmod = COALESCE(cp.sitemap_lastmod, r.lastmod),
+                 sitemap_url = COALESCE(cp.sitemap_url, r.sitemap_url),
                  priority = LEAST(cp.priority, r.priority),
                  depth = CASE WHEN cp.state = 'queued' THEN LEAST(cp.depth, r.depth) ELSE cp.depth END
              FROM ranked r
@@ -339,8 +344,9 @@ pub async fn discover(
          ),
          ins AS (
              INSERT INTO crawl_pages (id, organization_id, crawl_id, page_id, url, depth, priority,
-                                      discovered_from, in_sitemap, sitemap_lastmod)
-             SELECT cp_id, $2, $1, pid, url, depth, priority, from_page, in_sitemap, lastmod FROM fresh
+                                      discovered_from, in_sitemap, sitemap_lastmod, sitemap_url)
+             SELECT cp_id, $2, $1, pid, url, depth, priority, from_page, in_sitemap, lastmod,
+                    sitemap_url FROM fresh
              ON CONFLICT (crawl_id, page_id) DO NOTHING
              RETURNING 1
          )
@@ -359,6 +365,7 @@ pub async fn discover(
     .bind(&ids)
     .bind(&cp_ids)
     .bind(max_pages)
+    .bind(&sitemap_urls)
     .fetch_one(&mut *conn)
     .await?;
     if added > 0 {
@@ -507,6 +514,9 @@ pub struct FetchRecord {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub links: Vec<LinkRow>,
+    /// Every request made for this URL in the crawl (see migration
+    /// 20261215000001). None keeps what is stored.
+    pub observations: Option<Value>,
 }
 
 /// Records one fetch atomically: snapshot (when changed), page validators,
@@ -583,7 +593,8 @@ pub async fn record_fetch(conn: &mut PgConnection, crawl: &Crawl, r: &FetchRecor
     sqlx::query(
         "UPDATE crawl_pages SET state = $2, status_code = $3, snapshot_id = $4, not_modified = $5,
                 changed = $6, indexable = $7, error_kind = $8, error = $9, fetched_at = now(),
-                outlinks = $10, response_ms = $11
+                outlinks = $10, response_ms = $11,
+                observations = COALESCE($12, observations)
          WHERE id = $1",
     )
     .bind(r.crawl_page_id)
@@ -602,6 +613,7 @@ pub async fn record_fetch(conn: &mut PgConnection, crawl: &Crawl, r: &FetchRecor
             .count() as i32,
     )
     .bind(r.response_ms)
+    .bind(&r.observations)
     .execute(&mut *tx)
     .await?;
 
@@ -819,6 +831,10 @@ pub struct AnalysisPage {
     pub simhash: Option<i64>,
     pub data: Option<Value>,
     pub text_content: Option<String>,
+    pub sitemap_url: Option<String>,
+    pub observations: Option<Value>,
+    pub fetched_at: Option<DateTime<Utc>>,
+    pub response_ms: Option<i32>,
 }
 
 pub async fn analysis_pages(
@@ -830,7 +846,7 @@ pub async fn analysis_pages(
                 cp.status_code, cp.error_kind,
                 s.final_url, s.redirect_chain, s.content_type, s.headers, s.title, s.meta_description,
                 s.canonical, s.meta_robots, s.x_robots_tag, s.lang, s.word_count, s.content_hash, s.simhash,
-                s.data, s.text_content
+                s.data, s.text_content, cp.sitemap_url, cp.observations, cp.fetched_at, cp.response_ms
          FROM crawl_pages cp LEFT JOIN page_snapshots s ON s.id = cp.snapshot_id
          WHERE cp.crawl_id = $1
          ORDER BY cp.depth, cp.id",

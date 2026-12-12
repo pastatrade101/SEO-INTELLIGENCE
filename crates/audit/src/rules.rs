@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::graph::Graph;
-use crate::model::{Dataset, Issue, PageInput};
+use crate::model::{Dataset, Issue, PageInput, Persistence};
 
 /// Click depth above which a page counts as hard to reach.
 pub const MAX_CLICK_DEPTH: u32 = 3;
@@ -23,6 +23,13 @@ pub const META_DESCRIPTION_MAX_CHARS: usize = 160;
 pub const THIN_CONTENT_WORDS: u32 = 100;
 pub const NEAR_DUPLICATE_BITS: u32 = 3;
 const EXAMPLES: usize = 10;
+/// URLs listed in a duplicate group's evidence.
+const GROUP_URLS: usize = 100;
+/// Server response time above which a page is reported as slow.
+pub const SLOW_RESPONSE_MS: u32 = 3_000;
+/// Shown with findings about missing content on pages that look like
+/// JavaScript shells.
+const JS_NOTE: &str = "This check reads the raw HTML only. The page appears to build its content with JavaScript, so the element may exist after rendering. Verify with a rendered view (for example URL Inspection in Search Console) before changing anything.";
 
 struct Rule {
     id: &'static str,
@@ -51,13 +58,19 @@ macro_rules! rule {
 }
 
 rule!(HTTP_4XX, "http.client_error", "availability", "high", 1.0, "error", "low",
-    "Visitors and search engines following internal links reach an error page; link equity is lost.",
-    "Restore the page, or redirect the URL (301) to the closest equivalent page, and update internal links to point to the final URL.");
-rule!(HTTP_5XX, "http.server_error", "availability", "high", 0.9, "error", "medium",
-    "Server errors stop search engines from indexing the page; repeated errors reduce crawling of the site.",
-    "Check the server or application logs for this URL and fix the error. If it is intermittent, monitor it with an HTTP monitor.");
+    "Visitors and search engines that reach this URL get an error page instead of content, and links pointing here lose their value.",
+    "If the page moved, redirect the URL (301) to the closest equivalent page; if it is gone on purpose, keep the 404/410 and update the internal links that point here (listed in the evidence).");
+rule!(HTTP_5XX, "http.server_error", "availability", "high", 0.95, "error", "medium",
+    "Visitors and search engines that request this page get an error. Search engines usually retry brief errors; errors that persist reduce crawling and can lead to the page being dropped from results.",
+    "Look in the server or application logs at the times listed in the evidence (request ids help find the entries) and fix the cause. Keep the URL in the sitemap while you fix it: removing a page that should work only hides the symptom.");
+rule!(HTTP_INTERMITTENT, "http.intermittent_error", "availability", "low", 0.8, "heuristic", "medium",
+    "The page failed on a first request and worked on a retry a few seconds later. Occasional errors are common; frequent ones point to capacity or stability problems.",
+    "Check server logs around the times listed for errors or resource limits. If this keeps appearing across crawls, add uptime monitoring for the URL.");
+rule!(HTTP_RATE_LIMITED, "http.rate_limited", "crawl_access", "medium", 0.7, "heuristic", "low",
+    "The server answered 429 (too many requests) even after waiting. This crawler was slowed down; search engine crawlers may be rate-limited by the same rules.",
+    "Check rate-limit or bot-protection rules at the server or CDN so verified search engine crawlers are not limited. For this tool, lower the crawl speed (concurrency or delay) and crawl again.");
 rule!(FETCH_FAILED, "http.fetch_failed", "availability", "medium", 0.6, "heuristic", "medium",
-    "The page could not be fetched at all (timeout or connection failure); it may be unavailable to visitors too.",
+    "The page could not be fetched at all (timeout or connection failure), even after retrying; it may be unavailable to visitors too.",
     "Open the URL yourself. If it is slow or unreachable, check hosting capacity, firewalls or bot protection that may block legitimate crawlers.");
 rule!(
     BROKEN_INTERNAL,
@@ -68,11 +81,11 @@ rule!(
     "error",
     "low",
     "Links on this page lead visitors to error pages.",
-    "Edit the links listed in the evidence so they point to working pages."
+    "Edit the links listed in the evidence so they point to working pages. Where the target returns a server error (root cause in the evidence), fix that page first: the links will work again once it does."
 );
 rule!(BROKEN_EXTERNAL, "links.broken_external", "links", "low", 0.8, "heuristic", "low",
-    "Links to dead external pages hurt user trust. Some sites block automated checks, so confirm before editing.",
-    "Open each listed external link; update or remove the ones that are really gone.");
+    "Links to dead external pages hurt user trust. Some sites block or time out automated checks, so a failure here is not proof the page is gone.",
+    "Open each listed external link in a browser; update or remove only the ones that are really gone.");
 rule!(
     BROKEN_IMAGE,
     "images.broken",
@@ -128,12 +141,12 @@ rule!(
     0.9,
     "best_practice",
     "low",
-    "Pages sharing a title compete with each other and are hard to tell apart in results.",
-    "Give each listed page a title that describes what makes it different."
+    "Pages sharing a title are hard to tell apart in search results and in browser tabs.",
+    "Give each listed page a title that describes what makes it different (the shared title and every URL using it are in the evidence)."
 );
 rule!(TITLE_LENGTH, "title.length", "content", "low", 0.6, "heuristic", "low",
-    "Very long titles are cut off in results; very short ones rarely describe the page well. Display limits are approximate.",
-    "Aim for a title of roughly 30-60 characters with the main topic first.");
+    "Search engines shorten long titles in results (by pixel width, not a fixed character count), and very short ones rarely describe the page well.",
+    "Put the main topic first and keep the title descriptive. Around 30-60 characters is a common guide, not a search engine requirement.");
 rule!(
     TITLE_MULTIPLE,
     "title.multiple",
@@ -146,8 +159,8 @@ rule!(
     "Keep a single <title> element in the page head."
 );
 rule!(META_DESC_MISSING, "meta_description.missing", "content", "low", 1.0, "best_practice", "low",
-    "Search engines then pick a snippet themselves, which may not sell the page well.",
-    "Write a meta description (about 120-160 characters) that summarises the page and invites the click.");
+    "Search engines then always pick a snippet from the page. They often do that even when a description exists, so this is a minor improvement.",
+    "If the page matters in search, write a short description that summarises it. Search engines may still show their own snippet.");
 rule!(
     META_DESC_DUPLICATE,
     "meta_description.duplicate",
@@ -156,8 +169,8 @@ rule!(
     0.9,
     "best_practice",
     "low",
-    "Identical descriptions make different pages look the same in results.",
-    "Write a distinct description for each listed page."
+    "Identical descriptions make different pages look the same in results, when search engines use them.",
+    "Write a distinct description for each listed page (the shared text and every URL using it are in the evidence)."
 );
 rule!(
     META_DESC_LONG,
@@ -178,8 +191,8 @@ rule!(
     0.9,
     "best_practice",
     "low",
-    "A main heading tells visitors and search engines what the page is about.",
-    "Add one <h1> that states the page's main topic."
+    "A main heading tells visitors and assistive technology what the page is about, and helps search engines understand the page.",
+    "Add one <h1> that states the page's main topic. If the page builds its content with JavaScript, check the rendered page first: the heading may already be there."
 );
 rule!(
     H1_MULTIPLE,
@@ -248,8 +261,8 @@ rule!(
     0.9,
     "best_practice",
     "medium",
-    "These pages have identical text. Search engines pick one version and may not show the others.",
-    "Merge the pages, or mark the preferred version with rel=canonical on the duplicates."
+    "These URLs show identical visible text. Search engines usually pick one version to show and may leave the others out.",
+    "First check why the URLs match (tracking parameters, print versions, a template showing the same placeholder text). Then either make each page distinct, or pick the preferred URL and point the others to it with a redirect or rel=canonical. Do not merge pages before confirming which one visitors should get."
 );
 rule!(
     NEAR_DUPLICATE,
@@ -259,12 +272,12 @@ rule!(
     0.6,
     "heuristic",
     "medium",
-    "These pages are nearly identical, which can split visibility between them.",
-    "Make each page clearly distinct, or consolidate them and redirect the extra URLs."
+    "These pages are nearly identical by a text-similarity estimate, which can split visibility between them.",
+    "Compare the pages side by side. If they serve the same purpose, consider consolidating them; if they serve different purposes, make the difference clear in the text. The similarity estimate can be wrong for short or template-heavy pages."
 );
-rule!(THIN_CONTENT, "content.thin", "content", "low", 0.5, "heuristic", "medium",
-    "Very little text: the page may not answer the visitor's question well. Some pages (contact, forms) are short by nature.",
-    "If the page should rank, expand it with useful, specific information.");
+rule!(THIN_CONTENT, "content.thin", "content", "info", 0.4, "heuristic", "medium",
+    "The page has little visible text in its HTML. Word count alone does not make a page thin: contact, booking and gallery pages are short by design.",
+    "Check whether the page answers what a visitor comes for. Only if it should rank and lacks substance, add specific, useful information.");
 rule!(
     SOFT_404,
     "content.soft_404",
@@ -276,9 +289,9 @@ rule!(
     "The page answers 200 OK but looks like an error page.",
     "Return a real 404 or 410 status for missing content, or redirect to a relevant page."
 );
-rule!(ORPHAN, "links.orphan", "links", "medium", 0.8, "best_practice", "low",
-    "This page is in the sitemap but no crawled page links to it, so visitors cannot find it by browsing.",
-    "Link to it from relevant pages (see the internal link opportunities), or remove it from the sitemap if it is obsolete.");
+rule!(ORPHAN, "links.orphan", "links", "medium", 0.7, "heuristic", "low",
+    "The page is in the sitemap, but no page this crawl reached links to it. Links outside the crawl scope or added by JavaScript are not seen, so this is not proof the page is unlinked.",
+    "Check whether visitors can reach the page by browsing. If not, link to it from relevant pages; if it is obsolete, remove it from the sitemap.");
 rule!(DEEP_PAGE, "links.click_depth", "links", "low", 0.7, "best_practice", "medium",
     "The page is many clicks away from the start page, which reduces how often it is crawled and found.",
     "Link to it from higher-level pages (category, hub or homepage).");
@@ -341,8 +354,8 @@ rule!(
     "Load the listed resources over https:// (or remove them)."
 );
 rule!(SECURITY_HEADERS, "security.headers", "security", "low", 0.9, "best_practice", "low",
-    "Missing security headers make the site easier to attack (clickjacking, MIME sniffing, protocol downgrade).",
-    "Add the missing headers listed in the evidence at the web server or CDN.");
+    "Security hardening, not a search ranking factor: missing headers make some attacks easier (clickjacking, MIME sniffing, protocol downgrade).",
+    "Add the missing headers listed in the evidence at the web server or CDN, testing that the site still works.");
 rule!(HTTP_NOT_REDIRECTED, "security.http_not_redirected", "security", "medium", 0.9, "error", "low",
     "The http:// version of the site does not redirect to https://, so two versions exist and visitors may use the insecure one.",
     "Redirect all http:// requests to https:// with a 301.");
@@ -393,8 +406,8 @@ rule!(
     0.7,
     "best_practice",
     "low",
-    "Images without width and height make the layout jump while loading (Cumulative Layout Shift).",
-    "Set width and height attributes (or CSS aspect-ratio) on the listed images."
+    "Images without a reserved size can make the layout jump while they load (Cumulative Layout Shift). Stylesheet rules were not checked, so some listed images may already have space reserved.",
+    "Set width and height attributes (or CSS aspect-ratio) on the listed images, or confirm a stylesheet already reserves their space."
 );
 rule!(HTML_LANG, "html.lang_missing", "international", "low", 0.9, "best_practice", "low",
     "The page does not declare its language, which helps browsers, screen readers and search engines.",
@@ -425,13 +438,13 @@ rule!(
     "Make sure the sitemap URL returns 200 with valid XML."
 );
 rule!(SITEMAP_NON_INDEXABLE, "sitemap.non_indexable_url", "sitemaps", "medium", 1.0, "error", "low",
-    "The sitemap lists a URL that is not indexable (error, redirect, noindex or canonicalised elsewhere), which wastes crawl budget and sends mixed signals.",
-    "List only final, indexable URLs in the sitemap.");
+    "The sitemap lists a URL that is not indexable in this crawl (error, redirect, noindex or canonicalised elsewhere). Sitemaps should list the URLs you want indexed; mixed signals make them less useful. On a small site this is mainly a quality issue, not a crawl-budget problem.",
+    "If the URL returns a server error, fix the page first and keep it in the sitemap. For URLs that redirect, are noindex or canonicalised elsewhere on purpose, list the final indexable URL instead.");
 rule!(PARAM_DUPLICATION, "urls.parameter_duplication", "crawl_efficiency", "info", 0.6, "heuristic", "medium",
     "Links carry query parameters that create many URL variants of the same content.",
     "Use clean URLs in internal links. If a parameter does change the content, add it to the website's keep_query_params setting so it is crawled.");
 rule!(BUDGET_WASTE, "crawl.budget_waste", "crawl_efficiency", "medium", 0.7, "heuristic", "medium",
-    "A large share of crawled URLs are redirects, errors or non-indexable pages, which wastes search engine crawl budget.",
+    "A large share of crawled URLs are redirects, errors or non-indexable pages. Crawl budget rarely limits small sites; the useful part is the list of URLs to clean up.",
     "Fix internal links that point to redirects and errors, and keep non-indexable URLs out of navigation and sitemaps.");
 rule!(TRAPS, "crawl.trap_suspected", "crawl_efficiency", "info", 0.6, "heuristic", "medium",
     "Some links look like crawl traps (endless calendars, repeated path segments) and were skipped.",
@@ -450,6 +463,9 @@ rule!(
     "This page returned 200 in the previous crawl and now returns an error.",
     "Check the most recent deployment or content change affecting this URL."
 );
+rule!(SLOW_RESPONSE, "performance.slow_server_response", "performance", "low", 0.6, "heuristic", "medium",
+    "The server took a long time to answer this crawler. This is server response time from one location, not Core Web Vitals or real-user data.",
+    "If it is slow for visitors too, look at server caching, database queries and hosting capacity. Field data (Chrome UX Report or Search Console Core Web Vitals) shows what real visitors experience.");
 rule!(
     REGRESSION_CANONICAL,
     "regression.canonical_changed",
@@ -479,8 +495,13 @@ impl<'a> Ctx<'a> {
         page: Option<&PageInput>,
         fingerprint: String,
         title: String,
-        evidence: Value,
+        mut evidence: Value,
     ) {
+        if let (Some(p), Value::Object(m)) = (page, &mut evidence) {
+            if let Some(t) = &p.fetched_at {
+                m.entry("checked_at").or_insert_with(|| json!(t));
+            }
+        }
         self.issues.push(Issue {
             rule_id: r.id,
             fingerprint,
@@ -513,6 +534,15 @@ impl<'a> Ctx<'a> {
         self.page(r, p, title, evidence);
         if let Some(last) = self.issues.last_mut() {
             last.severity = severity;
+        }
+    }
+
+    /// Lowers (or raises) the confidence and classification of the last
+    /// issue, for rules whose certainty depends on the evidence.
+    fn tune(&mut self, confidence: f32, classification: &'static str) {
+        if let Some(last) = self.issues.last_mut() {
+            last.confidence = confidence;
+            last.classification = classification;
         }
     }
 
@@ -577,29 +607,119 @@ pub fn run(ds: &Dataset, graph: &Graph) -> Vec<Issue> {
     cx.issues
 }
 
+fn attempts_evidence(p: &PageInput) -> Value {
+    let pers = p.persistence();
+    json!({
+        "attempts": p.observations,
+        "persistence": pers.key(),
+        "persistence_label": pers.label(p.observations.len().max(1)),
+    })
+}
+
+fn merge(mut a: Value, b: Value) -> Value {
+    if let (Value::Object(m), Value::Object(extra)) = (&mut a, b) {
+        for (k, v) in extra {
+            m.insert(k, v);
+        }
+    }
+    a
+}
+
 fn availability(cx: &mut Ctx<'_>) {
     let pages: Vec<&PageInput> = cx.ds.pages.iter().collect();
     for p in pages {
         if p.state == "skipped" || p.state == "queued" {
             continue;
         }
+        let pers = p.persistence();
+        let attempts = p.observations.len().max(1);
+        let common = merge(
+            attempts_evidence(p),
+            json!({"linked_from": cx.sources(p.page_id), "in_sitemap": p.in_sitemap, "sitemap": p.sitemap_url}),
+        );
         match (p.status, p.error_kind.as_deref()) {
+            (Some(429), _) => {
+                let ev = merge(common, json!({"status": 429}));
+                cx.page(
+                    &HTTP_RATE_LIMITED,
+                    p,
+                    format!("Server rate-limited the crawler (HTTP 429 on {attempts} attempt(s))"),
+                    ev,
+                );
+            }
             (Some(s), _) if (400..500).contains(&s) => {
-                let ev = json!({"status": s, "linked_from": cx.sources(p.page_id), "in_sitemap": p.in_sitemap});
-                cx.page(&HTTP_4XX, p, format!("Page returns HTTP {s}"), ev);
+                if matches!(s, 401 | 403) {
+                    let ev = merge(common, json!({"status": s, "note": "Access was refused. This can be bot protection or a login wall rather than a missing page; open the URL in a browser to confirm."}));
+                    cx.page(&HTTP_4XX, p, format!("Page refused access (HTTP {s})"), ev);
+                    cx.tune(0.6, "heuristic");
+                } else {
+                    let ev = merge(common, json!({"status": s}));
+                    cx.page(&HTTP_4XX, p, format!("Page returns HTTP {s}"), ev);
+                }
             }
             (Some(s), _) if s >= 500 => {
-                let ev = json!({"status": s, "linked_from": cx.sources(p.page_id)});
-                let sev = if cx.is_start(p) { "critical" } else { "high" };
-                cx.page_sev(&HTTP_5XX, sev, p, format!("Page returns HTTP {s}"), ev);
+                let reproduced = pers == Persistence::Reproduced;
+                let sev = match (cx.is_start(p), reproduced) {
+                    (true, true) => "critical",
+                    (true, false) | (false, true) => "high",
+                    (false, false) => "medium",
+                };
+                let title = if reproduced {
+                    format!("Page returns HTTP {s} (failed on all {attempts} attempts)")
+                } else {
+                    format!("Page returned HTTP {s} (seen once, not retried)")
+                };
+                let ev = merge(common, json!({"status": s}));
+                cx.page_sev(&HTTP_5XX, sev, p, title, ev);
+                if !reproduced {
+                    cx.tune(0.6, "error");
+                }
             }
             (None, Some(kind))
                 if kind != "redirect_loop" && kind != "too_many_redirects" && kind != "blocked" =>
             {
-                let ev = json!({"error": kind, "linked_from": cx.sources(p.page_id)});
-                cx.page(&FETCH_FAILED, p, "Page could not be fetched", ev);
+                let ev = merge(common, json!({"error": kind}));
+                cx.page(
+                    &FETCH_FAILED,
+                    p,
+                    format!("Page could not be fetched ({kind}, {attempts} attempt(s))"),
+                    ev,
+                );
             }
             _ => {}
+        }
+        if pers == Persistence::Intermittent && p.state == "done" {
+            let failed: Vec<String> = p
+                .observations
+                .iter()
+                .filter(|o| o.failed())
+                .map(|o| {
+                    o.status
+                        .map(|s| format!("HTTP {s}"))
+                        .or_else(|| o.error.clone())
+                        .unwrap_or_default()
+                })
+                .collect();
+            cx.page(
+                &HTTP_INTERMITTENT,
+                p,
+                format!("Failed first ({}), worked on retry", failed.join(", ")),
+                attempts_evidence(p),
+            );
+        }
+        if p.state == "done" && p.status == Some(200) {
+            if let Some(ms) = p.response_ms.filter(|ms| *ms > SLOW_RESPONSE_MS) {
+                cx.page(
+                    &SLOW_RESPONSE,
+                    p,
+                    format!("Slow server response ({:.1} s)", f64::from(ms) / 1000.0),
+                    json!({
+                        "response_ms": ms,
+                        "threshold_ms": SLOW_RESPONSE_MS,
+                        "measure": "Time to receive the full HTML response by this crawler (one sample). Not Core Web Vitals and not real-user data.",
+                    }),
+                );
+            }
         }
     }
 }
@@ -657,18 +777,37 @@ fn links(cx: &mut Ctx<'_>) {
             if l.nofollow {
                 nofollow.entry(l.from).or_default().push(json!(l.to_url));
             }
-            let Some(t) = l.to_page.and_then(|t| cx.by_id.get(&t)) else {
+            let Some(t) = l.to_page.and_then(|t| cx.by_id.get(&t)).copied() else {
                 continue;
             };
-            if is_broken(t.status, t.error_kind.as_deref()) && t.state != "skipped" {
-                broken_internal.entry(l.from).or_default().push(
-                    json!({"url": t.url, "status": t.status, "error": t.error_kind, "anchor": l.anchor}),
-                );
-            } else if !t.redirects.is_empty() {
-                to_redirects
+            if t.state == "skipped" || t.state == "queued" {
+                continue;
+            }
+            if is_broken(t.status, t.error_kind.as_deref()) {
+                broken_internal
                     .entry(l.from)
                     .or_default()
-                    .push(json!({"url": t.url, "redirects_to": t.final_url}));
+                    .push(broken_target(t, t, l.anchor.as_deref()));
+            } else if !t.redirects.is_empty() {
+                // Follow the redirect to its destination, crawled as its own URL.
+                let dest = t
+                    .final_url
+                    .as_deref()
+                    .and_then(|u| cx.by_url.get(u))
+                    .copied()
+                    .filter(|d| d.state == "done" || d.state == "failed");
+                match dest {
+                    Some(d) if is_broken(d.status, d.error_kind.as_deref()) => {
+                        broken_internal
+                            .entry(l.from)
+                            .or_default()
+                            .push(broken_target(t, d, l.anchor.as_deref()));
+                    }
+                    _ => to_redirects
+                        .entry(l.from)
+                        .or_default()
+                        .push(json!({"url": t.url, "redirects_to": t.final_url})),
+                }
             }
         } else if let Some((s, e)) = ext_status.get(l.to_url.as_str()) {
             if is_broken(*s, *e) {
@@ -679,7 +818,11 @@ fn links(cx: &mut Ctx<'_>) {
             }
         }
     }
-    let emit = |cx: &mut Ctx<'_>, map: HashMap<Uuid, Vec<Value>>, rule: &Rule, what: &str| {
+    let emit = |cx: &mut Ctx<'_>,
+                map: HashMap<Uuid, Vec<Value>>,
+                rule: &Rule,
+                what: &str,
+                note: Option<&str>| {
         let mut entries: Vec<(Uuid, Vec<Value>)> = map.into_iter().collect();
         entries.sort_by_key(|(id, _)| *id);
         for (from, mut list) in entries {
@@ -688,13 +831,24 @@ fn links(cx: &mut Ctx<'_>) {
                 continue;
             };
             let n = list.len();
+            let server_errors = list
+                .iter()
+                .filter(|i| i["root_cause"] == "server_error")
+                .count();
             list.truncate(25);
-            cx.page(
-                rule,
-                p,
-                format!("{n} {what}"),
-                json!({"count": n, "items": list}),
-            );
+            let mut ev = json!({"count": n, "items": list, "source_page": p.url});
+            if server_errors > 0 {
+                ev["server_error_targets"] = json!(server_errors);
+                if server_errors == n {
+                    // Every broken target fails with a 5xx: fixing those pages
+                    // fixes these links.
+                    ev["depends_on"] = json!("http.server_error");
+                }
+            }
+            if let Some(note) = note {
+                ev["check_note"] = json!(note);
+            }
+            cx.page(rule, p, format!("{n} {what}"), ev);
         }
     };
     emit(
@@ -702,31 +856,71 @@ fn links(cx: &mut Ctx<'_>) {
         broken_internal,
         &BROKEN_INTERNAL,
         "broken internal link(s) on this page",
+        None,
     );
     emit(
         cx,
         broken_ext,
         &BROKEN_EXTERNAL,
         "broken external link(s) on this page",
+        Some("Checked with HEAD (GET when HEAD is refused) and retried once after 429, 5xx or a timeout. 401, 403, 429 and 999 answers are not counted because many sites refuse automated checks; other failures can still be bot protection, so confirm in a browser."),
     );
     emit(
         cx,
         broken_img,
         &BROKEN_IMAGE,
         "broken image(s) on this page",
+        None,
     );
     emit(
         cx,
         to_redirects,
         &LINK_TO_REDIRECT,
         "internal link(s) pointing at redirects",
+        None,
     );
     emit(
         cx,
         nofollow,
         &NOFOLLOW_INTERNAL,
         "internal link(s) marked nofollow",
+        None,
     );
+}
+
+/// Evidence for one broken internal link: `linked` is the URL in the link,
+/// `dest` the page that failed (the same, or the end of its redirects).
+fn broken_target(linked: &PageInput, dest: &PageInput, anchor: Option<&str>) -> Value {
+    let root_cause = match (dest.status, dest.error_kind.as_deref()) {
+        (Some(s), _) if s >= 500 => Some("server_error"),
+        (Some(_), _) => None,
+        (None, Some(_)) => Some("fetch_failed"),
+        _ => None,
+    };
+    let mut chain: Vec<Value> = linked
+        .redirects
+        .iter()
+        .map(|h| json!({"url": h.url, "status": h.status}))
+        .collect();
+    if !chain.is_empty() {
+        chain.push(json!({"url": dest.url, "status": dest.status}));
+    }
+    let mut v = json!({
+        "url": linked.url,
+        "status": dest.status,
+        "error": dest.error_kind,
+        "anchor": anchor,
+        "checked_at": dest.fetched_at,
+    });
+    if !chain.is_empty() {
+        v["redirect_chain"] = json!(chain);
+        v["final_url"] = json!(dest.url);
+    }
+    if let Some(rc) = root_cause {
+        v["root_cause"] = json!(rc);
+        v["persistence"] = json!(dest.persistence().key());
+    }
+    v
 }
 
 fn redirects(cx: &mut Ctx<'_>) {
@@ -767,9 +961,23 @@ fn content(cx: &mut Ctx<'_>) {
     for p in pages {
         let Some(h) = p.html.as_ref() else { continue };
         let indexable = p.indexable();
+        let js = p.js_dependent();
+        let raw = |extra: Value| {
+            let mut v = merge(
+                json!({"source": "raw_html", "rendered_checked": false, "js_dependent": js}),
+                extra,
+            );
+            if js {
+                v["note"] = json!(JS_NOTE);
+            }
+            v
+        };
         match h.title.as_deref().map(str::trim) {
             None | Some("") if indexable => {
-                cx.page(&TITLE_MISSING, p, "Missing page title", json!({}))
+                cx.page(&TITLE_MISSING, p, "Missing page title", raw(json!({})));
+                if js {
+                    cx.tune(0.5, "heuristic");
+                }
             }
             Some(t) if indexable => {
                 let n = t.chars().count();
@@ -802,7 +1010,7 @@ fn content(cx: &mut Ctx<'_>) {
         if indexable {
             match h.meta_description.as_deref().map(str::trim) {
                 None | Some("") => {
-                    cx.page(&META_DESC_MISSING, p, "Missing meta description", json!({}))
+                    cx.page(&META_DESC_MISSING, p, "Missing meta description", raw(json!({})))
                 }
                 Some(d) if d.chars().count() > META_DESCRIPTION_MAX_CHARS => {
                     let n = d.chars().count();
@@ -817,12 +1025,15 @@ fn content(cx: &mut Ctx<'_>) {
             }
             let h1: Vec<&str> = h.h1s().collect();
             if h1.iter().all(|t| t.is_empty()) {
-                cx.page(
-                    &H1_MISSING,
-                    p,
-                    "Missing H1 heading",
-                    json!({"h1_count": h1.len()}),
-                );
+                let title = if js {
+                    "No H1 heading in the raw HTML (page appears to rely on JavaScript)"
+                } else {
+                    "Missing H1 heading"
+                };
+                cx.page(&H1_MISSING, p, title, raw(json!({"h1_count": h1.len()})));
+                if js {
+                    cx.tune(0.4, "heuristic");
+                }
             } else if h1.len() > 1 {
                 cx.page(
                     &H1_MULTIPLE,
@@ -834,12 +1045,23 @@ fn content(cx: &mut Ctx<'_>) {
             if p.html.as_ref().map(|h| h.word_count).unwrap_or(0) < THIN_CONTENT_WORDS
                 && !cx.is_start(p)
             {
+                let title = if js {
+                    format!(
+                        "Little text in the raw HTML ({} words; page appears to rely on JavaScript)",
+                        h.word_count
+                    )
+                } else {
+                    format!("Little text on the page ({} words)", h.word_count)
+                };
                 cx.page(
                     &THIN_CONTENT,
                     p,
-                    format!("Thin content ({} words)", h.word_count),
-                    json!({"word_count": h.word_count, "threshold": THIN_CONTENT_WORDS}),
+                    title,
+                    raw(json!({"word_count": h.word_count, "threshold": THIN_CONTENT_WORDS, "method": "Visible words in the raw HTML body. A low count alone is not proof of a problem."})),
                 );
+                if js {
+                    cx.tune(0.25, "heuristic");
+                }
             }
         }
         let mut prev = 0u8;
@@ -880,26 +1102,29 @@ fn content(cx: &mut Ctx<'_>) {
 
 fn duplicates(cx: &mut Ctx<'_>) {
     let idx: Vec<&PageInput> = cx.ds.pages.iter().filter(|p| p.indexable()).collect();
-    let mut by_title: HashMap<String, Vec<&PageInput>> = HashMap::new();
-    let mut by_desc: HashMap<String, Vec<&PageInput>> = HashMap::new();
+    let mut by_title: HashMap<String, (String, Vec<&PageInput>)> = HashMap::new();
+    let mut by_desc: HashMap<String, (String, Vec<&PageInput>)> = HashMap::new();
     let mut by_hash: HashMap<&str, Vec<&PageInput>> = HashMap::new();
     for p in &idx {
         let h = p.html.as_ref().expect("indexable implies html");
-        if let Some(t) = h
-            .title
-            .as_deref()
-            .map(|t| t.trim().to_lowercase())
-            .filter(|t| !t.is_empty())
-        {
-            by_title.entry(t).or_default().push(p);
+        if let Some(t) = h.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            by_title
+                .entry(t.to_lowercase())
+                .or_insert_with(|| (t.to_string(), Vec::new()))
+                .1
+                .push(p);
         }
         if let Some(d) = h
             .meta_description
             .as_deref()
-            .map(|t| t.trim().to_lowercase())
+            .map(str::trim)
             .filter(|t| !t.is_empty())
         {
-            by_desc.entry(d).or_default().push(p);
+            by_desc
+                .entry(d.to_lowercase())
+                .or_insert_with(|| (d.to_string(), Vec::new()))
+                .1
+                .push(p);
         }
         if let Some(c) = p.content_hash.as_deref() {
             if h.word_count >= 50 {
@@ -907,8 +1132,19 @@ fn duplicates(cx: &mut Ctx<'_>) {
             }
         }
     }
-    let groups = |cx: &mut Ctx<'_>, groups: Vec<Vec<&PageInput>>, rule: &Rule, label: &str| {
-        for g in groups.into_iter().filter(|g| g.len() > 1) {
+    let groups = |cx: &mut Ctx<'_>,
+                  groups: Vec<(Option<String>, Vec<&PageInput>)>,
+                  rule: &Rule,
+                  label: &str,
+                  method: &str| {
+        let mut groups: Vec<(Option<String>, Vec<&PageInput>)> =
+            groups.into_iter().filter(|(_, g)| g.len() > 1).collect();
+        for (_, g) in &mut groups {
+            g.sort_by(|a, b| a.url.cmp(&b.url));
+        }
+        groups.sort_by(|a, b| a.1[0].url.cmp(&b.1[0].url));
+        for (value, g) in groups {
+            let urls: Vec<&str> = g.iter().take(GROUP_URLS).map(|o| o.url.as_str()).collect();
             for p in &g {
                 let others: Vec<&str> = g
                     .iter()
@@ -920,31 +1156,40 @@ fn duplicates(cx: &mut Ctx<'_>) {
                     rule,
                     p,
                     format!("{label} shared with {} other page(s)", g.len() - 1),
-                    json!({"group_size": g.len(), "other_urls": others}),
+                    json!({"group_size": g.len(), "value": value, "urls": urls, "other_urls": others, "method": method}),
                 );
             }
         }
     };
     groups(
         cx,
-        by_title.into_values().collect(),
+        by_title.into_values().map(|(v, g)| (Some(v), g)).collect(),
         &TITLE_DUPLICATE,
         "Title",
+        "Exact match after trimming spaces, ignoring letter case.",
     );
     groups(
         cx,
-        by_desc.into_values().collect(),
+        by_desc.into_values().map(|(v, g)| (Some(v), g)).collect(),
         &META_DESC_DUPLICATE,
         "Meta description",
+        "Exact match after trimming spaces, ignoring letter case.",
     );
-    let exact: Vec<Vec<&PageInput>> = by_hash.into_values().collect();
+    let exact: Vec<(Option<String>, Vec<&PageInput>)> =
+        by_hash.into_values().map(|g| (None, g)).collect();
     let exact_ids: HashSet<Uuid> = exact
         .iter()
-        .filter(|g| g.len() > 1)
-        .flatten()
+        .filter(|(_, g)| g.len() > 1)
+        .flat_map(|(_, g)| g.iter())
         .map(|p| p.page_id)
         .collect();
-    groups(cx, exact, &DUPLICATE_CONTENT, "Content");
+    groups(
+        cx,
+        exact,
+        &DUPLICATE_CONTENT,
+        "Content",
+        "Identical visible text in the raw HTML (hash of the text, pages with 50+ words). Confidence: high that the text matches; whether to consolidate needs a person.",
+    );
 
     // Near duplicates: SimHash within NEAR_DUPLICATE_BITS. Pigeonhole: two
     // hashes within 3 bits share at least one of four 16-bit bands.
@@ -993,7 +1238,7 @@ fn duplicates(cx: &mut Ctx<'_>) {
             &NEAR_DUPLICATE,
             p,
             format!("Nearly identical to {n} other page(s)"),
-            json!({"similar_urls": others, "max_differing_bits": NEAR_DUPLICATE_BITS}),
+            json!({"similar_urls": others, "max_differing_bits": NEAR_DUPLICATE_BITS, "method": "SimHash of the visible raw-HTML text: at most 3 of 64 bits differ. Confidence: medium, an estimate; compare the pages before acting."}),
         );
     }
 }
@@ -1047,30 +1292,27 @@ fn indexability(cx: &mut Ctx<'_>) {
             }
         }
         if p.in_sitemap && p.state != "queued" {
-            let reason = if p.state == "skipped" {
-                p.skip_reason.clone().map(|r| format!("skipped: {r}"))
-            } else if !p.redirects.is_empty() {
-                Some("redirects".into())
-            } else if p.status.map(|s| s != 200).unwrap_or(true) {
-                Some(format!(
-                    "status {}",
-                    p.status
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| "none".into())
-                ))
-            } else if p.noindex() {
-                Some("noindex".into())
-            } else if p.canonicalised_away() {
-                Some("canonicalised to another URL".into())
-            } else {
-                None
-            };
-            if let Some(r) = reason {
+            if let Some((reason, root)) = sitemap_reason(p) {
+                let mut ev = json!({
+                    "reason": reason,
+                    "sitemap": p.sitemap_url,
+                    "status": p.status,
+                    "final_url": p.final_url,
+                    "canonical": p.canonical_abs,
+                    "noindex": p.noindex(),
+                });
+                if let Some(rc) = root {
+                    ev["root_cause"] = json!(rc);
+                    ev["persistence"] = json!(p.persistence().key());
+                    if rc == "server_error" {
+                        ev["depends_on"] = json!("http.server_error");
+                    }
+                }
                 cx.page(
                     &SITEMAP_NON_INDEXABLE,
                     p,
-                    "Sitemap lists a non-indexable URL",
-                    json!({"reason": r, "final_url": p.final_url, "canonical": p.canonical_abs}),
+                    format!("Sitemap lists a URL that is not indexable: {reason}"),
+                    ev,
                 );
             }
         }
@@ -1081,8 +1323,8 @@ fn indexability(cx: &mut Ctx<'_>) {
                 cx.page(
                     &ORPHAN,
                     p,
-                    "Orphan page (only reachable from the sitemap)",
-                    json!({"in_sitemap": true, "internal_inlinks": 0}),
+                    "No incoming links found in this crawl (listed in the sitemap)",
+                    json!({"in_sitemap": true, "sitemap": p.sitemap_url, "internal_inlinks": 0, "scope_note": "Counts links on pages this crawl reached (raw HTML). Links on pages outside the crawl or added by JavaScript are not seen."}),
                 );
             } else if let Some(depth) = cx
                 .graph
@@ -1108,6 +1350,60 @@ fn indexability(cx: &mut Ctx<'_>) {
             json!({"count": n, "examples": robots_blocked}),
         );
     }
+}
+
+/// Why a sitemap URL is not indexable, and the root cause when it is a
+/// failure of the page itself.
+fn sitemap_reason(p: &PageInput) -> Option<(String, Option<&'static str>)> {
+    if p.state == "skipped" {
+        return Some(match p.skip_reason.as_deref() {
+            Some("robots") => ("blocked by robots.txt".into(), None),
+            Some(r) => (format!("not crawled ({r})"), None),
+            None => ("not crawled".into(), None),
+        });
+    }
+    if !p.redirects.is_empty() {
+        return Some((
+            format!(
+                "redirects (HTTP {}) to {}",
+                p.redirects[0].status,
+                p.final_url.as_deref().unwrap_or("another URL")
+            ),
+            None,
+        ));
+    }
+    match (p.status, p.error_kind.as_deref()) {
+        (Some(s), _) if s >= 500 => return Some((format!("server error (HTTP {s})"), Some("server_error"))),
+        (Some(s), _) if s != 200 => return Some((format!("HTTP {s}"), None)),
+        (None, kind) => {
+            return Some((
+                format!("could not be fetched ({})", kind.unwrap_or("unknown error")),
+                Some("fetch_failed"),
+            ))
+        }
+        _ => {}
+    }
+    if !p.is_html_ok() {
+        return None;
+    }
+    if p.noindex() {
+        let wher = if p.html.as_ref().map(|h| h.noindex()).unwrap_or(false) {
+            "meta robots"
+        } else {
+            "X-Robots-Tag header"
+        };
+        return Some((format!("marked noindex ({wher})"), None));
+    }
+    if p.canonicalised_away() {
+        return Some((
+            format!(
+                "canonical points to {}",
+                p.canonical_abs.as_deref().unwrap_or("another URL")
+            ),
+            None,
+        ));
+    }
+    None
 }
 
 fn valid_hreflang(code: &str) -> bool {
@@ -1304,24 +1600,23 @@ fn page_level(cx: &mut Ctx<'_>) {
                 json!({"count": n, "images": no_alt}),
             );
         }
+        let no_size = |i: &&seo_crawler::html::ImageOut| {
+            (i.width.is_none() || i.height.is_none()) && !i.style_reserves_space
+        };
         let no_dim: Vec<&str> = h
             .images
             .iter()
-            .filter(|i| i.width.is_none() || i.height.is_none())
+            .filter(no_size)
             .map(|i| i.src.as_str())
             .take(25)
             .collect();
         if !no_dim.is_empty() {
-            let n = h
-                .images
-                .iter()
-                .filter(|i| i.width.is_none() || i.height.is_none())
-                .count();
+            let n = h.images.iter().filter(no_size).count();
             cx.page(
                 &IMG_DIMENSIONS,
                 p,
-                format!("{n} image(s) without width/height"),
-                json!({"count": n, "images": no_dim}),
+                format!("{n} image(s) without a reserved size"),
+                json!({"count": n, "images": no_dim, "page": p.url, "method": "Checked width/height attributes and inline style (aspect-ratio, or width and height). Stylesheet rules were not checked."}),
             );
         }
         if h.lang.is_none() {
@@ -1460,7 +1755,11 @@ fn site_level(cx: &mut Ctx<'_>) {
         let wasted = fetched.iter().filter(|p| !p.indexable()).count();
         let share = wasted as f64 / fetched.len() as f64;
         if share > 0.25 {
+            let sev = if fetched.len() < 1000 { "low" } else { "medium" };
             cx.site(&BUDGET_WASTE, "budget_waste", format!("{:.0}% of crawled URLs are not indexable", share * 100.0), json!({"crawled": fetched.len(), "not_indexable": wasted, "share": (share * 1000.0).round() / 1000.0}));
+            if let Some(last) = cx.issues.last_mut() {
+                last.severity = sev;
+            }
         }
     }
 }
@@ -1563,6 +1862,15 @@ pub const RULE_NAMES: &[(&str, &str)] = &[
     ("html.lang_missing", "Missing language attribute"),
     ("http.client_error", "Pages returning 4xx errors"),
     ("http.fetch_failed", "Pages that could not be fetched"),
+    (
+        "http.intermittent_error",
+        "Pages that failed once and worked on retry",
+    ),
+    ("http.rate_limited", "Crawler rate-limited by the server (429)"),
+    (
+        "performance.slow_server_response",
+        "Slow server response time",
+    ),
     ("http.server_error", "Pages returning 5xx server errors"),
     ("images.broken", "Broken images"),
     ("images.missing_alt", "Images without alt text"),

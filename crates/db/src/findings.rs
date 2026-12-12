@@ -50,8 +50,10 @@ pub struct ReconcileOutcome {
 
 /// Applies one crawl's candidates to the website's findings.
 ///
-/// `covered_pages`: pages fetched in this crawl; their open findings that
-/// were not detected again are resolved. `site_covered`: the crawl completed
+/// `covered_pages`: pages this crawl fetched successfully enough to re-check
+/// (the caller leaves out failed fetches and 5xx/429 answers: a page that
+/// could not be read proves nothing about its other findings). Their open
+/// findings that were not detected again are resolved. `site_covered`: the crawl completed
 /// normally, so site-level findings (no page) and findings on pages the crawl
 /// no longer reached at all can be resolved too.
 pub async fn reconcile(
@@ -96,6 +98,10 @@ pub async fn reconcile(
                  evidence = EXCLUDED.evidence, recommendation = EXCLUDED.recommendation,
                  effort = EXCLUDED.effort, impact = EXCLUDED.impact,
                  last_seen_at = now(), last_crawl_id = EXCLUDED.last_crawl_id,
+                 times_seen = CASE WHEN findings.status = 'resolved' THEN 1
+                                   WHEN findings.last_crawl_id IS DISTINCT FROM EXCLUDED.last_crawl_id
+                                       THEN findings.times_seen + 1
+                                   ELSE findings.times_seen END,
                  status = CASE WHEN findings.status = 'resolved' THEN 'open' ELSE findings.status END,
                  detected_at = CASE WHEN findings.status = 'resolved' THEN now() ELSE findings.detected_at END,
                  resolved_at = CASE WHEN findings.status = 'resolved' THEN NULL ELSE findings.resolved_at END,
@@ -259,11 +265,14 @@ pub struct Finding {
     pub resolved_at: Option<DateTime<Utc>>,
     pub last_crawl_id: Option<Uuid>,
     pub regression_count: i32,
+    /// Consecutive crawls that reported the finding (reset when it is
+    /// reopened). 2 or more means it persisted across crawls.
+    pub times_seen: i32,
 }
 
 const FINDING_COLS: &str = "id, website_id, rule_id, page_id, url, category, severity, confidence,
     classification, title, evidence, recommendation, effort, impact, status, status_note, first_seen_at,
-    last_seen_at, detected_at, resolved_at, last_crawl_id, regression_count";
+    last_seen_at, detected_at, resolved_at, last_crawl_id, regression_count, times_seen";
 
 #[derive(Debug, Clone, Default)]
 pub struct FindingFilter {
@@ -387,52 +396,217 @@ pub struct ActionItem {
     pub recommendation: String,
     pub effort: String,
     pub impact: String,
-    /// Number of open occurrences (usually pages) affected.
+    /// Number of open occurrences (findings) of the rule. For page rules this
+    /// is one per page; for site rules it counts site-level findings.
     pub affected: i64,
+    /// Distinct pages with at least one open occurrence (0 for site-level
+    /// rules).
+    pub affected_pages: i64,
     pub regressions: i64,
     /// Up to five affected URLs, as examples.
     pub example_urls: Vec<String>,
-    /// Ordering score: severity weight × confidence × log2(1 + affected) ÷
-    /// effort weight. Only meaningful for ranking within one website.
+    /// Average confidence of the open occurrences (0-1).
+    pub confidence: f64,
+    /// Occurrences whose evidence says every attempt in the crawl failed.
+    pub reproduced: i64,
+    /// Occurrences seen once (no retry) in the crawl.
+    pub observed_once: i64,
+    /// Occurrences reported by 2 or more consecutive crawls.
+    pub persistent: i64,
+    /// Rule that this group depends on (shared root cause), when most of its
+    /// occurrences point at pages failing for that rule.
+    pub depends_on: Option<String>,
+    /// Occurrences that carry the `depends_on` root cause.
+    pub dependent: i64,
+    /// 1 = availability and indexing blockers, 2 = crawl and index
+    /// correctness, 3 = on-page content, 4 = enhancements, heuristics,
+    /// security hardening and accessibility. See [`priority_tier`].
+    #[sqlx(default)]
+    pub priority_tier: i16,
+    #[sqlx(default)]
+    pub priority_label: String,
+    /// Plain-language reason for the position in the plan.
+    #[sqlx(default)]
+    pub priority_reason: String,
+    /// Sort key derived from the ordering (tier, then severity, confidence,
+    /// pages affected; effort only breaks ties). Higher comes first. It has
+    /// no meaning beyond ordering one website's plan.
+    #[sqlx(default)]
     pub priority_score: f64,
 }
 
-/// Open findings grouped by rule and ranked: "what to fix first".
+/// Priority tier of a rule. Availability and indexing blockers come before
+/// crawl/index correctness, which comes before on-page content, which comes
+/// before enhancements. A critical finding is always tier 1; a group the
+/// engine is unsure about (average confidence below 0.5) moves down one tier.
+pub fn priority_tier(rule_id: &str, severity: &str, confidence: f64) -> (i16, &'static str) {
+    const T1: &[&str] = &[
+        "http.server_error",
+        "http.fetch_failed",
+        "robots.unavailable",
+        "robots.blocks_start",
+        "indexability.homepage_noindex",
+        "redirects.loop",
+        "regression.noindex_added",
+        "regression.page_broken",
+    ];
+    const T2: &[&str] = &[
+        "http.client_error",
+        "http.rate_limited",
+        "links.broken_internal",
+        "images.broken",
+        "pagination.broken",
+        "canonical.conflict",
+        "canonical.invalid_target",
+        "indexability.noindex_linked",
+        "robots.blocked_linked",
+        "redirects.chain",
+        "content.soft_404",
+        "security.http_not_redirected",
+        "regression.canonical_changed",
+    ];
+    const T3: &[&str] = &[
+        "title.missing",
+        "title.duplicate",
+        "title.length",
+        "title.multiple",
+        "meta_description.missing",
+        "meta_description.duplicate",
+        "meta_description.length",
+        "headings.h1_missing",
+        "headings.h1_multiple",
+        "content.duplicate",
+        "content.near_duplicate",
+        "structured_data.invalid",
+        "links.orphan",
+        "links.click_depth",
+        "links.to_redirect",
+        "links.nofollow_internal",
+        "mobile.viewport_missing",
+        "html.lang_missing",
+    ];
+    let mut tier: i16 = if severity == "critical" || T1.contains(&rule_id) {
+        1
+    } else if T2.contains(&rule_id)
+        || rule_id.starts_with("sitemap.")
+        || rule_id.starts_with("hreflang.")
+    {
+        2
+    } else if T3.contains(&rule_id) {
+        3
+    } else {
+        4
+    };
+    if confidence < 0.5 && severity != "critical" {
+        tier = (tier + 1).min(4);
+    }
+    let label = match tier {
+        1 => "Availability and indexing blockers",
+        2 => "Crawling and indexing correctness",
+        3 => "On-page content",
+        _ => "Enhancements, heuristics, security and accessibility",
+    };
+    (tier, label)
+}
+
+fn effort_weight(e: &str) -> u8 {
+    match e {
+        "low" => 1,
+        "medium" => 2,
+        _ => 3,
+    }
+}
+
+/// Fills the tier, reason and sort key, then orders the plan.
+pub fn rank_actions(items: &mut [ActionItem]) {
+    for i in items.iter_mut() {
+        let (tier, label) = priority_tier(&i.rule_id, &i.severity, i.confidence);
+        i.priority_tier = tier;
+        i.priority_label = label.to_string();
+        let mut why = vec![
+            format!("{label} (group {tier} of 4)"),
+            format!("severity {}", i.severity),
+            format!("confidence {:.0}%", i.confidence * 100.0),
+        ];
+        if i.affected_pages > 0 {
+            why.push(format!("{} page(s) affected", i.affected_pages));
+        } else {
+            why.push(format!("{} site-level finding(s)", i.affected));
+        }
+        if i.reproduced > 0 || i.observed_once > 0 {
+            why.push(format!(
+                "{} reproduced on retry, {} seen once",
+                i.reproduced, i.observed_once
+            ));
+        }
+        if i.persistent > 0 {
+            why.push(format!("{} also reported by the previous crawl", i.persistent));
+        }
+        let mut reason = why.join(" · ");
+        if let Some(dep) = &i.depends_on {
+            reason.push_str(&format!(
+                ". {} of {} occurrence(s) share a root cause with `{dep}`: fix that first",
+                i.dependent, i.affected
+            ));
+        }
+        reason.push_str(". Effort only breaks ties.");
+        i.priority_reason = reason;
+        i.priority_score = f64::from(5 - tier) * 1_000_000.0
+            + f64::from(severity_weight(&i.severity)) * 100_000.0
+            + (i.confidence * 100.0).round() * 1_000.0
+            + (i.affected_pages.max(i.affected).min(999) as f64)
+            + f64::from(4 - effort_weight(&i.effort)) * 0.1;
+    }
+    items.sort_by(|a, b| {
+        b.priority_score
+            .partial_cmp(&a.priority_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.rule_id.cmp(&b.rule_id))
+    });
+}
+
+/// Open findings grouped by rule and ranked: "what to fix first". See
+/// [`rank_actions`] for the order.
 pub async fn action_plan(
     tx: &mut TenantTx,
     website_id: Uuid,
     limit: i64,
 ) -> DbResult<Vec<ActionItem>> {
-    Ok(sqlx::query_as(
-        "WITH g AS (
-             SELECT rule_id,
-                    (array_agg(category ORDER BY id))[1] AS category,
-                    (array_agg(severity ORDER BY CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4
-                        WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC))[1] AS severity,
-                    (array_agg(classification ORDER BY id))[1] AS classification,
-                    (array_agg(title ORDER BY id))[1] AS title,
-                    (array_agg(recommendation ORDER BY id))[1] AS recommendation,
-                    (array_agg(effort ORDER BY id))[1] AS effort,
-                    (array_agg(impact ORDER BY id))[1] AS impact,
-                    count(*) AS affected,
-                    sum(regression_count)::bigint AS regressions,
-                    (array_agg(url ORDER BY id) FILTER (WHERE url IS NOT NULL))[1:5] AS example_urls,
-                    avg(confidence)::float8 AS confidence
-             FROM findings WHERE website_id = $1 AND status = 'open'
-             GROUP BY rule_id
-         )
-         SELECT rule_id, category, severity, classification, title, recommendation, effort, impact,
-                affected, regressions, COALESCE(example_urls, '{}') AS example_urls,
-                (CASE severity WHEN 'critical' THEN 16 WHEN 'high' THEN 8 WHEN 'medium' THEN 4
-                     WHEN 'low' THEN 2 ELSE 1 END)
-                  * confidence * log(2, 1 + affected::numeric)::float8
-                  / (CASE effort WHEN 'low' THEN 1 WHEN 'medium' THEN 2 ELSE 4 END) AS priority_score
-         FROM g ORDER BY priority_score DESC, rule_id LIMIT $2",
+    let mut items: Vec<ActionItem> = sqlx::query_as(
+        "SELECT rule_id,
+                (array_agg(category ORDER BY id))[1] AS category,
+                (array_agg(severity ORDER BY CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4
+                    WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC))[1] AS severity,
+                (array_agg(classification ORDER BY id))[1] AS classification,
+                (array_agg(title ORDER BY id))[1] AS title,
+                (array_agg(recommendation ORDER BY id))[1] AS recommendation,
+                (array_agg(effort ORDER BY id))[1] AS effort,
+                (array_agg(impact ORDER BY id))[1] AS impact,
+                count(*) AS affected,
+                count(DISTINCT page_id) AS affected_pages,
+                sum(regression_count)::bigint AS regressions,
+                COALESCE((array_agg(url ORDER BY id) FILTER (WHERE url IS NOT NULL))[1:5], '{}') AS example_urls,
+                avg(confidence)::float8 AS confidence,
+                count(*) FILTER (WHERE evidence->>'persistence' = 'reproduced') AS reproduced,
+                count(*) FILTER (WHERE evidence->>'persistence' = 'observed_once') AS observed_once,
+                count(*) FILTER (WHERE times_seen >= 2) AS persistent,
+                (array_agg(evidence->>'depends_on') FILTER (WHERE evidence->>'depends_on' IS NOT NULL))[1] AS depends_on,
+                count(*) FILTER (WHERE evidence->>'depends_on' IS NOT NULL) AS dependent
+         FROM findings WHERE website_id = $1 AND status = 'open'
+         GROUP BY rule_id",
     )
     .bind(website_id)
-    .bind(limit)
     .fetch_all(tx.conn())
-    .await?)
+    .await?;
+    for i in &mut items {
+        // Only name a shared root cause when it explains most of the group.
+        if i.dependent * 2 < i.affected {
+            i.depends_on = None;
+        }
+    }
+    rank_actions(&mut items);
+    items.truncate(limit.max(0) as usize);
+    Ok(items)
 }
 
 #[derive(Debug, Clone, Serialize, FromRow, ToSchema)]
@@ -589,4 +763,99 @@ pub async fn set_opportunity_status(
     .bind(status)
     .fetch_one(tx.conn())
     .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(rule: &str, sev: &str, conf: f64, pages: i64, effort: &str) -> ActionItem {
+        ActionItem {
+            rule_id: rule.into(),
+            category: String::new(),
+            severity: sev.into(),
+            classification: "error".into(),
+            title: String::new(),
+            recommendation: String::new(),
+            effort: effort.into(),
+            impact: String::new(),
+            affected: pages,
+            affected_pages: pages,
+            regressions: 0,
+            example_urls: vec![],
+            confidence: conf,
+            reproduced: 0,
+            observed_once: 0,
+            persistent: 0,
+            depends_on: None,
+            dependent: 0,
+            priority_tier: 0,
+            priority_label: String::new(),
+            priority_reason: String::new(),
+            priority_score: 0.0,
+        }
+    }
+
+    #[test]
+    fn outages_outrank_quick_fixes() {
+        let mut plan = vec![
+            item("title.missing", "high", 1.0, 80, "low"),
+            item("meta_description.missing", "low", 1.0, 200, "low"),
+            item("http.server_error", "high", 0.95, 3, "medium"),
+            item("sitemap.non_indexable_url", "medium", 1.0, 40, "low"),
+            item("security.headers", "low", 0.9, 0, "low"),
+        ];
+        rank_actions(&mut plan);
+        let order: Vec<&str> = plan.iter().map(|i| i.rule_id.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "http.server_error",
+                "sitemap.non_indexable_url",
+                "title.missing",
+                "meta_description.missing",
+                "security.headers"
+            ]
+        );
+        assert_eq!(plan[0].priority_tier, 1);
+        assert!(plan[0].priority_reason.contains("Availability"));
+        assert!(plan[0].priority_reason.contains("Effort only breaks ties"));
+    }
+
+    #[test]
+    fn low_confidence_moves_down_and_effort_only_breaks_ties() {
+        let mut plan = vec![
+            item("headings.h1_missing", "medium", 0.4, 10, "low"),
+            item("title.duplicate", "medium", 0.9, 10, "high"),
+        ];
+        rank_actions(&mut plan);
+        assert_eq!(plan[0].rule_id, "title.duplicate");
+        assert_eq!(plan[1].priority_tier, 4);
+
+        let mut tie = vec![
+            item("title.duplicate", "medium", 0.9, 10, "high"),
+            item("title.length", "medium", 0.9, 10, "low"),
+        ];
+        rank_actions(&mut tie);
+        assert_eq!(tie[0].rule_id, "title.length");
+    }
+
+    #[test]
+    fn critical_is_always_first_tier() {
+        assert_eq!(priority_tier("whatever.rule", "critical", 0.3).0, 1);
+        assert_eq!(priority_tier("http.server_error", "medium", 0.6).0, 1);
+        assert_eq!(priority_tier("security.headers", "low", 0.9).0, 4);
+    }
+
+    #[test]
+    fn shared_root_cause_is_explained() {
+        let mut i = item("links.broken_internal", "medium", 1.0, 104, "low");
+        i.depends_on = Some("http.server_error".into());
+        i.dependent = 90;
+        let mut plan = vec![i];
+        rank_actions(&mut plan);
+        assert!(plan[0]
+            .priority_reason
+            .contains("90 of 104 occurrence(s) share a root cause with `http.server_error`"));
+    }
 }

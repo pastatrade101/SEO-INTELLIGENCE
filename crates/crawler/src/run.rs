@@ -46,6 +46,18 @@ pub struct CrawlSettings {
     pub check_external_links: bool,
     #[serde(default = "d_resource_checks")]
     pub max_resource_checks: u32,
+    /// Extra attempts for a page that answers 429 or a 5xx, or fails with a
+    /// transient network error (timeout, connection reset). 0 disables
+    /// retries. Every attempt is kept as an observation.
+    #[serde(default = "d_max_retries")]
+    pub max_retries: u32,
+    /// Wait before the first retry; it doubles on each further retry. A
+    /// longer `Retry-After` from the server wins (capped at 30 s).
+    #[serde(default = "d_retry_backoff")]
+    pub retry_backoff_ms: u32,
+    /// Per-request timeout. None keeps the fetcher default (30 s).
+    #[serde(default)]
+    pub request_timeout_ms: Option<u32>,
 }
 
 fn yes() -> bool {
@@ -53,6 +65,12 @@ fn yes() -> bool {
 }
 fn d_resource_checks() -> u32 {
     1000
+}
+fn d_max_retries() -> u32 {
+    2
+}
+fn d_retry_backoff() -> u32 {
+    2000
 }
 
 /// Shared by every crawl in a worker process.
@@ -92,7 +110,10 @@ pub enum CrawlError {
     Config(String),
 }
 
-const MAX_ATTEMPTS: i16 = 3;
+/// Upper bound on configured retries per URL.
+const MAX_RETRIES: u32 = 5;
+/// Longest wait before a retry, whatever `Retry-After` asks for.
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 const MAX_CRAWL_DELAY: Duration = Duration::from_secs(30);
 const MAX_SITEMAP_FILES: usize = 50;
 const SITEMAP_FETCH_BYTES: usize = 20 * 1024 * 1024;
@@ -145,6 +166,11 @@ struct Run {
     dropped_params: std::sync::Mutex<HashMap<String, u64>>,
     trap_skips: AtomicU64,
     budget_hit: std::sync::atomic::AtomicBool,
+    /// Extra spacing per host after it answered 429/503 (adaptive backoff).
+    penalties: std::sync::Mutex<HashMap<String, Duration>>,
+    retries: AtomicU64,
+    throttled: AtomicU64,
+    recovered: AtomicU64,
 }
 
 pub async fn run_crawl(
@@ -193,6 +219,10 @@ pub async fn run_crawl(
                 .unwrap_or(0),
         ),
         budget_hit: std::sync::atomic::AtomicBool::new(false),
+        penalties: std::sync::Mutex::new(HashMap::new()),
+        retries: AtomicU64::new(stat_u64(&crawl.stats, "retries")),
+        throttled: AtomicU64::new(stat_u64(&crawl.stats, "throttled_responses")),
+        recovered: AtomicU64::new(stat_u64(&crawl.stats, "recovered_after_retry")),
         crawl,
         settings,
     };
@@ -325,6 +355,50 @@ pub async fn run_crawl(
     Ok(RunOutcome::Completed)
 }
 
+fn stat_u64(stats: &Value, key: &str) -> u64 {
+    stats.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// Statuses worth asking again: rate limiting and server-side failures that
+/// are often temporary (including CDN "origin unreachable" codes 520-524).
+/// 501 Not Implemented is permanent and is not retried.
+pub fn retryable_status(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504 | 520..=524)
+}
+
+/// `Retry-After` in seconds (the HTTP-date form is ignored).
+fn retry_after(r: &seo_fetch::Response) -> Option<Duration> {
+    r.header("retry-after")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+}
+
+/// Wait before retry number `attempt` (1-based): exponential from `base_ms`,
+/// at least what the server asked for, never more than [`MAX_RETRY_WAIT`].
+pub fn retry_wait(base_ms: u32, attempt: u32, hint: Option<Duration>) -> Duration {
+    let exp = Duration::from_millis(u64::from(base_ms))
+        .saturating_mul(1u32 << attempt.saturating_sub(1).min(10));
+    exp.max(hint.unwrap_or_default()).min(MAX_RETRY_WAIT)
+}
+
+/// Header names that carry a request or trace id. Kept as evidence for
+/// server errors so the site owner can find the request in their logs.
+const REQUEST_ID_HEADERS: &[&str] = &[
+    "x-request-id",
+    "x-correlation-id",
+    "cf-ray",
+    "x-amz-cf-id",
+    "x-amzn-requestid",
+    "x-vercel-id",
+    "x-cache-id",
+];
+
+fn request_id(r: &seo_fetch::Response) -> Option<String> {
+    REQUEST_ID_HEADERS
+        .iter()
+        .find_map(|h| r.header(h).map(|v| format!("{h}: {}", v.chars().take(120).collect::<String>())))
+}
+
 fn stat_map(stats: &Value, key: &str) -> HashMap<String, u64> {
     stats
         .get(key)
@@ -362,6 +436,11 @@ impl Run {
             .unwrap_or_default();
         stats["dropped_params"] = json!(params);
         stats["trap_skips"] = json!(self.trap_skips.load(Ordering::Relaxed));
+        stats["retries"] = json!(self.retries.load(Ordering::Relaxed));
+        stats["throttled_responses"] = json!(self.throttled.load(Ordering::Relaxed));
+        stats["recovered_after_retry"] = json!(self.recovered.load(Ordering::Relaxed));
+        stats["max_retries"] = json!(self.settings.max_retries.min(MAX_RETRIES));
+        stats["rendering"] = json!("raw_html");
         let mut conn = self.conn().await?;
         store::set_stats(&mut conn, self.crawl.id, stats).await?;
         Ok(())
@@ -370,6 +449,7 @@ impl Run {
     /// Waits for the host's politeness gate, then reserves the next slot,
     /// `delay` after this one.
     async fn wait_turn(&self, host: &str, delay: Duration) {
+        let delay = delay + self.penalty(host);
         let wait = {
             let mut gates = self.gates.lock().await;
             let now = Instant::now();
@@ -379,6 +459,116 @@ impl Run {
             slot.saturating_duration_since(now)
         };
         if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    fn penalty(&self, host: &str) -> Duration {
+        self.penalties
+            .lock()
+            .ok()
+            .and_then(|m| m.get(host).copied())
+            .unwrap_or_default()
+    }
+
+    /// The host asked us to slow down (429/503): add spacing, up to the
+    /// longest crawl delay we accept.
+    fn penalise(&self, host: &str) {
+        if let Ok(mut m) = self.penalties.lock() {
+            let step = self.delay.max(Duration::from_millis(500));
+            let p = m.entry(host.to_string()).or_default();
+            *p = (*p + step).min(MAX_CRAWL_DELAY);
+        }
+    }
+
+    /// A normal answer: halve any extra spacing.
+    fn relax(&self, host: &str) {
+        if let Ok(mut m) = self.penalties.lock() {
+            if let Some(p) = m.get_mut(host) {
+                *p /= 2;
+                if *p < Duration::from_millis(50) {
+                    m.remove(host);
+                }
+            }
+        }
+    }
+
+    /// Keeps every request to `host` waiting at least `wait` from now.
+    async fn hold_host(&self, host: &str, wait: Duration) {
+        let mut gates = self.gates.lock().await;
+        let until = Instant::now() + wait;
+        let e = gates.entry(host.to_string()).or_insert(until);
+        if *e < until {
+            *e = until;
+        }
+    }
+
+    fn page_options(&self) -> Option<Duration> {
+        self.settings
+            .request_timeout_ms
+            .map(|ms| Duration::from_millis(u64::from(ms.clamp(1_000, 60_000))))
+    }
+
+    /// Fetches a page, retrying 429/5xx answers and transient network
+    /// errors with exponential backoff. Returns the last result and one
+    /// observation per attempt. Logs carry the host only, never the full URL
+    /// (query strings can hold tokens).
+    async fn fetch_with_retries(
+        &self,
+        url: &Url,
+        opts: &RequestOptions,
+    ) -> (Result<seo_fetch::Fetched, FetchError>, Vec<Value>) {
+        let host = url.host_str().unwrap_or_default().to_string();
+        let max = self.settings.max_retries.min(MAX_RETRIES);
+        let mut observations = Vec::new();
+        let mut attempt: u32 = 0;
+        loop {
+            let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let r = self.fetch(url, opts).await;
+            let (retry, hint) = match &r {
+                Ok(f) => {
+                    let resp = &f.response;
+                    let st = resp.status;
+                    let mut o = json!({
+                        "at": at,
+                        "status": st,
+                        "ms": resp.elapsed.as_millis() as u64,
+                    });
+                    if let Some(id) = request_id(resp) {
+                        o["request_id"] = json!(id);
+                    }
+                    if let Some(ra) = retry_after(resp) {
+                        o["retry_after_s"] = json!(ra.as_secs());
+                    }
+                    observations.push(o);
+                    if matches!(st, 429 | 503) {
+                        self.throttled.fetch_add(1, Ordering::Relaxed);
+                        self.penalise(&host);
+                    } else if st < 500 {
+                        self.relax(&host);
+                    }
+                    (
+                        f.redirects.is_empty() && retryable_status(st),
+                        retry_after(resp),
+                    )
+                }
+                Err(e) => {
+                    observations.push(json!({"at": at, "error": e.kind()}));
+                    (e.is_transient(), None)
+                }
+            };
+            if !retry || attempt >= max {
+                let ok_now = matches!(&r, Ok(f) if !retryable_status(f.response.status));
+                if attempt > 0 && ok_now {
+                    self.recovered.fetch_add(1, Ordering::Relaxed);
+                }
+                return (r, observations);
+            }
+            attempt += 1;
+            self.retries.fetch_add(1, Ordering::Relaxed);
+            let wait = retry_wait(self.settings.retry_backoff_ms, attempt, hint);
+            tracing::debug!(host = %host, attempt, wait_ms = wait.as_millis() as u64, "retrying page fetch");
+            self.hold_host(&host, wait).await;
             tokio::time::sleep(wait).await;
         }
     }
@@ -464,6 +654,7 @@ impl Run {
                 from_page: None,
                 in_sitemap: false,
                 sitemap_lastmod: None,
+                sitemap_url: None,
             }],
             i64::from(self.settings.max_pages),
         )
@@ -592,6 +783,7 @@ impl Run {
                             from_page: None,
                             in_sitemap: true,
                             sitemap_lastmod: e.lastmod.clone(),
+                            sitemap_url: Some(sm.clone()),
                         });
                     }
                     let mut conn = self.conn().await?;
@@ -627,16 +819,14 @@ impl Run {
             if_none_match: item.latest_snapshot_id.and(item.etag.clone()),
             if_modified_since: item.latest_snapshot_id.and(item.last_modified.clone()),
             accept: Some("text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"),
+            timeout: self.page_options(),
             ..Default::default()
         };
-        let fetched = match self.fetch(&url, &opts).await {
+        let (result, observations) = self.fetch_with_retries(&url, &opts).await;
+        let observations = Value::Array(observations);
+        let fetched = match result {
             Ok(f) => f,
-            Err(e) if e.is_transient() && item.attempts < MAX_ATTEMPTS => {
-                let mut conn = self.conn().await?;
-                store::requeue(&mut conn, item.id).await?;
-                return Ok(());
-            }
-            Err(e) => return self.record_error(&item, &e).await,
+            Err(e) => return self.record_error(&item, &e, observations).await,
         };
         let resp = &fetched.response;
 
@@ -676,6 +866,7 @@ impl Run {
                     links,
                     discovered,
                     vec![],
+                    observations,
                 )
                 .await;
         }
@@ -722,6 +913,7 @@ impl Run {
                         links,
                         discovered,
                         resources,
+                        observations,
                     )
                     .await;
             }
@@ -763,6 +955,7 @@ impl Run {
                     vec![],
                     vec![],
                     vec![],
+                    observations,
                 )
                 .await;
         }
@@ -835,6 +1028,7 @@ impl Run {
             links,
             discovered,
             resources,
+            observations,
         )
         .await
     }
@@ -868,6 +1062,7 @@ impl Run {
             from_page: Some(from),
             in_sitemap: sitemap,
             sitemap_lastmod: None,
+            sitemap_url: None,
         }
     }
 
@@ -937,7 +1132,12 @@ impl Run {
         (links, discovered, resources)
     }
 
-    async fn record_error(&self, item: &FrontierItem, e: &FetchError) -> Result<(), CrawlError> {
+    async fn record_error(
+        &self,
+        item: &FrontierItem,
+        e: &FetchError,
+        observations: Value,
+    ) -> Result<(), CrawlError> {
         let redirects = match e {
             FetchError::RedirectLoop { hops }
             | FetchError::TooManyRedirects { hops }
@@ -976,6 +1176,7 @@ impl Run {
                 etag: None,
                 last_modified: None,
                 links: vec![],
+                observations: Some(observations),
             },
         )
         .await?;
@@ -996,6 +1197,7 @@ impl Run {
         links: Vec<(String, bool, &'static str, Option<String>)>,
         discovered: Vec<Discovered>,
         resources: Vec<(String, &'static str, bool)>,
+        observations: Value,
     ) -> Result<(), CrawlError> {
         let mut conn = self.conn().await?;
         let response_ms = snapshot.response_ms;
@@ -1040,12 +1242,14 @@ impl Run {
                 etag,
                 last_modified,
                 links: link_rows,
+                observations: Some(observations),
             },
         )
         .await?;
         self.enqueue(&mut conn, discovered, resources).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn record_unchanged(
         &self,
         item: &FrontierItem,
@@ -1054,6 +1258,7 @@ impl Run {
         links: Vec<(String, bool, &'static str, Option<String>)>,
         discovered: Vec<Discovered>,
         resources: Vec<(String, &'static str, bool)>,
+        observations: Value,
     ) -> Result<(), CrawlError> {
         let mut conn = self.conn().await?;
         let link_rows = self.link_rows(&mut conn, links).await?;
@@ -1076,6 +1281,7 @@ impl Run {
                 etag: None,
                 last_modified: None,
                 links: link_rows,
+                observations: Some(observations),
             },
         )
         .await?;
@@ -1201,30 +1407,55 @@ impl Run {
                 } else {
                     self.delay.min(RESOURCE_DELAY)
                 };
-                let head = RequestOptions {
-                    method_head: true,
-                    max_body_bytes: Some(0),
-                    ..Default::default()
+                let first = self.check_once(&u, delay).await;
+                // One retry, after a pause, for answers that are often
+                // temporary (rate limits, 5xx, timeouts). Only the second
+                // answer is kept: a link is reported broken only when the
+                // failure was reproduced.
+                let again = match &first {
+                    (Some(s), _) => u16::try_from(*s).map(retryable_status).unwrap_or(false),
+                    (None, Some(kind)) => matches!(kind.as_str(), "timeout" | "connect" | "request"),
+                    _ => false,
                 };
-                match self.fetch_paced(&u, &head, delay).await {
-                    Ok(f) if matches!(f.response.status, 405 | 501) => {
-                        let get = RequestOptions {
-                            max_body_bytes: Some(1024),
-                            ..Default::default()
-                        };
-                        match self.fetch_paced(&u, &get, delay).await {
-                            Ok(f) => (Some(i32::from(f.response.status)), None),
-                            Err(e) => (None, Some(e.kind().to_string())),
-                        }
-                    }
-                    Ok(f) => (Some(i32::from(f.response.status)), None),
-                    Err(e) => (None, Some(e.kind().to_string())),
+                if again && self.settings.max_retries > 0 {
+                    self.retries.fetch_add(1, Ordering::Relaxed);
+                    let wait = retry_wait(self.settings.retry_backoff_ms, 1, None);
+                    self.hold_host(u.host_str().unwrap_or_default(), wait).await;
+                    self.check_once(&u, delay).await
+                } else {
+                    first
                 }
             }
         };
         let mut conn = self.conn().await?;
         store::record_resource(&mut conn, r.id, status, err.as_deref()).await?;
         Ok(())
+    }
+
+    /// HEAD, falling back to a small GET when HEAD is refused.
+    async fn check_once(&self, u: &Url, delay: Duration) -> (Option<i32>, Option<String>) {
+        let timeout = self.page_options();
+        let head = RequestOptions {
+            method_head: true,
+            max_body_bytes: Some(0),
+            timeout,
+            ..Default::default()
+        };
+        match self.fetch_paced(u, &head, delay).await {
+            Ok(f) if matches!(f.response.status, 405 | 501) => {
+                let get = RequestOptions {
+                    max_body_bytes: Some(1024),
+                    timeout,
+                    ..Default::default()
+                };
+                match self.fetch_paced(u, &get, delay).await {
+                    Ok(f) => (Some(i32::from(f.response.status)), None),
+                    Err(e) => (None, Some(e.kind().to_string())),
+                }
+            }
+            Ok(f) => (Some(i32::from(f.response.status)), None),
+            Err(e) => (None, Some(e.kind().to_string())),
+        }
     }
 }
 
@@ -1274,9 +1505,10 @@ fn interesting_headers(r: &seo_fetch::Response) -> Value {
         "permissions-policy",
         "server",
         "vary",
+        "retry-after",
     ];
     let mut m = serde_json::Map::new();
-    for k in KEEP {
+    for k in KEEP.iter().chain(REQUEST_ID_HEADERS) {
         if let Some(v) = r.header(k) {
             m.insert(
                 (*k).to_string(),
@@ -1338,6 +1570,12 @@ pub fn settings_for(t: &seo_db::crawls::CrawlTarget) -> Result<CrawlSettings, St
             .and_then(Value::as_bool)
             .unwrap_or(true),
         max_resource_checks: get_u32("max_resource_checks", 1000, 0, 20_000),
+        max_retries: get_u32("max_retries", d_max_retries(), 0, MAX_RETRIES),
+        retry_backoff_ms: get_u32("retry_backoff_ms", d_retry_backoff(), 100, 30_000),
+        request_timeout_ms: c
+            .get("request_timeout_ms")
+            .and_then(Value::as_u64)
+            .map(|v| v.clamp(1_000, 60_000) as u32),
     })
 }
 
@@ -1413,7 +1651,32 @@ pub async fn enqueue_run(
 
 #[cfg(test)]
 mod tests {
-    use super::x_robots_noindex;
+    use super::{retry_wait, retryable_status, x_robots_noindex, MAX_RETRY_WAIT};
+    use std::time::Duration;
+
+    #[test]
+    fn retry_policy() {
+        for s in [429, 500, 502, 503, 504, 520, 524] {
+            assert!(retryable_status(s), "{s}");
+        }
+        for s in [200, 301, 404, 410, 501, 505] {
+            assert!(!retryable_status(s), "{s}");
+        }
+        // Exponential from the base, never above the cap.
+        assert_eq!(retry_wait(1000, 1, None), Duration::from_secs(1));
+        assert_eq!(retry_wait(1000, 2, None), Duration::from_secs(2));
+        assert_eq!(retry_wait(1000, 3, None), Duration::from_secs(4));
+        assert_eq!(retry_wait(1000, 9, None), MAX_RETRY_WAIT);
+        // Retry-After wins when longer, and is capped too.
+        assert_eq!(
+            retry_wait(1000, 1, Some(Duration::from_secs(7))),
+            Duration::from_secs(7)
+        );
+        assert_eq!(
+            retry_wait(1000, 1, Some(Duration::from_secs(3600))),
+            MAX_RETRY_WAIT
+        );
+    }
 
     #[test]
     fn x_robots_tag_noindex_forms() {

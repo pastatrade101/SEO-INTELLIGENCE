@@ -21,6 +21,10 @@ static JSON_LD: LazyLock<Selector> = LazyLock::new(|| sel(r#"script[type="applic
 static HTML_EL: LazyLock<Selector> = LazyLock::new(|| sel("html"));
 static BASE: LazyLock<Selector> = LazyLock::new(|| sel("base[href]"));
 static BODY: LazyLock<Selector> = LazyLock::new(|| sel("body"));
+static SCRIPTS: LazyLock<Selector> = LazyLock::new(|| sel("script"));
+static APP_ROOT: LazyLock<Selector> = LazyLock::new(|| {
+    sel("body #root, body #app, body #__next, body #__nuxt, body #___gatsby, body #svelte, body [ng-version], body [data-reactroot], body [data-server-rendered]")
+});
 static BREADCRUMB: LazyLock<Selector> = LazyLock::new(|| {
     sel(r#"nav[aria-label*="readcrumb"], [itemtype*="BreadcrumbList"], .breadcrumb, .breadcrumbs"#)
 });
@@ -44,6 +48,10 @@ pub struct ImageOut {
     pub width: Option<String>,
     pub height: Option<String>,
     pub lazy: bool,
+    /// Inline style reserves the image's space (CSS `aspect-ratio`, or both
+    /// `width` and `height`). Stylesheet rules cannot be seen here.
+    #[serde(default)]
+    pub style_reserves_space: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -83,9 +91,25 @@ pub struct PageData {
     pub has_breadcrumb: bool,
     pub text: String,
     pub word_count: u32,
+    /// Number of `<script>` elements (inline and external).
+    #[serde(default)]
+    pub script_count: u32,
+    /// The body holds a typical JavaScript framework mount point (`#root`,
+    /// `#app`, `#__next`, `#__nuxt`, `#___gatsby`, `[ng-version]`, …).
+    #[serde(default)]
+    pub js_app_root: bool,
 }
 
 impl PageData {
+    /// The raw HTML looks like a shell that JavaScript fills in: a framework
+    /// mount point (or many scripts) with very little server-rendered text.
+    /// Findings about missing content on such pages describe the raw HTML
+    /// only; a rendered view may differ.
+    pub fn js_dependent(&self) -> bool {
+        (self.js_app_root && self.word_count < 150)
+            || (self.script_count >= 5 && self.word_count < 50 && self.links.len() < 5)
+    }
+
     pub fn h1s(&self) -> impl Iterator<Item = &str> {
         self.headings
             .iter()
@@ -231,6 +255,7 @@ pub fn extract(html: &str, robots_token: &str) -> PageData {
                 .attr("loading")
                 .map(|l| l.eq_ignore_ascii_case("lazy"))
                 .unwrap_or(false),
+            style_reserves_space: v.attr("style").map(style_reserves_space).unwrap_or(false),
         });
     }
 
@@ -278,6 +303,12 @@ pub fn extract(html: &str, robots_token: &str) -> PageData {
             .iter()
             .any(|s| s.types.iter().any(|t| t == "BreadcrumbList"));
 
+    d.script_count = doc
+        .select(&SCRIPTS)
+        .filter(|s| s.value().attr("type") != Some("application/ld+json"))
+        .count() as u32;
+    d.js_app_root = doc.select(&APP_ROOT).next().is_some();
+
     let mut text = String::new();
     if let Some(body) = doc.select(&BODY).next() {
         visible_text(&body, &mut text);
@@ -286,6 +317,28 @@ pub fn extract(html: &str, robots_token: &str) -> PageData {
     d.word_count = text.split_whitespace().count() as u32;
     d.text = text.chars().take(MAX_TEXT_CHARS).collect();
     d
+}
+
+/// True when an inline style gives the element a fixed box: `aspect-ratio`,
+/// or explicit `width` and `height` (not `auto`).
+fn style_reserves_space(style: &str) -> bool {
+    let mut w = false;
+    let mut h = false;
+    for decl in style.split(';') {
+        let mut kv = decl.splitn(2, ':');
+        let k = kv.next().unwrap_or("").trim().to_ascii_lowercase();
+        let v = kv.next().unwrap_or("").trim().to_ascii_lowercase();
+        if v.is_empty() || v == "auto" {
+            continue;
+        }
+        match k.as_str() {
+            "aspect-ratio" => return true,
+            "width" => w = true,
+            "height" => h = true,
+            _ => {}
+        }
+    }
+    w && h
 }
 
 fn collect_types(v: &serde_json::Value, out: &mut Vec<String>, depth: u8) {
@@ -462,6 +515,38 @@ mod tests {
         assert!(!d.structured_data[1].valid);
         assert!(d.text.contains("Serengeti National Park"));
         assert!(!d.text.contains("not text"));
+        assert_eq!(d.script_count, 1, "JSON-LD blocks are not counted as scripts");
+        assert!(!d.js_app_root);
+        assert!(!d.js_dependent());
+    }
+
+    #[test]
+    fn detects_javascript_shells() {
+        let shell = r#"<html><head><title>App</title></head><body><div id="root"></div>
+            <script src="/a.js"></script><script src="/b.js"></script></body></html>"#;
+        let d = extract(shell, "bot");
+        assert!(d.js_app_root);
+        assert_eq!(d.script_count, 2);
+        assert!(d.js_dependent());
+
+        // A server-rendered page with a mount point and real text is not a shell.
+        let words = "word ".repeat(400);
+        let ssr = format!(r#"<html><body><div id="__next"><h1>Title</h1><p>{words}</p></div></body></html>"#);
+        assert!(!extract(&ssr, "bot").js_dependent());
+    }
+
+    #[test]
+    fn inline_styles_that_reserve_image_space() {
+        assert!(style_reserves_space("aspect-ratio: 16 / 9"));
+        assert!(style_reserves_space("width:300px; height: 200px"));
+        assert!(!style_reserves_space("width: 300px"));
+        assert!(!style_reserves_space("width:auto;height:auto"));
+        let d = extract(
+            r#"<body><img src="/a.jpg" style="aspect-ratio:4/3;width:100%"><img src="/b.jpg"></body>"#,
+            "bot",
+        );
+        assert!(d.images[0].style_reserves_space);
+        assert!(!d.images[1].style_reserves_space);
     }
 
     #[test]

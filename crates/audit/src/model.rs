@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use seo_crawler::html::PageData;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -12,6 +12,73 @@ use uuid::Uuid;
 pub struct Hop {
     pub url: String,
     pub status: u16,
+}
+
+/// One request made for a URL during the crawl.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Observation {
+    /// RFC 3339 time the request started (UTC).
+    #[serde(default)]
+    pub at: Option<String>,
+    #[serde(default)]
+    pub status: Option<u16>,
+    /// Error class when no HTTP answer came back (timeout, connect, dns…).
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub ms: Option<u64>,
+    /// A request/trace id header from the server, e.g. `cf-ray: 8a…`.
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub retry_after_s: Option<u64>,
+}
+
+impl Observation {
+    /// An answer that counts as a failure for availability purposes.
+    pub fn failed(&self) -> bool {
+        match self.status {
+            Some(s) => s == 429 || s >= 500,
+            None => self.error.is_some(),
+        }
+    }
+}
+
+/// How often an error was seen within one crawl. Whether it persists
+/// across crawls is a separate question answered from the findings history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Persistence {
+    /// One request, one failure (retries disabled or not attempted).
+    ObservedOnce,
+    /// Every attempt failed (2 or more attempts).
+    Reproduced,
+    /// Failed at least once, then succeeded on a retry.
+    Intermittent,
+    /// No failing attempt recorded.
+    NotSeen,
+}
+
+impl Persistence {
+    pub fn key(self) -> &'static str {
+        match self {
+            Persistence::ObservedOnce => "observed_once",
+            Persistence::Reproduced => "reproduced",
+            Persistence::Intermittent => "intermittent",
+            Persistence::NotSeen => "not_seen",
+        }
+    }
+    pub fn label(self, attempts: usize) -> String {
+        match self {
+            Persistence::ObservedOnce => "Observed once in this crawl (not retried)".into(),
+            Persistence::Reproduced => {
+                format!("Reproduced: all {attempts} attempts in this crawl failed")
+            }
+            Persistence::Intermittent => {
+                "Intermittent: failed, then worked on a retry in this crawl".into()
+            }
+            Persistence::NotSeen => "No failure observed".into(),
+        }
+    }
 }
 
 /// Fields of the previous snapshot that changed in this crawl.
@@ -49,6 +116,14 @@ pub struct PageInput {
     pub simhash: Option<u64>,
     /// Present when the page changed since the previous crawl.
     pub previous: Option<PreviousState>,
+    /// Sitemap file that listed the URL.
+    pub sitemap_url: Option<String>,
+    /// Requests made for the URL in this crawl, oldest first.
+    pub observations: Vec<Observation>,
+    /// When the URL was last fetched in this crawl (RFC 3339, UTC).
+    pub fetched_at: Option<String>,
+    /// Server response time of the final fetch, when measured.
+    pub response_ms: Option<u32>,
 }
 
 impl PageInput {
@@ -79,6 +154,34 @@ impl PageInput {
     /// 200 HTML, not noindex, not canonicalised to another URL.
     pub fn indexable(&self) -> bool {
         self.is_html_ok() && !self.noindex() && !self.canonicalised_away()
+    }
+
+    /// Whether a failure was seen once, reproduced or recovered in this crawl.
+    pub fn persistence(&self) -> Persistence {
+        let failed = self.observations.iter().filter(|o| o.failed()).count();
+        let last_failed = self.observations.last().map(Observation::failed);
+        match (failed, last_failed) {
+            (0, _) if self.observations.is_empty() => {
+                // No observations stored (older crawls): judge from the status.
+                if self.status.map(|s| s >= 500 || s == 429).unwrap_or(false)
+                    || (self.status.is_none() && self.error_kind.is_some())
+                {
+                    Persistence::ObservedOnce
+                } else {
+                    Persistence::NotSeen
+                }
+            }
+            (0, _) => Persistence::NotSeen,
+            (_, Some(false)) => Persistence::Intermittent,
+            (1, _) => Persistence::ObservedOnce,
+            _ => Persistence::Reproduced,
+        }
+    }
+
+    /// The page HTML looks like a JavaScript shell (see
+    /// [`PageData::js_dependent`]).
+    pub fn js_dependent(&self) -> bool {
+        self.html.as_ref().map(PageData::js_dependent).unwrap_or(false)
     }
 }
 
