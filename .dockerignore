@@ -2,3 +2,22 @@ target/
 .git/
 deployment/.env
 **/*.dump
+# the web app: secrets, local data and build output stay out of every image
+web/.env
+web/.env.*
+!web/.env.example
+web/node_modules/
+web/vendor/
+web/public/build/
+web/public/hot
+web/database/*.sqlite
+web/storage/logs/*
+web/storage/framework/cache/data/*
+web/storage/framework/sessions/*
+web/storage/framework/views/*
+web/.phpunit.result.cache
+**/.DS_Store
+web/bootstrap/cache/*.php
+web/.agents
+web/.claude
+web/.mcp.json

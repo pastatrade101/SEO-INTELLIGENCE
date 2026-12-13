@@ -1,0 +1,20 @@
+# For a host that already runs its own Caddy on an external Docker network (the Makutano server:
+# network makutano-net, container makutano-digital-caddy). Leaves the bundled Caddy out and puts
+# only the web app on that network; the shared Caddy proxies the public host to
+# seo-intelligence-web:8080. The engine and PostgreSQL stay on the private compose network.
+#   docker compose -f deployment/docker-compose.yml -f deployment/docker-compose.shared-caddy.yml \
+#     --env-file deployment/.env up -d --build
+services:
+  caddy:
+    profiles: ["bundled-caddy"]
+
+  seo-web:
+    networks:
+      default: {}
+      edge:
+        aliases: [seo-intelligence-web]
+
+networks:
+  edge:
+    name: ${SEO_EDGE_NETWORK:-makutano-net}
+    external: true

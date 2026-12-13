@@ -18,6 +18,45 @@ docker compose -f deployment/docker-compose.yml --env-file deployment/.env run -
 ```
 After that, the bootstrap command refuses to run again. Add further users through `POST /api/v1/admin/users`.
 
+## The SEO Check web app (`seo-web`)
+The compose file also builds and runs the Laravel app in `web/` (`deployment/docker/web.Dockerfile`: FrankenPHP,
+PHP 8.4, as www-data on port 8080). It serves the public host and forwards `/api/*` and `/health/*` to the engine,
+so the engine itself is never published.
+
+- **Secrets:** `web/.env` is read by compose as environment variables (`env_file`); it is never copied into an
+  image. The compose file overrides it with `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://$SEO_PUBLIC_HOST`,
+  `SEO_API_URL=http://seo-intelligence-api:8080` and SQLite at `/app/storage/database.sqlite` (volume `web_storage`).
+  The engine is reached by its alias `seo-intelligence-api`, never `api`: on a shared network other projects'
+  containers are also called `api`.
+- **Engine account:** `SEO_API_EMAIL` / `SEO_API_PASSWORD` must be an engine user (the bootstrap administrator
+  works), and that user's organization needs one active project: the app adds every checked website to it.
+- **Start-up:** each start runs `php artisan migrate --force` and `php artisan optimize`, then FrankenPHP.
+
+## Behind a shared Caddy (the Makutano server)
+On a host that already runs Caddy on ports 80/443, add `deployment/docker-compose.shared-caddy.yml`. It leaves the
+bundled Caddy out and puts only `seo-web` on the external network (default `makutano-net`, alias
+`seo-intelligence-web`):
+
+```bash
+docker compose -f deployment/docker-compose.yml -f deployment/docker-compose.shared-caddy.yml \
+  --env-file deployment/.env up -d --build
+```
+
+The shared Caddy then needs one block (back it up, validate, reload):
+
+```caddy
+seo.pastatrade101.com {
+    encode zstd gzip
+    @metrics path /metrics
+    respond @metrics 404
+    reverse_proxy seo-intelligence-web:8080
+}
+```
+
+Live since 12 December 2026 at https://seo.pastatrade101.com: code in `/home/makutano/app/services/seo-intelligence`
+on `194.163.139.108` (SSH port 2807, user `makutano`), synced by rsync from the Mac. Both `.env` files sit
+next to the code with mode 600 and are never synced by the code rsync.
+
 ## Without Docker
 ```bash
 ADMIN_URL=postgres://postgres:...@db/postgres DB_NAME=seo OWNER_PASSWORD=... APP_PASSWORD=... WORKER_PASSWORD=... \

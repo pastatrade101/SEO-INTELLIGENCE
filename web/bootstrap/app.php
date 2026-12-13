@@ -13,6 +13,10 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // In Docker the app sits behind Caddy on a private network: take the visitor's address
+        // (for rate limits) and https from the proxy's headers. Ignored when nothing proxies.
+        $middleware->trustProxies(at: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.1']);
+
         $middleware->web(append: [
             HandleInertiaRequests::class,
         ]);

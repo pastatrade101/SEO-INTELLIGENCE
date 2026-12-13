@@ -80,6 +80,12 @@ Then open http://127.0.0.1:8000.
 
 While changing the pages, run `npm run dev` next to the PHP server for hot reload; `npm run build` writes the production files to `public/build`.
 
+## Deploy
+
+In Docker the app runs as the `seo-web` service of `../deployment/docker-compose.yml` (FrankenPHP, PHP 8.4), with
+`.env` passed in as environment variables. See "The SEO Check web app" in `../docs/deployment.md`. It is live at
+https://seo.pastatrade101.com.
+
 ## Tests
 
 ```bash

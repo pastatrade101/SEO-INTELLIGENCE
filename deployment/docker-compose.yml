@@ -1,5 +1,6 @@
 # Single-host deployment: PostgreSQL, a one-shot migration, API, worker,
-# scheduler and Caddy (TLS + reverse proxy).
+# scheduler, the SEO Check web app and Caddy (TLS + reverse proxy).
+# On a host with its own Caddy, add -f deployment/docker-compose.shared-caddy.yml.
 #   cp deployment/env.example deployment/.env   # then fill in every secret
 #   docker compose -f deployment/docker-compose.yml --env-file deployment/.env up -d --build
 name: seo-intelligence
@@ -67,6 +68,10 @@ services:
       SEO_API_BIND: 0.0.0.0:8080
       SEO_TRUST_FORWARDED_FOR: "true"
       SEO_CORS_ALLOWED_ORIGINS: ${SEO_CORS_ALLOWED_ORIGINS:-}
+    networks:
+      default:
+        # A unique name for seo-web: on a shared network other projects' containers may also be "api".
+        aliases: [seo-intelligence-api]
     depends_on:
       migrate: { condition: service_completed_successfully }
 
@@ -90,6 +95,37 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
 
+  # The SEO Check web app (web/, Laravel on FrankenPHP). It reads web/.env as environment
+  # variables; the values below override it for production. Its own data (the scans list,
+  # sessions, cache) is SQLite in the web_storage volume. It forwards /api/* and /health/*
+  # to the engine, so the public host serves both.
+  seo-web:
+    image: seo-intelligence-web:${SEO_IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: deployment/docker/web.Dockerfile
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    env_file: ../web/.env
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_URL: https://${SEO_PUBLIC_HOST:?set SEO_PUBLIC_HOST}
+      LOG_STACK: stderr
+      DB_CONNECTION: sqlite
+      DB_DATABASE: /app/storage/database.sqlite
+      SEO_API_URL: http://seo-intelligence-api:8080
+      SEO_ENGINE_UPSTREAM: seo-intelligence-api:8080
+    volumes:
+      - web_storage:/app/storage
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/up"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on: [api]
+
   caddy:
     image: caddy:2
     restart: unless-stopped
@@ -99,8 +135,9 @@ services:
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
-    depends_on: [api]
+    depends_on: [seo-web]
 
 volumes:
   pgdata:
   caddy_data:
+  web_storage:

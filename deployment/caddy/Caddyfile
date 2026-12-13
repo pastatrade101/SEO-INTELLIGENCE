@@ -5,8 +5,9 @@
 	@metrics path /metrics
 	respond @metrics 404
 
-	reverse_proxy api:8080 {
-		# Caddy appends the real client address; the API reads the last entry.
+	# The SEO Check web app; it forwards /api/* and /health/* to the engine (api:8080).
+	reverse_proxy seo-web:8080 {
+		# The real client address; the web app passes it on to the engine.
 		header_up X-Forwarded-For {remote_host}
 	}
 

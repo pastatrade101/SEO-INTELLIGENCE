@@ -1,0 +1,31 @@
+# FrankenPHP inside the seo-web container. TLS ends at the proxy in front (the bundled Caddy or a
+# shared one), so this listens on plain HTTP, port 8080, on the private Docker networks only.
+{
+	frankenphp
+	admin off
+	auto_https off
+	servers {
+		# Requests come from the Caddy in front: take the visitor's address from its X-Forwarded-For.
+		trusted_proxies static private_ranges
+		client_ip_headers X-Forwarded-For
+	}
+}
+
+:8080 {
+	encode zstd gzip
+
+	# The engine's own API (Google sign-in callback, agents, health) on the same public address.
+	# The engine itself stays on the compose network and is never published.
+	@engine path /api/* /health/*
+	handle @engine {
+		reverse_proxy {$SEO_ENGINE_UPSTREAM:api:8080} {
+			# The engine reads the last X-Forwarded-For entry: send only the visitor's address.
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	handle {
+		root * /app/public
+		php_server
+	}
+}
