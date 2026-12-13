@@ -368,9 +368,9 @@ async fn full_report(
     let Path((_, website_id)) = path;
     a.require(Permission::ProjectsRead)?;
     let format = q.format.as_deref().unwrap_or("json");
-    if !matches!(format, "json" | "html" | "markdown" | "pdf") {
+    if !matches!(format, "json" | "html" | "markdown" | "pdf" | "csv") {
         return Err(ApiError::BadRequest(
-            "format must be json, html, markdown or pdf".into(),
+            "format must be json, html, markdown, pdf or csv".into(),
         ));
     }
     let zone = match q.tz.as_deref() {
@@ -388,6 +388,25 @@ async fn full_report(
     let mut report = seo_report::generate(&mut tx, website_id, chrono::Utc::now()).await?;
     report.timezone = zone;
     report.details_url = q.details_url.as_deref().and_then(seo_report::safe_link);
+    let mut all_findings = Vec::new();
+    if format == "csv" {
+        let mut page = seo_core::PageRequest::first(200);
+        loop {
+            let mut rows =
+                store::list_findings(&mut tx, website_id, &FindingFilter::default(), &page).await?;
+            let more = rows.len() > page.limit as usize;
+            if more {
+                rows.truncate(page.limit as usize);
+            }
+            if let Some(last) = rows.last() {
+                page.after = Some(seo_core::Cursor(last.id));
+            }
+            all_findings.extend(rows);
+            if !more {
+                break;
+            }
+        }
+    }
     drop(tx);
     let file = |ext: &str| {
         let domain: String = report
@@ -408,6 +427,21 @@ async fn full_report(
         )
     };
     Ok(match format {
+        "csv" => {
+            let mut res = (
+                [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+                seo_report::csv::render(&all_findings),
+            )
+                .into_response();
+            if let Ok(v) = file("csv").parse() {
+                res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+            }
+            res.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("private, no-store"),
+            );
+            res
+        }
         "html" => {
             let mut res = (
                 [

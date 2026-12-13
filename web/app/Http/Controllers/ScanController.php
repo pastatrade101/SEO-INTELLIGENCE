@@ -11,7 +11,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
@@ -44,12 +43,13 @@ class ScanController extends Controller
         $data = $request->validate([
             'url' => ['required', 'string', 'max:2000'],
             'max_pages' => ['nullable', 'integer', 'in:'.implode(',', $limits)],
+            'render_javascript' => ['sometimes', 'boolean'],
         ]);
         $maxPages = (int) ($data['max_pages'] ?? $limits[0]);
         [$origin, $host] = $this->resolve($data['url']);
 
         try {
-            $website = $this->engine->websiteFor($origin, $host, $maxPages);
+            $website = $this->engine->websiteFor($origin, $host, $maxPages, (bool) ($data['render_javascript'] ?? false));
             $crawl = $this->engine->startCrawl((string) $website['id']);
         } catch (EngineException $e) {
             return back()->withInput()->withErrors(['url' => $e->getMessage()]);
@@ -158,16 +158,20 @@ class ScanController extends Controller
         ]);
     }
 
-    public function download(Scan $scan, string $format): Response
+    public function download(Request $request, Scan $scan, string $format): Response
     {
         $types = [
             'markdown' => ['md', 'text/markdown; charset=utf-8'],
             'html' => ['html', 'text/html; charset=utf-8'],
             'pdf' => ['pdf', 'application/pdf'],
+            'csv' => ['csv', 'text/csv; charset=utf-8'],
         ];
         abort_unless(isset($types[$format]), 404);
+        if ($format === 'csv') {
+            abort_unless($this->canDownloadEvidence($request), 403);
+        }
         [$ext, $type] = $types[$format];
-        $body = $this->engine->export($scan->website_id, $format, route('scans.results', $scan));
+        $body = $this->engine->export($scan->website_id, $format);
         $name = 'seo-report-'.preg_replace('/[^a-z0-9.-]/i', '', $scan->host).'-'.now()->format('Ymd').'.'.$ext;
 
         $headers = [
@@ -175,6 +179,9 @@ class ScanController extends Controller
             'Content-Disposition' => 'attachment; filename="'.$name.'"',
             'X-Content-Type-Options' => 'nosniff',
         ];
+        if ($format === 'csv') {
+            $headers['Cache-Control'] = 'private, no-store';
+        }
         if ($format === 'html') {
             // Crawled text is untrusted: no scripts, no remote loads.
             $headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
@@ -184,6 +191,15 @@ class ScanController extends Controller
     }
 
     // ------------------------------------------------------------------
+
+    private function canDownloadEvidence(Request $request): bool
+    {
+        return app()->environment('local')
+            && in_array($request->server('REMOTE_ADDR'), ['127.0.0.1', '::1'], true)
+            && ! $request->server('HTTP_X_FORWARDED_FOR')
+            && ! $request->server('HTTP_X_REAL_IP')
+            && ! $request->server('HTTP_FORWARDED');
+    }
 
     /** @return array<string, mixed> */
     private function scanProps(Scan $scan): array
@@ -204,15 +220,15 @@ class ScanController extends Controller
                 'again' => route('scans.again', $scan),
                 'markdown' => route('scans.download', [$scan, 'markdown']),
                 'pdf' => route('scans.download', [$scan, 'pdf']),
+                'csv' => $this->canDownloadEvidence(request()) ? route('scans.download', [$scan, 'csv']) : null,
                 'quote' => route('scans.quote', $scan),
             ],
         ];
     }
 
     /**
-     * Normalises the typed address and follows its redirects once, so the
-     * engine starts from the address the site really uses (for example
-     * https://www. instead of the bare domain).
+     * Normalises the typed address. Network requests and redirects are
+     * handled exclusively by the engine's guarded fetcher.
      *
      * @return array{0: string, 1: string} origin and host
      */
@@ -227,7 +243,7 @@ class ScanController extends Controller
         $host = strtolower($parts['host'] ?? '');
         $fail = fn (string $m) => throw ValidationException::withMessages(['url' => $m]);
 
-        if (! in_array($scheme, ['http', 'https'], true) || $host === '' || ! str_contains($host, '.')) {
+        if (! in_array($scheme, ['http', 'https'], true) || $host === '' || ! str_contains($host, '.') || isset($parts['user']) || isset($parts['pass']) || (isset($parts['port']) && ! in_array($parts['port'], [80, 443], true))) {
             $fail('Enter a website address, for example example.com.');
         }
         $ip = gethostbyname($host);
@@ -239,21 +255,6 @@ class ScanController extends Controller
         }
 
         $origin = "$scheme://$host";
-        try {
-            // Headers are enough to learn the final address; the body is
-            // never downloaded ('stream'), so slow or heavy pages don't matter.
-            $res = Http::connectTimeout(8)->timeout(20)
-                ->withOptions(['stream' => true])
-                ->withHeaders(['User-Agent' => 'SEO-Check/1.0'])
-                ->get($origin.'/');
-            $final = $res->effectiveUri();
-            if ($final !== null && in_array($final->getScheme(), ['http', 'https'], true) && $final->getHost() !== '') {
-                $origin = $final->getScheme().'://'.strtolower($final->getHost());
-                $host = strtolower($final->getHost());
-            }
-        } catch (\Throwable) {
-            $fail("Couldn't reach $host. Check the address, or try again if the site is slow.");
-        }
 
         return [$origin, $host];
     }

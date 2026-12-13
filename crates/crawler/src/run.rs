@@ -41,6 +41,9 @@ pub struct CrawlSettings {
     pub max_depth: u32,
     pub concurrency_per_host: u32,
     pub min_delay_ms: u32,
+    /// Render a bounded sample in an isolated browser after fetching raw HTML.
+    #[serde(default)]
+    pub render_javascript: bool,
     pub keep_query_params: Vec<String>,
     #[serde(default = "yes")]
     pub check_external_links: bool,
@@ -87,6 +90,8 @@ pub struct CrawlerDeps {
     pub fetcher: Fetcher,
     /// Upper bound on concurrent requests across all crawls in the process.
     pub global: Arc<Semaphore>,
+    /// One browser at a time across crawls in this worker.
+    pub render_global: Arc<Semaphore>,
 }
 
 impl CrawlerDeps {
@@ -94,6 +99,7 @@ impl CrawlerDeps {
         Self {
             fetcher,
             global: Arc::new(Semaphore::new(global_concurrency.max(1))),
+            render_global: Arc::new(Semaphore::new(1)),
         }
     }
 }
@@ -208,6 +214,10 @@ struct Run {
     retries: AtomicU64,
     throttled: AtomicU64,
     recovered: AtomicU64,
+    render_attempted: AtomicU64,
+    render_success: AtomicU64,
+    render_failed: AtomicU64,
+    render_blocked: AtomicU64,
 }
 
 pub async fn run_crawl(
@@ -265,6 +275,10 @@ pub async fn run_crawl(
         retries: AtomicU64::new(stat_u64(&crawl.stats, "retries")),
         throttled: AtomicU64::new(stat_u64(&crawl.stats, "throttled_responses")),
         recovered: AtomicU64::new(stat_u64(&crawl.stats, "recovered_after_retry")),
+        render_attempted: AtomicU64::new(stat_u64(&crawl.stats, "render_attempted")),
+        render_success: AtomicU64::new(stat_u64(&crawl.stats, "render_success")),
+        render_failed: AtomicU64::new(stat_u64(&crawl.stats, "render_failed")),
+        render_blocked: AtomicU64::new(stat_u64(&crawl.stats, "render_blocked_resources")),
         crawl,
         settings,
     };
@@ -570,7 +584,16 @@ impl Run {
             json!(self.settings.concurrency_per_host.clamp(1, MAX_PARALLEL));
         stats["page_spacing_ms"] = json!(self.page_spacing().as_millis() as u64);
         stats["max_retries"] = json!(self.settings.max_retries.min(MAX_RETRIES));
-        stats["rendering"] = json!("raw_html");
+        stats["rendering"] = json!(if self.settings.render_javascript {
+            "raw_html_with_rendered_sample"
+        } else {
+            "raw_html"
+        });
+        stats["render_attempted"] = json!(self.render_attempted.load(Ordering::Relaxed));
+        stats["render_success"] = json!(self.render_success.load(Ordering::Relaxed));
+        stats["render_failed"] = json!(self.render_failed.load(Ordering::Relaxed));
+        stats["render_blocked_resources"] = json!(self.render_blocked.load(Ordering::Relaxed));
+        stats["render_page_limit"] = json!(20);
         let mut conn = self.conn().await?;
         store::set_stats(&mut conn, self.crawl.id, stats).await?;
         Ok(())
@@ -1035,9 +1058,15 @@ impl Run {
             store::skip(&mut conn, self.crawl.id, item.id, "robots").await?;
             return Ok(());
         }
+        let wants_body =
+            self.settings.render_javascript && self.render_attempted.load(Ordering::Relaxed) < 20;
         let opts = RequestOptions {
-            if_none_match: item.latest_snapshot_id.and(item.etag.clone()),
-            if_modified_since: item.latest_snapshot_id.and(item.last_modified.clone()),
+            if_none_match: (!wants_body)
+                .then(|| item.latest_snapshot_id.and(item.etag.clone()))
+                .flatten(),
+            if_modified_since: (!wants_body)
+                .then(|| item.latest_snapshot_id.and(item.last_modified.clone()))
+                .flatten(),
             accept: Some("text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"),
             timeout: self.page_options(),
             ..Default::default()
@@ -1182,6 +1211,90 @@ impl Run {
 
         let body = String::from_utf8_lossy(&resp.body).to_string();
         let page = html::extract(&body, &seo_fetch::ROBOTS_TOKEN.to_ascii_lowercase());
+        // A bounded sample keeps the browser check affordable and avoids
+        // overwhelming the site. The original raw HTML remains authoritative
+        // for HTTP, robots and indexing checks.
+        let render_slot = !resp.truncated
+            && self.settings.render_javascript
+            && self
+                .render_attempted
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < 20).then_some(n + 1)
+                })
+                .is_ok();
+        let rendered = if render_slot {
+            let _browser_permit = self.deps.render_global.acquire().await;
+            let origin = resp.url.origin();
+            let result = crate::render::render(
+                &resp.url,
+                &body,
+                resp.header("content-security-policy"),
+                |resource_url| {
+                    let origin = origin.clone();
+                    async move {
+                        // Only the page's own origin is allowed. Each request is
+                        // checked again by the guarded resolver; redirects are
+                        // returned to the browser and revalidated at the next hop.
+                        if resource_url.origin() != origin
+                            || !self.robots.allowed(&urls::robots_path(&resource_url))
+                        {
+                            return None;
+                        }
+                        let host = resource_url.host_str()?;
+                        self.wait_turn(host, self.page_spacing()).await;
+                        let _permit = self.deps.global.acquire().await.ok()?;
+                        let response = self
+                            .deps
+                            .fetcher
+                            .request(
+                                &resource_url,
+                                &RequestOptions {
+                                    max_body_bytes: Some(1024 * 1024),
+                                    timeout: self.page_options(),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .ok()?;
+                        if is_throttle(response.status, retry_after(&response).is_some()) {
+                            self.penalise(host);
+                            if let Some(delay) = retry_after(&response) {
+                                self.hold_host(host, delay.min(Duration::from_secs(60)))
+                                    .await;
+                            }
+                        }
+                        if response.status >= 500 {
+                            self.note_failure(host);
+                        }
+                        if response.truncated {
+                            return None;
+                        }
+                        Some(crate::render::Resource {
+                            status: response.status,
+                            content_type: response.header("content-type").map(str::to_owned),
+                            location: response.header("location").map(str::to_owned),
+                            body: response.body.to_vec(),
+                        })
+                    }
+                },
+            )
+            .await;
+            match result {
+                Ok(rendered) => {
+                    self.render_success.fetch_add(1, Ordering::Relaxed);
+                    self.render_blocked
+                        .fetch_add(rendered.blocked, Ordering::Relaxed);
+                    Some(rendered)
+                }
+                Err(error) => {
+                    self.render_failed.fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!(url = %resp.url, reason = %error, "isolated rendering unavailable; retaining raw HTML");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let base = page
             .base_href
             .as_deref()
@@ -1235,6 +1348,20 @@ impl Run {
         let mut stored = page.clone();
         stored.text = String::new();
         snapshot.data = json!({ "page": stored });
+        if let Some(rendered) = rendered {
+            let rendered_page = html::extract(
+                &rendered.html,
+                &seo_fetch::ROBOTS_TOKEN.to_ascii_lowercase(),
+            );
+            snapshot.data["rendered_page"] = json!(rendered_page);
+            snapshot.data["render_info"] = json!({
+                "method": "isolated_chromium", "requested_resources": rendered.requested,
+                "blocked_resources": rendered.blocked, "checked_at": chrono::Utc::now().to_rfc3339(),
+            });
+        } else if render_slot {
+            snapshot.data["render_info"] =
+                json!({"method":"isolated_chromium", "status":"unavailable"});
+        }
 
         self.record_page(
             &item,
@@ -1422,7 +1549,8 @@ impl Run {
         let mut conn = self.conn().await?;
         let response_ms = snapshot.response_ms;
         let changed = item.latest_signature.as_deref() != Some(signature.as_str())
-            || item.latest_snapshot_id.is_none();
+            || item.latest_snapshot_id.is_none()
+            || snapshot.data.get("render_info").is_some();
         if changed {
             if let Some(prev_id) = item.latest_snapshot_id {
                 // Keep what the page looked like before, for regression rules.
@@ -1769,13 +1897,6 @@ pub fn settings_for(t: &seo_db::crawls::CrawlTarget) -> Result<CrawlSettings, St
             .map(|v| v.clamp(u64::from(min), u64::from(max)) as u32)
             .unwrap_or(d)
     };
-    if c.get("render_javascript").and_then(Value::as_bool) == Some(true) {
-        return Err(
-            "render_javascript is enabled for this website, but browser rendering is not available on this server yet; \
-             disable it to crawl with plain HTTP"
-                .into(),
-        );
-    }
     let start_url = t
         .production_url
         .clone()
@@ -1795,6 +1916,10 @@ pub fn settings_for(t: &seo_db::crawls::CrawlTarget) -> Result<CrawlSettings, St
         max_depth: get_u32("max_depth", 10, 1, 50),
         concurrency_per_host: get_u32("concurrency_per_host", 4, 1, MAX_PARALLEL),
         min_delay_ms: get_u32("min_delay_ms", 500, 0, 60_000),
+        render_javascript: c
+            .get("render_javascript")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         keep_query_params: c
             .get("keep_query_params")
             .and_then(Value::as_array)

@@ -53,9 +53,10 @@ pub struct ReconcileOutcome {
 /// `covered_pages`: pages this crawl fetched successfully enough to re-check
 /// (the caller leaves out failed fetches and 5xx/429 answers: a page that
 /// could not be read proves nothing about its other findings). Their open
-/// findings that were not detected again are resolved. `site_covered`: the crawl completed
-/// normally, so site-level findings (no page) and findings on pages the crawl
-/// no longer reached at all can be resolved too.
+/// findings that were not detected again are resolved. `site_covered` allows
+/// site-level findings to be resolved after a complete crawl. Unreached pages
+/// remain open because absence from the crawl does not prove a fix.
+#[allow(clippy::too_many_arguments)]
 pub async fn reconcile(
     conn: &mut PgConnection,
     org_id: Uuid,
@@ -63,6 +64,7 @@ pub async fn reconcile(
     crawl_id: Uuid,
     candidates: &[Candidate],
     covered_pages: &[Uuid],
+    rendered_pages: &[Uuid],
     site_covered: bool,
 ) -> DbResult<ReconcileOutcome> {
     let mut out = ReconcileOutcome::default();
@@ -159,12 +161,14 @@ pub async fn reconcile(
          WHERE website_id = $1 AND status = 'open'
            AND (last_crawl_id IS DISTINCT FROM $2)
            AND ((page_id IS NOT NULL AND page_id = ANY($3)) OR (page_id IS NULL AND $4))
+           AND (rule_id <> 'javascript.rendered_difference' OR page_id = ANY($5))
          RETURNING id",
     )
     .bind(website_id)
     .bind(crawl_id)
     .bind(covered_pages)
     .bind(site_covered)
+    .bind(rendered_pages)
     .fetch_all(&mut *tx)
     .await?;
     for (id,) in &resolved {
@@ -172,39 +176,6 @@ pub async fn reconcile(
     }
     out.resolved = resolved.len() as u64;
 
-    // A complete crawl that did not reach a page at all (no internal link, no
-    // sitemap entry) shows the URL has left the site, so findings about it
-    // can no longer be verified and would otherwise stay open forever. Pages
-    // the crawl reached but skipped (robots, scope) are in crawl_pages and are
-    // left alone, and nothing is resolved this way after an incomplete crawl.
-    if site_covered {
-        let gone: Vec<(Uuid,)> = sqlx::query_as(
-            "UPDATE findings f SET status = 'resolved', resolved_at = now()
-             WHERE f.website_id = $1 AND f.status = 'open'
-               AND (f.last_crawl_id IS DISTINCT FROM $2)
-               AND f.page_id IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM crawl_pages cp
-                               WHERE cp.crawl_id = $2 AND cp.page_id = f.page_id)
-             RETURNING f.id",
-        )
-        .bind(website_id)
-        .bind(crawl_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        for (id,) in &gone {
-            insert_event(
-                &mut tx,
-                org_id,
-                *id,
-                "resolved",
-                Some(crawl_id),
-                None,
-                Some("URL no longer found: a complete crawl did not reach it"),
-            )
-            .await?;
-        }
-        out.resolved += gone.len() as u64;
-    }
     tx.commit().await?;
     Ok(out)
 }
@@ -268,11 +239,36 @@ pub struct Finding {
     /// Consecutive crawls that reported the finding (reset when it is
     /// reopened). 2 or more means it persisted across crawls.
     pub times_seen: i32,
+    /// Lifecycle relative to the latest analysed crawl.
+    pub latest_state: String,
+    /// Latest crawl result for the finding's page, when reached.
+    pub latest_crawl_status: Option<String>,
+    /// Actual final HTTP response; 304 means cached content was reused.
+    pub latest_http_status: Option<i32>,
+    pub cached_http_status: Option<i32>,
+    pub last_observed_language: Option<String>,
+    pub last_observed_canonical: Option<String>,
+    #[schema(value_type = Object)]
+    pub last_observed_hreflang: serde_json::Value,
 }
 
 const FINDING_COLS: &str = "id, website_id, rule_id, page_id, url, category, severity, confidence,
     classification, title, evidence, recommendation, effort, impact, status, status_note, first_seen_at,
-    last_seen_at, detected_at, resolved_at, last_crawl_id, regression_count, times_seen";
+    last_seen_at, detected_at, resolved_at, last_crawl_id, regression_count, times_seen,
+    CASE
+      WHEN status = 'ignored' THEN 'ignored'
+      WHEN status = 'resolved' THEN 'resolved'
+      WHEN last_crawl_id IS DISTINCT FROM (SELECT id FROM crawls WHERE website_id = findings.website_id AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1) THEN 'not_rechecked'
+      WHEN EXISTS (SELECT 1 FROM finding_events e WHERE e.finding_id = findings.id AND e.kind = 'regressed' AND e.crawl_id = findings.last_crawl_id) THEN 'returned'
+      WHEN EXISTS (SELECT 1 FROM finding_events e WHERE e.finding_id = findings.id AND e.kind = 'opened' AND e.crawl_id = findings.last_crawl_id) THEN 'new'
+      ELSE 'observed_latest'
+    END AS latest_state,
+    (SELECT cp.state FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = (SELECT id FROM crawls WHERE website_id = findings.website_id AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)) AS latest_crawl_status,
+    (SELECT COALESCE((cp.observations->-1->>'status')::int, CASE WHEN cp.not_modified THEN 304 ELSE cp.status_code END) FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = (SELECT id FROM crawls WHERE website_id = findings.website_id AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)) AS latest_http_status,
+    (SELECT CASE WHEN cp.not_modified THEN cp.status_code END FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = (SELECT id FROM crawls WHERE website_id = findings.website_id AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)) AS cached_http_status,
+    (SELECT s.lang FROM crawl_pages cp JOIN page_snapshots s ON s.id = cp.snapshot_id WHERE cp.page_id = findings.page_id AND cp.crawl_id = findings.last_crawl_id) AS last_observed_language,
+    (SELECT s.canonical FROM crawl_pages cp JOIN page_snapshots s ON s.id = cp.snapshot_id WHERE cp.page_id = findings.page_id AND cp.crawl_id = findings.last_crawl_id) AS last_observed_canonical,
+    COALESCE((SELECT s.data->'page'->'hreflang' FROM crawl_pages cp JOIN page_snapshots s ON s.id = cp.snapshot_id WHERE cp.page_id = findings.page_id AND cp.crawl_id = findings.last_crawl_id), '[]'::jsonb) AS last_observed_hreflang";
 
 #[derive(Debug, Clone, Default)]
 pub struct FindingFilter {
@@ -402,6 +398,10 @@ pub struct ActionItem {
     /// Distinct pages with at least one open occurrence (0 for site-level
     /// rules).
     pub affected_pages: i64,
+    /// Open occurrences observed in the latest analysed crawl.
+    pub observed_latest: i64,
+    /// Open occurrences last observed in an earlier crawl.
+    pub not_rechecked: i64,
     pub regressions: i64,
     /// Up to five affected URLs, as examples.
     pub example_urls: Vec<String>,
@@ -438,6 +438,15 @@ pub struct ActionItem {
     #[sqlx(default)]
     #[schema(value_type = Object)]
     pub example_evidence: serde_json::Value,
+    /// Shared image URLs seen in example evidence in the latest crawl.
+    #[sqlx(skip)]
+    pub shared_resources: Vec<SharedResource>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SharedResource {
+    pub url: String,
+    pub pages: i64,
 }
 
 /// Priority tier of a rule. Availability and indexing blockers come before
@@ -590,7 +599,14 @@ pub async fn action_plan(
     limit: i64,
 ) -> DbResult<Vec<ActionItem>> {
     let mut items: Vec<ActionItem> = sqlx::query_as(
-        "SELECT rule_id,
+        "WITH findings AS (
+            SELECT f.*, CASE WHEN f.rule_id = 'http.intermittent_error'
+              AND jsonb_typeof(f.evidence->'attempts') = 'array'
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(f.evidence->'attempts') a WHERE a->>'status' = '429')
+              AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.evidence->'attempts') a WHERE ((a->>'status')::int >= 400 AND a->>'status' <> '429') OR a->>'error' IS NOT NULL)
+              THEN 'http.rate_limit_recovered' ELSE f.rule_id END AS report_rule_id
+            FROM public.findings f WHERE f.website_id = $1 AND f.status = 'open'
+         ) SELECT report_rule_id AS rule_id,
                 (array_agg(category ORDER BY id))[1] AS category,
                 (array_agg(severity ORDER BY CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4
                     WHEN 'medium' THEN 3 WHEN 'low' THEN 2 ELSE 1 END DESC))[1] AS severity,
@@ -601,6 +617,8 @@ pub async fn action_plan(
                 (array_agg(impact ORDER BY id))[1] AS impact,
                 count(*) AS affected,
                 count(DISTINCT page_id) AS affected_pages,
+                count(*) FILTER (WHERE last_crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)) AS observed_latest,
+                count(*) FILTER (WHERE last_crawl_id IS DISTINCT FROM (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)) AS not_rechecked,
                 sum(regression_count)::bigint AS regressions,
                 COALESCE((array_agg(url ORDER BY id) FILTER (WHERE url IS NOT NULL))[1:5], '{}') AS example_urls,
                 avg(confidence)::float8 AS confidence,
@@ -610,15 +628,51 @@ pub async fn action_plan(
                 (array_agg(evidence->>'depends_on') FILTER (WHERE evidence->>'depends_on' IS NOT NULL))[1] AS depends_on,
                 count(*) FILTER (WHERE evidence->>'depends_on' IS NOT NULL) AS dependent,
                 COALESCE(jsonb_path_query_array(
-                    jsonb_agg(jsonb_build_object('url', url, 'evidence', evidence) ORDER BY id),
+                    jsonb_agg(jsonb_build_object('url', url, 'evidence', CASE WHEN report_rule_id IN ('title.duplicate','meta_description.duplicate') THEN evidence || COALESCE((SELECT jsonb_strip_nulls(jsonb_build_object('language', s.lang, 'canonical', s.canonical, 'hreflang', s.data->'page'->'hreflang')) FROM crawl_pages cp JOIN page_snapshots s ON s.id=cp.snapshot_id WHERE cp.page_id=findings.page_id AND cp.crawl_id=findings.last_crawl_id LIMIT 1),'{}'::jsonb) ELSE evidence END, 'last_observed_at', COALESCE(evidence->>'checked_at', (SELECT cp.fetched_at::text FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = findings.last_crawl_id)), 'last_processed_at', last_seen_at, 'observed_latest', last_crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1), 'latest_crawl_status', (SELECT cp.state FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)), 'latest_http_status', (SELECT COALESCE((cp.observations->-1->>'status')::int, CASE WHEN cp.not_modified THEN 304 ELSE cp.status_code END) FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)), 'cached_http_status', (SELECT CASE WHEN cp.not_modified THEN cp.status_code END FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1))) ORDER BY id),
                     '$[0 to 4]'), '[]'::jsonb) AS example_evidence
-         FROM findings WHERE website_id = $1 AND status = 'open'
-         GROUP BY rule_id",
+         FROM findings
+         GROUP BY report_rule_id",
     )
     .bind(website_id)
     .fetch_all(tx.conn())
     .await?;
+    let partial: bool = sqlx::query_scalar("SELECT COALESCE((SELECT stop_reason IS NOT NULL FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1), false)")
+        .bind(website_id).fetch_one(tx.conn()).await?;
+    let shared: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT CASE WHEN jsonb_typeof(image)='string' THEN image #>> '{}' ELSE image->>'src' END AS url, count(DISTINCT f.page_id) AS pages
+         FROM findings f CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(f.evidence->'images')='array' THEN f.evidence->'images' ELSE '[]'::jsonb END) image
+         WHERE f.website_id=$1 AND f.status='open' AND f.rule_id='images.missing_dimensions'
+           AND f.last_crawl_id=(SELECT id FROM crawls WHERE website_id=$1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)
+         GROUP BY 1 HAVING CASE WHEN jsonb_typeof(image)='string' THEN image #>> '{}' ELSE image->>'src' END IS NOT NULL ORDER BY 2 DESC, 1 LIMIT 5"
+    ).bind(website_id).fetch_all(tx.conn()).await?;
     for i in &mut items {
+        if i.rule_id == "links.orphan" && partial {
+            i.confidence = i.confidence.min(0.4);
+            i.impact = "No incoming links were found within the pages crawled. Unvisited pages or JavaScript may contain links; this partial crawl cannot establish that the page is an orphan.".into();
+            i.recommendation = "Check the site's navigation and crawl more pages before treating these as orphan pages.".into();
+        }
+        if i.rule_id == "http.rate_limit_recovered" {
+            i.category = "crawl_access".into();
+            i.impact = "The server slowed this crawler and a later request succeeded; this does not establish a visitor outage.".into();
+            i.recommendation = "Lower concurrency or increase crawl delay, then recheck a small sample and compare server logs.".into();
+        }
+        if matches!(
+            i.rule_id.as_str(),
+            "title.duplicate" | "meta_description.duplicate"
+        ) {
+            i.recommendation = "Compare the page purpose, language, canonical and hreflang relationships. Matching property or brand names across translations can be appropriate; change text only when it does not suit the language or page.".into();
+        }
+        if i.rule_id == "images.missing_dimensions" {
+            i.impact = "These images have no recorded dimensions or inline reserved size. Stylesheets were not checked, so this does not prove layout shift.".into();
+            i.recommendation = "Check shared templates and CSS first. Add dimensions or aspect-ratio only where space is not already reserved.".into();
+            i.shared_resources = shared
+                .iter()
+                .map(|(url, pages)| SharedResource {
+                    url: url.clone(),
+                    pages: *pages,
+                })
+                .collect();
+        }
         // Only name a shared root cause when it explains most of the group.
         if i.dependent * 2 < i.affected {
             i.depends_on = None;
@@ -801,6 +855,8 @@ mod tests {
             impact: String::new(),
             affected: pages,
             affected_pages: pages,
+            observed_latest: pages,
+            not_rechecked: 0,
             regressions: 0,
             example_urls: vec![],
             confidence: conf,
@@ -814,6 +870,7 @@ mod tests {
             priority_reason: String::new(),
             priority_score: 0.0,
             example_evidence: serde_json::Value::Null,
+            shared_resources: vec![],
         }
     }
 

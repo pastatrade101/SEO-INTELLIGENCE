@@ -93,12 +93,30 @@ class ResultsPageTest extends TestCase
         $this->assertStringStartsWith('%PDF', $res->getContent());
         Http::assertSent(fn ($request) => str_contains($request->url(), 'format=pdf')
             && str_contains($request->url(), 'tz=%2B03%3A00')
-            && str_contains($request->url(), 'brand_name=Pastory'));
+            && str_contains($request->url(), 'brand_name=Pastory')
+            && ! str_contains($request->url(), 'details_url='));
     }
 
     public function test_unknown_download_formats_are_not_found(): void
     {
         $this->get(route('scans.download', [$this->scan(), 'docx']))->assertNotFound();
+    }
+
+    public function test_complete_evidence_download_is_available_only_directly_on_localhost(): void
+    {
+        $this->app['env'] = 'local';
+        Http::fake([
+            'engine.test/api/v1/auth/login' => Http::response(['token' => 't']),
+            'engine.test/api/v1/orgs/org-1/websites/*/report/full*' => Http::response("finding_id,evidence\r\n1,example\r\n"),
+        ]);
+        $scan = $this->scan();
+        $url = route('scans.download', [$scan, 'csv']);
+
+        $this->get($url)->assertOk()->assertHeader('Content-Type', 'text/csv; charset=utf-8');
+        $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.1'])->get($url)->assertForbidden();
+        $this->withServerVariables(['REMOTE_ADDR' => '127.0.0.1', 'HTTP_X_FORWARDED_FOR' => '192.0.2.1'])->get($url)->assertForbidden();
+        $this->app['env'] = 'production';
+        $this->withServerVariables(['REMOTE_ADDR' => '127.0.0.1', 'HTTP_X_FORWARDED_FOR' => ''])->get($url)->assertForbidden();
     }
 
     public function test_results_page_explains_when_the_engine_is_down(): void

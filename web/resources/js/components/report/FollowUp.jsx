@@ -40,7 +40,7 @@ export default function FollowUp({ items, quickWins, host, onQuote, selectedRule
                 comparator: (a, b) => SEVERITY_ORDER.indexOf(a) - SEVERITY_ORDER.indexOf(b),
                 cellRenderer: (p) => <SeverityBadge severity={p.value} />,
             },
-            { field: 'affected', headerName: 'Pages', type: 'numericColumn', width: 100, valueFormatter: (p) => num(p.value) },
+            { field: 'affected', headerName: 'Findings', type: 'numericColumn', width: 100, valueFormatter: (p) => num(p.value) },
             { colId: 'gain', headerName: 'What fixing gives you', flex: 2, minWidth: 200, valueGetter: (p) => gain(p.data.category).short, cellClass: 'text-primary' },
             { field: 'effort', headerName: 'Effort', width: 120, valueFormatter: (p) => effortLabel(p.value) },
         ],
@@ -90,9 +90,11 @@ export default function FollowUp({ items, quickWins, host, onQuote, selectedRule
                         <KindBadge classification={sel.classification} />
                     </div>
                     <p className="text-xs text-muted-foreground">
-                        {kindLabel(sel.classification)} · {effortLabel(sel.effort)} · {plural(sel.affected, 'page', 'pages')}
+                        {kindLabel(sel.classification)} · {effortLabel(sel.effort)} · {plural(sel.affected, 'finding', 'findings')}
                         {sel.regressions > 0 && ` · came back on ${plural(sel.regressions, 'page', 'pages')}`}
                     </p>
+                    <p className="text-sm text-muted-foreground">{num(sel.observed_latest ?? 0)} observed in the latest check · {num(sel.not_rechecked ?? 0)} still open but not rechecked</p>
+                    {(sel.not_rechecked ?? 0) > 0 && <p className="text-sm text-muted-foreground">Older findings need a successful recheck before they can be confirmed or marked fixed.</p>}
                     <div className="grid gap-4 md:grid-cols-2">
                         <div>
                             <p className="label-caps text-muted-foreground">What to do</p>
@@ -113,11 +115,12 @@ export default function FollowUp({ items, quickWins, host, onQuote, selectedRule
                             <Button className="shrink-0 no-print" onClick={() => onQuote(sel.rule_id)}><Send aria-hidden /> Get a quote for this fix</Button>
                         )}
                     </div>
+                    {sel.shared_resources?.length > 0 && <div className="text-sm text-muted-foreground"><strong>Shared images to check:</strong> {sel.shared_resources.map((resource) => `${resource.url} (at least ${num(resource.pages)} pages)`).join('; ')}. Stylesheets were not checked, so this does not prove layout shift.</div>}
                     {sel.example_urls?.length > 0 && (
                         <div>
                             <p className="label-caps text-muted-foreground">Example pages</p>
                             <ul className="mt-1 space-y-1">
-                                {sel.example_urls.map((u) => <li key={u}><SafeLink url={u} host={host} /></li>)}
+                                {sel.example_urls.map((u) => { const detail = sel.example_evidence?.find((example) => example.url === u); return <li key={u}><SafeLink url={u} host={host} />{detail && <p className="text-xs text-muted-foreground">{detail.observed_latest ? 'Observed in latest check' : 'Not rechecked'}{detail.last_observed_at && ` · last observed ${new Date(detail.last_observed_at).toUTCString()}`}{detail.latest_http_status && ` · latest HTTP ${detail.latest_http_status}`}{detail.cached_http_status && ` · reused cached HTTP ${detail.cached_http_status} content`}</p>}</li>; })}
                             </ul>
                         </div>
                     )}

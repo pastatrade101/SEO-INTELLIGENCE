@@ -835,6 +835,7 @@ pub struct AnalysisPage {
     pub observations: Option<Value>,
     pub fetched_at: Option<DateTime<Utc>>,
     pub response_ms: Option<i32>,
+    pub snapshot_crawl_id: Option<Uuid>,
 }
 
 pub async fn analysis_pages(
@@ -846,7 +847,8 @@ pub async fn analysis_pages(
                 cp.status_code, cp.error_kind,
                 s.final_url, s.redirect_chain, s.content_type, s.headers, s.title, s.meta_description,
                 s.canonical, s.meta_robots, s.x_robots_tag, s.lang, s.word_count, s.content_hash, s.simhash,
-                s.data, s.text_content, cp.sitemap_url, cp.observations, cp.fetched_at, cp.response_ms
+                s.data, s.text_content, cp.sitemap_url, cp.observations, cp.fetched_at, cp.response_ms,
+                s.crawl_id AS snapshot_crawl_id
          FROM crawl_pages cp LEFT JOIN page_snapshots s ON s.id = cp.snapshot_id
          WHERE cp.crawl_id = $1
          ORDER BY cp.depth, cp.id",

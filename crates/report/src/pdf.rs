@@ -83,13 +83,7 @@ impl Brand {
             .filter(|c| !c.is_control())
             .take(60)
             .collect();
-        let url = url
-            .map(str::trim)
-            .filter(|u| {
-                let l = u.to_ascii_lowercase();
-                (l.starts_with("https://") || l.starts_with("http://")) && u.len() <= 200
-            })
-            .map(String::from);
+        let url = url.and_then(crate::safe_link);
         Some(Self {
             name: if name.is_empty() {
                 "SEO Check".into()
@@ -197,12 +191,20 @@ fn run(text: impl Into<String>, style: Style) -> Run {
 
 /// A clickable URL when it is http(s), plain text otherwise.
 fn url_run(url: &str, style: Style) -> Run {
-    let lower = url.trim_start().to_ascii_lowercase();
-    let ok = lower.starts_with("https://") || lower.starts_with("http://");
+    let link = crate::safe_link(url);
+    let is_web = url.starts_with("http://") || url.starts_with("https://");
     Run {
-        text: url.to_string(),
-        style: if ok { style.color(PRIMARY) } else { style },
-        link: ok.then(|| url.to_string()),
+        text: if is_web && link.is_none() {
+            "Private or development URL omitted".into()
+        } else {
+            url.to_string()
+        },
+        style: if link.is_some() {
+            style.color(PRIMARY)
+        } else {
+            style
+        },
+        link,
     }
 }
 
@@ -1374,6 +1376,23 @@ fn action_card(n: usize, i: &ActionItem, examples: usize, evidence_lines: usize)
         runs: vec![run("", BODY.size(3.0))],
     });
     lines.extend(labelled("What to do:", &i.recommendation, BODY));
+    if !i.shared_resources.is_empty() {
+        let shared = i
+            .shared_resources
+            .iter()
+            .take(3)
+            .map(|r| format!("{} (at least {} pages)", r.url, r.pages))
+            .collect::<Vec<_>>()
+            .join("; ");
+        lines.extend(labelled("Shared images to check:", &shared, BODY.size(8.5)));
+        lines.extend(wrap(
+            &[run(
+                "External CSS was not checked; repeated use does not by itself prove layout shift.",
+                DETAIL.color(MUTED),
+            )],
+            inner,
+        ));
+    }
     lines.extend(labelled(
         "Why it matters:",
         &i.impact,
@@ -1459,7 +1478,7 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
             vec![run(
                 if r.basis.complete {
                     format!(
-                        "Every URL found was visited ({} discovered).",
+                        "The crawl finished without an early stop ({} URLs discovered); see coverage for skipped URLs.",
                         c.pages_discovered
                     )
                 } else {
@@ -1477,14 +1496,7 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
             )],
         ));
     }
-    facts.push((
-        "Method".into(),
-        vec![run(
-            "Crawl of the raw HTML as the server sends it (no JavaScript run), following links and sitemaps \
-             within the website and respecting robots.txt. Failing URLs were retried within the crawl.",
-            BODY,
-        )],
-    ));
+    facts.push(("Method".into(), vec![run(r.method_summary(), BODY)]));
     facts.push((
         "Report generated".into(),
         vec![run(z.format(r.generated_at), BODY)],
@@ -1496,8 +1508,18 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
         kicker: "01 / SUMMARY".into(),
         title: "Where the website stands".into(),
     });
+    let mut summary_text = s.headline.clone();
+    if !r.basis.complete {
+        summary_text
+            .push_str(" This crawl was partial, so unchecked pages may contain additional issues.");
+    }
+    if r.search.is_none() {
+        summary_text.push_str(
+            " Google Search Console data was not available; this is not a whole-site assessment.",
+        );
+    }
     b.push(Block::Card {
-        lines: wrap(&[run(&s.headline, BODY.size(10.5))], card_inner()),
+        lines: wrap(&[run(&summary_text, BODY.size(10.5))], card_inner()),
         fill: brand.tint(),
         border: brand.tint(),
         accent: Some(brand.accent),
@@ -1512,12 +1534,12 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
             (
                 s.pages_with_serious_issues.to_string(),
                 "PAGES WITH SERIOUS ISSUES".into(),
-                "at least one critical or high finding".into(),
+                "critical or high finding in the latest crawl".into(),
             ),
             (
                 s.pages_with_any_issue.to_string(),
                 "PAGES WITH ANY ISSUE".into(),
-                "at least one open finding of any severity".into(),
+                "observed in the latest crawl".into(),
             ),
             (
                 s.open_findings.total().to_string(),
@@ -1528,6 +1550,9 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
                 ),
             ),
         ]));
+        let current: i64 = r.all_issue_groups.iter().map(|i| i.observed_latest).sum();
+        let carried: i64 = r.all_issue_groups.iter().map(|i| i.not_rechecked).sum();
+        b.push(note(&format!("Open occurrences: {current} observed in the latest crawl; {carried} were last observed earlier and could not be rechecked. The latter are not confirmed current or fixed.")));
         b.push(note(&format!(
             "Open findings by severity: {}. A page can have several findings, so findings and pages are counted \
              separately and never added together.",
@@ -1535,8 +1560,7 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
         )));
         if s.baseline {
             b.push(note(
-                "This is the first analysed crawl of the website, so it is the baseline. Nothing is reported as \
-                 fixed, new or recurring until a later crawl rechecks the same pages.",
+                "This first analysed crawl is the baseline. Later crawls can show changes for pages that are rechecked.",
             ));
         }
     }
@@ -1580,12 +1604,11 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
         }
         let shown = r.all_issue_groups.len().min(TOP_ACTIONS);
         for (n, i) in r.all_issue_groups.iter().take(shown).enumerate() {
-            b.push(action_card(n + 1, i, 3, 2));
+            b.push(action_card(n + 1, i, 0, 0));
         }
         if r.all_issue_groups.len() > shown {
             b.push(note(&format!(
-                "Showing the top {shown} of {} kinds of issue. All of them are listed in the appendix with \
-                 example URLs and what was seen at each; the complete URL list for each is in the app's findings view.",
+                "Showing the top {shown} of {} kinds of issue. The appendix lists each kind with examples and available evidence.",
                 r.all_issue_groups.len()
             )));
         }
@@ -1776,8 +1799,7 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
         });
         b.push(note(
             "In priority order. Up to five example URLs each, with what the crawler saw at each one (the answer \
-             it got, the tag or header it read, where the link was found). The full list of affected URLs for any \
-             issue is in the app's findings view (filter by the rule shown).",
+             it got, the tag or header it read, where the link was found). Download the complete stored findings as CSV in the local app, or request an authorized export from your report provider. Evidence is limited to what the crawl collected.",
         ));
         if let Some(u) = &r.details_url {
             b.push(para(vec![
@@ -1808,9 +1830,38 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
                 inner,
             ));
             lines.extend(labelled("Next step:", &i.recommendation, BODY.size(8.5)));
+            if !i.shared_resources.is_empty() {
+                let shared = i
+                    .shared_resources
+                    .iter()
+                    .take(5)
+                    .map(|r| format!("{} (at least {} pages)", r.url, r.pages))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                lines.extend(labelled("Shared images:", &shared, DETAIL));
+                lines.extend(wrap(
+                    &[run(
+                        "External CSS was not checked; confirm whether space is already reserved.",
+                        DETAIL.color(MUTED),
+                    )],
+                    inner,
+                ));
+            }
+            if i.example_urls.is_empty() {
+                let site_evidence = crate::example_evidence(i);
+                let details = site_evidence
+                    .first()
+                    .map(|(_, lines)| lines.as_slice())
+                    .unwrap_or(&[]);
+                if details.is_empty() {
+                    lines.extend(evidence(&["Evidence unavailable".into()], 1, inner));
+                } else {
+                    lines.extend(evidence(details, 6, inner));
+                }
+            }
             for u in i.example_urls.iter().take(5) {
                 lines.extend(wrap(&[url_run(u, DETAIL)], inner));
-                lines.extend(evidence(&evidence_for(i, u), 4, inner));
+                lines.extend(evidence(&evidence_for(i, u), 6, inner));
             }
             b.push(Block::Card {
                 lines,

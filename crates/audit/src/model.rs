@@ -38,7 +38,7 @@ impl Observation {
     /// An answer that counts as a failure for availability purposes.
     pub fn failed(&self) -> bool {
         match self.status {
-            Some(s) => s == 429 || s >= 500,
+            Some(s) => s >= 400,
             None => self.error.is_some(),
         }
     }
@@ -110,6 +110,10 @@ pub struct PageInput {
     pub x_robots_tag: Option<String>,
     /// Parsed HTML (only for successful HTML responses).
     pub html: Option<PageData>,
+    /// Optional isolated-browser DOM. Raw HTML remains the indexing basis.
+    pub rendered_html: Option<PageData>,
+    /// Limits and request coverage of the browser comparison.
+    pub render_info: Option<Value>,
     /// Canonical resolved to an absolute, normalised URL.
     pub canonical_abs: Option<String>,
     pub content_hash: Option<String>,
@@ -163,7 +167,7 @@ impl PageInput {
         match (failed, last_failed) {
             (0, _) if self.observations.is_empty() => {
                 // No observations stored (older crawls): judge from the status.
-                if self.status.map(|s| s >= 500 || s == 429).unwrap_or(false)
+                if self.status.map(|s| s >= 400).unwrap_or(false)
                     || (self.status.is_none() && self.error_kind.is_some())
                 {
                     Persistence::ObservedOnce

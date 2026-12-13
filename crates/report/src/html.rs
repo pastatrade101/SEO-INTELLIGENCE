@@ -117,9 +117,10 @@ pub fn render(r: &SiteReport) -> String {
         if let Some(d) = c.duration_seconds {
             let _ = write!(h, "<tr><td>Crawl duration</td><td>{d} s</td></tr>");
         }
-        h.push_str(
-            "<tr><td>Method</td><td>Raw HTML as the server sends it (no JavaScript run), following links and \
-             sitemaps within the website and respecting robots.txt. Failing URLs were retried within the crawl.</td></tr></table>",
+        let _ = write!(
+            h,
+            "<tr><td>Method</td><td>{}</td></tr></table>",
+            escape(&r.method_summary())
         );
     }
     let _ = write!(
@@ -135,7 +136,7 @@ pub fn render(r: &SiteReport) -> String {
         "<div class=\"cards\">\
          <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">pages checked (URLs that answered in this crawl)</div></div>\
          <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">pages with serious issues (critical or high)</div></div>\
-         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">pages with any open issue</div></div>\
+         <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">pages with an issue observed in this crawl</div></div>\
          <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">open findings across {} kinds of issue</div></div>\
          <div class=\"card\"><div class=\"v\">{}</div><div class=\"l\">open incidents</div></div></div>\
          <p class=\"muted small\">Open findings by severity: {}. A page can have several findings, so findings and pages \
@@ -148,10 +149,10 @@ pub fn render(r: &SiteReport) -> String {
         s.active_incidents,
         sev_text(&s.open_findings)
     );
+    let _ = write!(h, "<p class=\"muted small\">Open occurrences: {} observed in the latest crawl; {} remain open but were not rechecked.</p>", r.all_issue_groups.iter().map(|i| i.observed_latest).sum::<i64>(), r.all_issue_groups.iter().map(|i| i.not_rechecked).sum::<i64>());
     if s.baseline && r.basis.crawl.is_some() {
         h.push_str(
-            "<p class=\"muted small\">This is the first analysed crawl of the website, so it is the baseline. Nothing is \
-             reported as fixed, new or recurring until a later crawl rechecks the same pages.</p>",
+            "<p class=\"muted small\">This first analysed crawl is the baseline. Later crawls can show changes for pages that are rechecked.</p>",
         );
     }
     if r.basis.crawl.is_some() && !r.basis.complete {
@@ -242,7 +243,7 @@ pub fn render(r: &SiteReport) -> String {
                 let _ = write!(
                     h,
                     "<p class=\"muted small\">Showing the top {shown} of {} kinds of issue. All of them are listed in \
-                     \"All open issues\" at the end; the complete URL list for each is in the app's findings view.</p>",
+                     \"All open issues\" at the end; ask the report provider for any additional stored details.</p>",
                     r.all_issue_groups.len()
                 );
             }
@@ -477,7 +478,7 @@ pub fn render(r: &SiteReport) -> String {
     let ls = &r.link_structure;
     let _ = write!(
         h,
-        "<h2>Internal linking</h2><p>{} orphan page(s) (no internal links point to them) · {} page(s) more than three clicks from the start page.</p>",
+        "<h2>Internal linking</h2><p>{} page(s) with no incoming links found within crawled pages · {} page(s) more than three clicks from the start page.</p>",
         ls.orphan_pages, ls.deep_pages
     );
     if !ls.top_pages.is_empty() {
@@ -637,8 +638,7 @@ pub fn render(r: &SiteReport) -> String {
     if !r.all_issue_groups.is_empty() {
         let _ = write!(
             h,
-            "<h2>All open issues ({})</h2><p class=\"muted small\">In priority order. The complete URL list for each is in \
-             the app's findings view (filter by the rule shown).</p><table class=\"small\"><tr><th class=\"n\">#</th><th>Issue</th>\
+            "<h2>All open issues ({})</h2><p class=\"muted small\">In priority order. Ask the report provider for additional stored details.</p><table class=\"small\"><tr><th class=\"n\">#</th><th>Issue</th>\
              <th>Priority group</th><th class=\"n\">Confidence</th><th>Scope</th><th>Rule</th></tr>",
             r.all_issue_groups.len()
         );

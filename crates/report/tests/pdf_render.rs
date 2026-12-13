@@ -68,6 +68,8 @@ fn item(
         impact: "Visitors and search engines can be affected; see the evidence for each URL.".into(),
         affected,
         affected_pages: pages,
+        observed_latest: affected,
+        not_rechecked: 0,
         regressions: 0,
         example_urls: urls,
         confidence: conf,
@@ -81,6 +83,7 @@ fn item(
         priority_reason: String::new(),
         priority_score: 0.0,
         example_evidence: serde_json::Value::Null,
+        shared_resources: vec![],
     }
 }
 

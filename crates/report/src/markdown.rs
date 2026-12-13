@@ -50,10 +50,7 @@ pub fn render(r: &SiteReport) -> String {
         if let Some(d) = c.duration_seconds {
             let _ = writeln!(m, "| Crawl duration | {d} s |");
         }
-        let _ = writeln!(
-            m,
-            "| Method | Raw HTML as the server sends it (no JavaScript run), links and sitemaps within the website, robots.txt respected |\n"
-        );
+        let _ = writeln!(m, "| Method | {} |\n", escape(&r.method_summary()));
     }
     let _ = writeln!(m, "> {}\n", escape(&r.summary.headline));
 
@@ -78,8 +75,9 @@ pub fn render(r: &SiteReport) -> String {
         "_Pages checked: URLs that answered with any HTTP status in the latest crawl. Serious: at least one critical or high finding. \
          A page can have several findings, so findings and pages are counted separately and never added together._\n"
     );
+    let _ = writeln!(m, "Open occurrences: {} observed in the latest crawl; {} remain open but were not rechecked.\n", r.all_issue_groups.iter().map(|i| i.observed_latest).sum::<i64>(), r.all_issue_groups.iter().map(|i| i.not_rechecked).sum::<i64>());
     if s.baseline && r.basis.crawl.is_some() {
-        m.push_str("This is the first analysed crawl of the website, so it is the baseline. Nothing is reported as fixed, new or recurring until a later crawl rechecks the same pages.\n\n");
+        m.push_str("This first analysed crawl is the baseline. Later crawls can show changes for pages that are rechecked.\n\n");
     }
 
     if r.basis.crawl.is_some() {
@@ -132,7 +130,7 @@ pub fn render(r: &SiteReport) -> String {
             if r.all_issue_groups.len() > shown {
                 let _ = writeln!(
                     m,
-                    "\nShowing the top {shown} of {} kinds of issue. All of them are listed under \"All open issues\" below; the complete URL list for each is in the app's findings view.",
+                    "\nShowing the top {shown} of {} kinds of issue. All of them are listed under \"All open issues\" below; ask the report provider for any additional stored details.",
                     r.all_issue_groups.len()
                 );
             }
@@ -300,7 +298,7 @@ pub fn render(r: &SiteReport) -> String {
     let ls = &r.link_structure;
     let _ = writeln!(
         m,
-        "## Internal linking\n\n{} orphan page(s) · {} page(s) more than three clicks deep\n",
+        "## Internal linking\n\n{} page(s) with no incoming links found within crawled pages · {} page(s) more than three clicks deep\n",
         ls.orphan_pages, ls.deep_pages
     );
     if !ls.suggestions.is_empty() {

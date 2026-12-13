@@ -57,6 +57,10 @@ macro_rules! rule {
     };
 }
 
+rule!(JS_RENDER_DIFFERENCE, "javascript.rendered_difference", "rendering", "low", 0.7, "heuristic", "medium",
+    "JavaScript changed SEO-relevant content after the initial HTML response. The isolated render is a limited sample, not proof of what Google indexes.",
+    "Compare the raw and rendered values. Consider sending important titles, headings, directives and links in the initial HTML; check blocked resources before drawing conclusions.");
+
 rule!(HTTP_4XX, "http.client_error", "availability", "high", 1.0, "error", "low",
     "Visitors and search engines that reach this URL get an error page instead of content, and links pointing here lose their value.",
     "If the page moved, redirect the URL (301) to the closest equivalent page; if it is gone on purpose, keep the 404/410 and update the internal links that point here (listed in the evidence).");
@@ -69,6 +73,9 @@ rule!(HTTP_INTERMITTENT, "http.intermittent_error", "availability", "low", 0.8, 
 rule!(HTTP_RATE_LIMITED, "http.rate_limited", "crawl_access", "medium", 0.7, "heuristic", "low",
     "The server answered 429 (too many requests) even after waiting. This crawler was slowed down; search engine crawlers may be rate-limited by the same rules.",
     "Check rate-limit or bot-protection rules at the server or CDN so verified search engine crawlers are not limited. For this tool, lower the crawl speed (concurrency or delay) and crawl again.");
+rule!(RATE_LIMIT_RECOVERED, "http.rate_limit_recovered", "crawl_access", "low", 0.9, "heuristic", "low",
+    "The server asked this crawler to slow down and a later attempt succeeded. This does not show that ordinary visitors experienced an outage.",
+    "Reduce crawl concurrency or increase the delay; recheck a small sample and compare server logs before drawing conclusions.");
 rule!(FETCH_FAILED, "http.fetch_failed", "availability", "medium", 0.6, "heuristic", "medium",
     "The page could not be fetched at all (timeout or connection failure), even after retrying; it may be unavailable to visitors too.",
     "Open the URL yourself. If it is slow or unreachable, check hosting capacity, firewalls or bot protection that may block legitimate crawlers.");
@@ -142,7 +149,7 @@ rule!(
     "best_practice",
     "low",
     "Pages sharing a title are hard to tell apart in search results and in browser tabs.",
-    "Give each listed page a title that describes what makes it different (the shared title and every URL using it are in the evidence)."
+    "Compare the page purpose, language, canonical and hreflang relationships. A shared property or brand name across translations can be appropriate; change titles only where the language or page purpose needs clarification."
 );
 rule!(TITLE_LENGTH, "title.length", "content", "low", 0.6, "heuristic", "low",
     "Search engines shorten long titles in results (by pixel width, not a fixed character count), and very short ones rarely describe the page well.",
@@ -170,7 +177,7 @@ rule!(
     "best_practice",
     "low",
     "Identical descriptions make different pages look the same in results, when search engines use them.",
-    "Write a distinct description for each listed page (the shared text and every URL using it are in the evidence)."
+    "Compare each page’s language and purpose, including canonical and hreflang relationships. Adjust descriptions where they are not appropriate for that language or page; matching names alone do not require a rewrite."
 );
 rule!(
     META_DESC_LONG,
@@ -598,6 +605,7 @@ pub fn run(ds: &Dataset, graph: &Graph) -> Vec<Issue> {
     links(&mut cx);
     redirects(&mut cx);
     content(&mut cx);
+    rendered_comparisons(&mut cx);
     duplicates(&mut cx);
     indexability(&mut cx);
     hreflang(&mut cx);
@@ -692,23 +700,42 @@ fn availability(cx: &mut Ctx<'_>) {
             _ => {}
         }
         if pers == Persistence::Intermittent && p.state == "done" {
-            let failed: Vec<String> = p
+            let only_rate_limited = p
                 .observations
                 .iter()
                 .filter(|o| o.failed())
-                .map(|o| {
-                    o.status
-                        .map(|s| format!("HTTP {s}"))
-                        .or_else(|| o.error.clone())
-                        .unwrap_or_default()
-                })
-                .collect();
-            cx.page(
-                &HTTP_INTERMITTENT,
-                p,
-                format!("Failed first ({}), worked on retry", failed.join(", ")),
-                attempts_evidence(p),
-            );
+                .all(|o| o.status == Some(429));
+            if only_rate_limited {
+                let mut evidence = attempts_evidence(p);
+                evidence["persistence_label"] =
+                    json!("Crawler rate-limited, then a retry succeeded");
+                evidence["note"] =
+                    json!("A crawler throttle is not evidence of an outage for ordinary visitors.");
+                cx.page(
+                    &RATE_LIMIT_RECOVERED,
+                    p,
+                    "Crawler rate-limited, then recovered",
+                    evidence,
+                );
+            } else {
+                let failed: Vec<String> = p
+                    .observations
+                    .iter()
+                    .filter(|o| o.failed())
+                    .map(|o| {
+                        o.status
+                            .map(|s| format!("HTTP {s}"))
+                            .or_else(|| o.error.clone())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                cx.page(
+                    &HTTP_INTERMITTENT,
+                    p,
+                    format!("Failed first ({}), worked on retry", failed.join(", ")),
+                    attempts_evidence(p),
+                );
+            }
         }
         if p.state == "done" && p.status == Some(200) {
             if let Some(ms) = p.response_ms.filter(|ms| *ms > SLOW_RESPONSE_MS) {
@@ -967,16 +994,22 @@ fn content(cx: &mut Ctx<'_>) {
         let js = p.js_dependent();
         let raw = |extra: Value| {
             let mut v = merge(
-                json!({"source": "raw_html", "rendered_checked": false, "js_dependent": js}),
+                json!({"source": "raw_html", "rendered_checked": p.rendered_html.is_some(), "js_dependent": js}),
                 extra,
             );
-            if js {
+            if js && p.rendered_html.is_none() {
                 v["note"] = json!(JS_NOTE);
             }
             v
         };
         match h.title.as_deref().map(str::trim) {
-            None | Some("") if indexable => {
+            None | Some("")
+                if indexable
+                    && p.rendered_html
+                        .as_ref()
+                        .and_then(|r| r.title.as_deref())
+                        .is_none_or(|t| t.trim().is_empty()) =>
+            {
                 cx.page(&TITLE_MISSING, p, "Missing page title", raw(json!({})));
                 if js {
                     cx.tune(0.5, "heuristic");
@@ -1012,12 +1045,19 @@ fn content(cx: &mut Ctx<'_>) {
         }
         if indexable {
             match h.meta_description.as_deref().map(str::trim) {
-                None | Some("") => cx.page(
-                    &META_DESC_MISSING,
-                    p,
-                    "Missing meta description",
-                    raw(json!({})),
-                ),
+                None | Some("")
+                    if p.rendered_html
+                        .as_ref()
+                        .and_then(|r| r.meta_description.as_deref())
+                        .is_none_or(|d| d.trim().is_empty()) =>
+                {
+                    cx.page(
+                        &META_DESC_MISSING,
+                        p,
+                        "Missing meta description",
+                        raw(json!({})),
+                    )
+                }
                 Some(d) if d.chars().count() > META_DESCRIPTION_MAX_CHARS => {
                     let n = d.chars().count();
                     cx.page(
@@ -1030,7 +1070,11 @@ fn content(cx: &mut Ctx<'_>) {
                 _ => {}
             }
             let h1: Vec<&str> = h.h1s().collect();
-            if h1.iter().all(|t| t.is_empty()) {
+            if h1.iter().all(|t| t.is_empty())
+                && p.rendered_html
+                    .as_ref()
+                    .is_none_or(|r| r.h1s().all(|t| t.trim().is_empty()))
+            {
                 let title = if js {
                     "No H1 heading in the raw HTML (page appears to rely on JavaScript)"
                 } else {
@@ -1049,6 +1093,9 @@ fn content(cx: &mut Ctx<'_>) {
                 );
             }
             if p.html.as_ref().map(|h| h.word_count).unwrap_or(0) < THIN_CONTENT_WORDS
+                && p.rendered_html
+                    .as_ref()
+                    .is_none_or(|r| r.word_count < THIN_CONTENT_WORDS)
                 && !cx.is_start(p)
             {
                 let title = if js {
@@ -1103,6 +1150,67 @@ fn content(cx: &mut Ctx<'_>) {
                 json!({"title": h.title, "h1": h.h1s().next(), "word_count": h.word_count}),
             );
         }
+    }
+}
+
+/// Compare a bounded browser render with the original response; this is not
+/// evidence of what Google has indexed.
+fn rendered_comparisons(cx: &mut Ctx<'_>) {
+    for p in cx.ds.pages.iter().filter(|p| p.is_html_ok()) {
+        let (Some(raw), Some(rendered)) = (&p.html, &p.rendered_html) else {
+            continue;
+        };
+        let raw_h1: Vec<&str> = raw.h1s().take(5).collect();
+        let rendered_h1: Vec<&str> = rendered.h1s().take(5).collect();
+        let raw_links: HashSet<&str> = raw.links.iter().map(|l| l.href.as_str()).collect();
+        let mut added_links: Vec<&str> = rendered
+            .links
+            .iter()
+            .map(|l| l.href.as_str())
+            .filter(|u| !raw_links.contains(u))
+            .collect();
+        added_links.sort_unstable();
+        added_links.dedup();
+        let mut changed = Vec::new();
+        if raw.title != rendered.title {
+            changed.push("title");
+        }
+        if raw.meta_description != rendered.meta_description {
+            changed.push("meta description");
+        }
+        if raw_h1 != rendered_h1 {
+            changed.push("H1 headings");
+        }
+        if raw.canonicals != rendered.canonicals {
+            changed.push("canonical");
+        }
+        if raw.meta_robots != rendered.meta_robots {
+            changed.push("robots directives");
+        }
+        if raw.word_count != rendered.word_count {
+            changed.push("visible text");
+        }
+        if !added_links.is_empty() || raw.links.len() != rendered.links.len() {
+            changed.push("links");
+        }
+        if changed.is_empty() {
+            continue;
+        }
+        let added_count = added_links.len();
+        added_links.truncate(10);
+        cx.page(&JS_RENDER_DIFFERENCE, p, format!("JavaScript changed {}", changed.join(", ")), json!({
+            "source": "raw_html_and_rendered_html", "changes": changed,
+            "raw_title": raw.title, "rendered_title": rendered.title,
+            "raw_description": raw.meta_description, "rendered_description": rendered.meta_description,
+            "raw_h1": raw_h1, "rendered_h1": rendered_h1,
+            "raw_canonicals": raw.canonicals, "rendered_canonicals": rendered.canonicals,
+            "raw_robots": raw.meta_robots, "rendered_robots": rendered.meta_robots,
+            "raw_word_count": raw.word_count, "rendered_word_count": rendered.word_count,
+            "raw_link_count": raw.links.len(), "rendered_link_count": rendered.links.len(),
+            "added_links": added_links, "added_link_count": added_count,
+            "render_info": p.render_info,
+            "note": "Limited isolated render: third-party and disallowed requests are blocked; compare in a browser before acting."
+        }));
     }
 }
 
@@ -1162,7 +1270,9 @@ fn duplicates(cx: &mut Ctx<'_>) {
                     rule,
                     p,
                     format!("{label} shared with {} other page(s)", g.len() - 1),
-                    json!({"group_size": g.len(), "value": value, "urls": urls, "other_urls": others, "method": method}),
+                    json!({"group_size": g.len(), "value": value, "urls": urls, "other_urls": others, "method": method,
+                        "language": p.html.as_ref().and_then(|h| h.lang.as_ref()), "canonical": p.canonical_abs,
+                        "hreflang": p.html.as_ref().map(|h| &h.hreflang)}),
                 );
             }
         }
@@ -1329,9 +1439,12 @@ fn indexability(cx: &mut Ctx<'_>) {
                 cx.page(
                     &ORPHAN,
                     p,
-                    "No incoming links found in this crawl (listed in the sitemap)",
-                    json!({"in_sitemap": true, "sitemap": p.sitemap_url, "internal_inlinks": 0, "scope_note": "Counts links on pages this crawl reached (raw HTML). Links on pages outside the crawl or added by JavaScript are not seen."}),
+                    "No incoming links found within crawled pages (listed in the sitemap)",
+                    json!({"in_sitemap": true, "sitemap": p.sitemap_url, "internal_inlinks": 0, "crawl_complete": cx.ds.site.complete, "scope_note": "Counts links only on pages this crawl reached. Uncrawled pages or JavaScript may contain links."}),
                 );
+                if !cx.ds.site.complete {
+                    cx.tune(0.4, "heuristic");
+                }
             } else if let Some(depth) = cx
                 .graph
                 .depth_of(p.page_id)
@@ -1611,19 +1724,19 @@ fn page_level(cx: &mut Ctx<'_>) {
         let no_size = |i: &&seo_crawler::html::ImageOut| {
             (i.width.is_none() || i.height.is_none()) && !i.style_reserves_space
         };
-        let no_dim: Vec<&str> = h
+        let no_dim: Vec<Value> = h
             .images
             .iter()
             .filter(no_size)
-            .map(|i| i.src.as_str())
             .take(25)
+            .map(|i| json!({"src":i.src,"class":i.class}))
             .collect();
         if !no_dim.is_empty() {
             let n = h.images.iter().filter(no_size).count();
             cx.page(
                 &IMG_DIMENSIONS,
                 p,
-                format!("{n} image(s) without a reserved size"),
+                format!("{n} image(s) need a reserved-space check"),
                 json!({"count": n, "images": no_dim, "page": p.url, "method": "Checked width/height attributes and inline style (aspect-ratio, or width and height). Stylesheet rules were not checked."}),
             );
         }
@@ -1872,6 +1985,14 @@ pub const RULE_NAMES: &[(&str, &str)] = &[
         "hreflang points to a URL that is not indexable",
     ),
     ("html.lang_missing", "Missing language attribute"),
+    (
+        "javascript.rendered_difference",
+        "JavaScript changes page content",
+    ),
+    (
+        "http.rate_limit_recovered",
+        "Crawler rate-limited, then recovered",
+    ),
     ("http.client_error", "Pages returning 4xx errors"),
     ("http.fetch_failed", "Pages that could not be fetched"),
     (
@@ -1891,7 +2012,7 @@ pub const RULE_NAMES: &[(&str, &str)] = &[
     ("images.missing_alt", "Images without alt text"),
     (
         "images.missing_dimensions",
-        "Images without width and height",
+        "Images to check for reserved space",
     ),
     (
         "indexability.homepage_noindex",
@@ -1905,7 +2026,10 @@ pub const RULE_NAMES: &[(&str, &str)] = &[
     ("links.broken_internal", "Broken internal links"),
     ("links.click_depth", "Pages buried deep in the site"),
     ("links.nofollow_internal", "Internal links marked nofollow"),
-    ("links.orphan", "Orphan pages (no internal links in)"),
+    (
+        "links.orphan",
+        "No incoming links found within crawled pages",
+    ),
     ("links.to_redirect", "Internal links pointing at redirects"),
     ("meta_description.duplicate", "Duplicate meta descriptions"),
     (

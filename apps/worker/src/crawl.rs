@@ -25,6 +25,17 @@ pub struct CrawlRun {
     pub deps: Arc<Deps>,
 }
 
+/// Dropping a JoinHandle normally detaches its task. A lost job lease must
+/// instead stop the crawl, releasing in-flight database transactions before
+/// another worker reclaims the job.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 #[async_trait]
 impl JobHandler for CrawlRun {
     async fn handle(&self, ctx: &JobContext) -> Result<Value, JobError> {
@@ -43,8 +54,10 @@ impl JobHandler for CrawlRun {
             ctx.pool.clone(),
             ctx.cancel.clone(),
         );
-        let joined =
-            tokio::spawn(async move { run_crawl(&crawler, &pool, crawl_id, &cancel).await }).await;
+        let mut task = AbortOnDrop(tokio::spawn(async move {
+            run_crawl(&crawler, &pool, crawl_id, &cancel).await
+        }));
+        let joined = (&mut task.0).await;
         let result = match joined {
             Ok(Ok(outcome)) => Ok(outcome),
             Ok(Err(seo_crawler::run::CrawlError::Config(m))) => Err(JobError::Permanent(m)),
@@ -199,6 +212,20 @@ pub async fn load_dataset(conn: &mut PgConnection, crawl: &Crawl) -> Result<Data
                 } else {
                     None
                 },
+                // A reused 304 snapshot may contain a previous crawl's
+                // render. Never treat that as a fresh browser observation.
+                rendered_html: if r.snapshot_crawl_id == Some(crawl.id) {
+                    data.get("rendered_page")
+                        .cloned()
+                        .and_then(|p| serde_json::from_value(p).ok())
+                } else {
+                    None
+                },
+                render_info: if r.snapshot_crawl_id == Some(crawl.id) {
+                    data.get("render_info").cloned()
+                } else {
+                    None
+                },
                 canonical_abs: r.canonical,
                 content_hash: r.content_hash,
                 simhash: r.simhash.map(|h| h as u64),
@@ -332,6 +359,13 @@ pub async fn analyse_crawl(
         .filter(|p| rechecked(p))
         .map(|p| p.page_id)
         .collect();
+    // A rendering difference can only be resolved by a fresh browser render.
+    let rendered_pages: Vec<Uuid> = ds
+        .pages
+        .iter()
+        .filter(|p| p.rendered_html.is_some())
+        .map(|p| p.page_id)
+        .collect();
     // Site-level findings are only resolved by a crawl that saw everything.
     let site_covered = ds.site.complete && crawl.stop_reason.is_none();
     let rec = findings::reconcile(
@@ -341,6 +375,7 @@ pub async fn analyse_crawl(
         crawl.id,
         &candidates,
         &covered,
+        &rendered_pages,
         site_covered,
     )
     .await
@@ -446,14 +481,14 @@ pub async fn analyse_crawl(
 }
 
 /// Whether this crawl read the page well enough to show that a finding on
-/// it is gone. Failed fetches, 5xx and 429 answers do not count.
+/// it is gone. Only a successful HTML response can recheck content findings.
 fn rechecked(p: &seo_audit::PageInput) -> bool {
-    p.state == "done" && matches!(p.status, Some(s) if s < 500 && s != 429)
+    p.is_html_ok()
 }
 
 #[cfg(test)]
 mod recheck_tests {
-    use super::rechecked;
+    use super::{rechecked, AbortOnDrop};
     use seo_audit::PageInput;
 
     fn page(state: &str, status: Option<u16>) -> PageInput {
@@ -464,11 +499,39 @@ mod recheck_tests {
         }
     }
 
+    #[tokio::test]
+    async fn abandoning_a_crawl_job_aborts_its_child_task() {
+        struct SignalOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for SignalOnDrop {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let task = AbortOnDrop(tokio::spawn(async move {
+            let _signal = SignalOnDrop(Some(tx));
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
+        }));
+        assert!(started_rx.await.is_ok());
+        drop(task);
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), rx).await,
+            Ok(Ok(()))
+        ));
+    }
+
     #[test]
     fn only_readable_answers_can_resolve_findings() {
-        assert!(rechecked(&page("done", Some(200))));
-        assert!(rechecked(&page("done", Some(404))));
-        assert!(rechecked(&page("done", Some(301))));
+        assert!(!rechecked(&page("done", Some(200)))); // No usable HTML snapshot.
+        let mut html = page("done", Some(200));
+        html.html = Some(Default::default());
+        assert!(rechecked(&html));
+        assert!(!rechecked(&page("done", Some(404))));
+        assert!(!rechecked(&page("done", Some(301))));
         // A single failed crawl never marks anything fixed.
         assert!(!rechecked(&page("done", Some(503))));
         assert!(!rechecked(&page("done", Some(500))));

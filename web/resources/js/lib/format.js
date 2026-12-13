@@ -60,7 +60,7 @@ export function duration(s) {
 export function dateTime(iso) {
     if (!iso) return '–';
     return new Date(iso).toLocaleString('en-GB', {
-        day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+        day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
     });
 }
 

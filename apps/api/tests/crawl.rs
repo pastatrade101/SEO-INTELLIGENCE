@@ -7,7 +7,7 @@
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +28,8 @@ pub const HOST: &str = "crawl-fixture.net";
 pub struct Fixture {
     /// When true the broken link target exists.
     pub fixed: AtomicBool,
+    /// 0: noindex, 1: server error, 2: indexable.
+    pub draft_state: AtomicU8,
 }
 
 fn html(title: &str, desc: &str, h1: &str, body: &str) -> String {
@@ -55,7 +57,7 @@ async fn home() -> Response {
         "Coastal trips",
         &format!(
             "{FILLER}<a href=\"/about\">About</a> <a href=\"/guides/harbour-walk\">Harbour walk</a> \
-             <a href=\"/missing\">Old offer</a> <a href=\"/old-about\">About (old link)</a> \
+             <a href=\"/draft\">Draft</a> <a href=\"/missing\">Old offer</a> <a href=\"/old-about\">About (old link)</a> \
              <a href=\"/private/area\">Staff</a> <img src=\"/logo.png\">"
         ),
     ))
@@ -101,12 +103,16 @@ async fn missing(State(f): State<Arc<Fixture>>) -> Response {
     }
 }
 
-async fn noindex() -> Response {
-    page(
-        "<!doctype html><html lang=\"en\"><head><title>Draft | Fixture</title>\
-         <meta name=\"robots\" content=\"noindex\"></head><body><h1>Draft</h1></body></html>"
-            .into(),
-    )
+async fn noindex(State(f): State<Arc<Fixture>>) -> Response {
+    match f.draft_state.load(Ordering::SeqCst) {
+        1 => (StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable").into_response(),
+        2 => page(html("Draft | Fixture", "A description", "Draft", FILLER)),
+        _ => page(
+            "<!doctype html><html lang=\"en\"><head><title>Draft | Fixture</title>\
+            <meta name=\"robots\" content=\"noindex\"></head><body><h1>Draft</h1></body></html>"
+                .into(),
+        ),
+    }
 }
 
 /// Hostile content: the report must show it as text, never as markup.
@@ -394,7 +400,7 @@ async fn crawl_finds_issues_verifies_fixes_and_detects_regressions() {
         full["summary"]["headline"]
             .as_str()
             .unwrap()
-            .contains("need attention"),
+            .contains("remain open"),
         "{}",
         full["summary"]
     );
@@ -730,6 +736,71 @@ async fn crawl_finds_issues_verifies_fixes_and_detects_regressions() {
 }
 
 #[tokio::test]
+async fn noindex_survives_failed_recheck_then_is_fixed_and_can_return() {
+    let app = TestApp::new().await;
+    let fx = Arc::new(Fixture::default());
+    let addr = start_fixture(fx.clone()).await;
+    let org = app.org("lifecycle-org").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let w = worker(&app);
+
+    crawl(&app, &w, org, website).await;
+    let first = findings(&app, org, website, "open").await;
+    let finding = first
+        .iter()
+        .find(|f| {
+            f["rule_id"] == "indexability.noindex_linked"
+                && f["url"].as_str().unwrap_or_default().ends_with("/draft")
+        })
+        .expect("noindex first observed");
+    let id = finding["id"].as_str().unwrap().to_string();
+    assert_eq!(finding["latest_state"], "new");
+
+    fx.draft_state.store(1, Ordering::SeqCst);
+    crawl(&app, &w, org, website).await;
+    let open = findings(&app, org, website, "open").await;
+    let carried = open.iter().find(|f| f["id"] == id).unwrap();
+    assert_eq!(carried["latest_state"], "not_rechecked");
+    assert_eq!(carried["latest_http_status"], 503);
+    let (_, report) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/websites/{website}/report/full"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    let group = report["all_issue_groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["rule_id"] == "indexability.noindex_linked")
+        .unwrap();
+    assert_eq!(group["observed_latest"], 0);
+    assert_eq!(group["not_rechecked"], 1);
+    assert_eq!(group["example_evidence"][0]["latest_http_status"], 503);
+    assert!(group["example_evidence"][0]["last_observed_at"]
+        .as_str()
+        .is_some());
+
+    fx.draft_state.store(2, Ordering::SeqCst);
+    crawl(&app, &w, org, website).await;
+    assert!(findings(&app, org, website, "resolved")
+        .await
+        .iter()
+        .any(|f| f["id"] == id && f["latest_state"] == "resolved"));
+    fx.draft_state.store(0, Ordering::SeqCst);
+    crawl(&app, &w, org, website).await;
+    let returned = findings(&app, org, website, "open").await;
+    let finding = returned
+        .iter()
+        .find(|f| f["id"] == id)
+        .expect("same finding returned");
+    assert_eq!(finding["regression_count"], 1);
+    assert_eq!(finding["latest_state"], "returned");
+}
+
+#[tokio::test]
 async fn crawl_can_be_paused_resumed_and_cancelled() {
     let app = TestApp::new().await;
     let fx = Arc::new(Fixture::default());
@@ -868,7 +939,7 @@ async fn crawl_can_be_paused_resumed_and_cancelled() {
 }
 
 #[tokio::test]
-async fn javascript_rendering_is_refused_honestly() {
+async fn javascript_rendering_can_be_requested() {
     let app = TestApp::new().await;
     let org = app.org("crawl-js").await;
     let (_, website) = app.site(&app.admin_token, org, "js-fixture.net").await;
@@ -889,13 +960,62 @@ async fn javascript_rendering_is_refused_honestly() {
             None,
         )
         .await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(s, StatusCode::ACCEPTED, "{b}");
+    assert_eq!(b["config"]["render_javascript"], true, "{b}");
+}
+
+#[tokio::test]
+async fn javascript_sample_reaches_report_and_failed_rechecks_stay_open() {
+    if std::env::var_os("SEO_TEST_RENDERER").is_none() {
+        return;
+    }
+    let app = TestApp::new().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new()
+        .route("/", get(|| async { page("<html><head><title>Raw title</title></head><body><div id='app'></div><script src='/app.js'></script></body></html>".into()) }))
+        .route("/app.js", get(|| async { ([("content-type", "application/javascript")], "document.title='Rendered title'; document.querySelector('#app').innerHTML='<h1>Rendered heading</h1><a href=\"/new\">New link</a>'; fetch('http://127.0.0.1:9999/private').catch(() => {});") }))
+        .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
+        .route("/sitemap.xml", get(|| async { StatusCode::NOT_FOUND }));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let org = app.org("render-org").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let (status, _) = app.call("PATCH", &format!("/api/v1/orgs/{org}/websites/{website}"), Some(&app.admin_token), Some(json!({"crawl_config":{"render_javascript":true,"max_pages":10,"min_delay_ms":0,"check_external_links":false}}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let w = worker(&app);
+    let first = crawl(&app, &w, org, website).await;
+    assert_eq!(first["stats"]["render_success"], 1, "{first}");
+    let open = findings(&app, org, website, "open").await;
+    let difference = open
+        .iter()
+        .find(|f| f["rule_id"] == "javascript.rendered_difference")
+        .expect("comparison finding");
+    assert_eq!(difference["evidence"]["raw_title"], "Raw title");
+    assert_eq!(difference["evidence"]["rendered_title"], "Rendered title");
+    assert_eq!(difference["evidence"]["rendered_h1"][0], "Rendered heading");
+    assert!(!has(&open, "headings.h1_missing", None));
+    let id = difference["id"].as_str().unwrap().to_string();
+    let (_, report) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/websites/{website}/report/full"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert!(report["basis"]["limitations"]
+        .to_string()
+        .contains("1 of 1 attempted"));
+
+    // A later raw-only crawl cannot resolve the old browser comparison.
+    let (status, _) = app.call("PATCH", &format!("/api/v1/orgs/{org}/websites/{website}"), Some(&app.admin_token), Some(json!({"crawl_config":{"render_javascript":false,"max_pages":10,"min_delay_ms":0,"check_external_links":false}}))).await;
+    assert_eq!(status, StatusCode::OK);
+    crawl(&app, &w, org, website).await;
+    let open = findings(&app, org, website, "open").await;
     assert!(
-        b["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("not available"),
-        "{b}"
+        open.iter()
+            .any(|f| f["id"] == id && f["latest_state"] == "not_rechecked"),
+        "{open:#?}"
     );
 }
 
@@ -1056,45 +1176,15 @@ async fn image_sitemaps_canonical_indexability_timing_and_vanished_urls() {
     let pages2 = crawl_pages(&app, org, c2["id"].as_str().unwrap()).await;
     assert!(pages2.iter().all(|p| !url_of(p).ends_with("/gone")));
 
-    // Its finding is resolved, with a note saying why, instead of staying open forever.
+    // No request was made to /gone, so its old finding is not verified fixed.
     let open2 = findings(&app, org, website, "open").await;
     assert!(
-        !has(&open2, "http.client_error", Some("/gone")),
+        has(&open2, "http.client_error", Some("/gone")),
         "{:#?}",
         rules(&open2)
     );
     let resolved = findings(&app, org, website, "resolved").await;
-    let gone = resolved
-        .iter()
-        .find(|f| {
-            f["rule_id"] == "http.client_error" && f["url"].as_str().unwrap().ends_with("/gone")
-        })
-        .unwrap_or_else(|| panic!("{:#?}", rules(&resolved)));
-    let (_, detail) = app
-        .call(
-            "GET",
-            &format!(
-                "/api/v1/orgs/{org}/findings/{}",
-                gone["id"].as_str().unwrap()
-            ),
-            Some(&app.admin_token),
-            None,
-        )
-        .await;
-    let last = detail["history"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()
-        .clone();
-    assert_eq!(last["kind"], "resolved", "{detail}");
-    assert!(
-        last["note"]
-            .as_str()
-            .unwrap_or("")
-            .contains("no longer found"),
-        "{detail}"
-    );
+    assert!(!has(&resolved, "http.client_error", Some("/gone")));
 
     // /routes and /routes-print did not change, so no new snapshots were
     // written; their response times are still counted.

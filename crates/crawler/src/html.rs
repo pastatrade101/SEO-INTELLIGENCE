@@ -52,6 +52,9 @@ pub struct ImageOut {
     /// `width` and `height`). Stylesheet rules cannot be seen here.
     #[serde(default)]
     pub style_reserves_space: bool,
+    /// CSS classes can help a person verify stylesheet sizing.
+    #[serde(default)]
+    pub class: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -256,6 +259,7 @@ pub fn extract(html: &str, robots_token: &str) -> PageData {
                 .map(|l| l.eq_ignore_ascii_case("lazy"))
                 .unwrap_or(false),
             style_reserves_space: v.attr("style").map(style_reserves_space).unwrap_or(false),
+            class: v.attr("class").map(clean),
         });
     }
 

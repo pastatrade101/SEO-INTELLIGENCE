@@ -2790,6 +2790,7 @@ dependencies = [
 name = "seo-crawler"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "flate2",
  "futures",
@@ -2957,6 +2958,7 @@ dependencies = [
  "seo-db",
  "serde",
  "serde_json",
+ "url",
  "utoipa",
  "uuid",
 ]

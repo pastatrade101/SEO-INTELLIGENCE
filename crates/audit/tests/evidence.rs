@@ -131,6 +131,34 @@ fn server_errors_record_attempts_and_how_often_they_failed() {
 }
 
 #[test]
+fn recovered_rate_limits_are_not_reported_as_server_availability_failures() {
+    let mut limited = html_page("/limited", GOOD);
+    limited.observations = vec![obs(Some(429), None), obs(Some(200), None)];
+    let mut mixed = html_page("/mixed", GOOD);
+    mixed.observations = vec![
+        obs(Some(429), None),
+        obs(Some(503), None),
+        obs(Some(200), None),
+    ];
+    let result = audit(&dataset(vec![limited.clone(), mixed.clone()], vec![]));
+    assert!(find(&result.issues, "http.rate_limit_recovered", &limited.url).is_some());
+    assert!(find(&result.issues, "http.intermittent_error", &limited.url).is_none());
+    assert!(find(&result.issues, "http.intermittent_error", &mixed.url).is_some());
+}
+
+#[test]
+fn partial_crawls_lower_confidence_for_unlinked_sitemap_pages() {
+    let mut page = html_page("/listed", GOOD);
+    page.in_sitemap = true;
+    let mut data = dataset(vec![page.clone()], vec![]);
+    data.site.complete = false;
+    let result = audit(&data);
+    let finding = find(&result.issues, "links.orphan", &page.url).expect("unlinked page");
+    assert_eq!(finding.confidence, 0.4);
+    assert!(finding.title.contains("within crawled pages"));
+}
+
+#[test]
 fn rate_limits_and_access_refusals_are_not_called_missing_pages() {
     let home = html_page("/", GOOD);
     let limited = failing(
@@ -212,6 +240,8 @@ fn duplicate_titles_name_the_value_and_every_url() {
     let urls = f.evidence["urls"].to_string();
     assert!(urls.contains(&a.url) && urls.contains(&b.url));
     assert!(f.evidence["method"].is_string());
+    assert_eq!(f.evidence["language"], "en");
+    assert_eq!(f.evidence["canonical"], a.canonical_abs.unwrap());
 }
 
 #[test]
@@ -251,4 +281,51 @@ fn images_sized_by_inline_style_are_not_flagged() {
     let r = audit(&dataset(vec![p.clone()], vec![]));
     let f = find(&r.issues, "images.missing_dimensions", &p.url).expect("one unsized image");
     assert_eq!(f.evidence["count"], 1);
+}
+
+#[test]
+fn http_404_timeout_and_recovery_have_consistent_persistence() {
+    use seo_audit::Persistence;
+    assert_eq!(
+        failing("/gone", Some(404), vec![obs(Some(404), None)]).persistence(),
+        Persistence::ObservedOnce
+    );
+    assert_eq!(
+        failing(
+            "/busy",
+            Some(503),
+            vec![obs(Some(503), None), obs(Some(503), None)]
+        )
+        .persistence(),
+        Persistence::Reproduced
+    );
+    assert_eq!(
+        failing("/timeout", None, vec![obs(None, Some("timeout"))]).persistence(),
+        Persistence::ObservedOnce
+    );
+    assert_eq!(
+        failing(
+            "/recovered",
+            Some(200),
+            vec![obs(Some(503), None), obs(Some(200), None)]
+        )
+        .persistence(),
+        Persistence::Intermittent
+    );
+}
+
+#[test]
+fn rendered_content_is_compared_without_calling_a_present_heading_missing() {
+    let mut page = html_page("/dynamic", "<html><head><title>Raw</title></head><body><div id='app'></div><script src='/app.js'></script></body></html>");
+    page.rendered_html = Some(extract("<html><head><title>Rendered title</title><link rel='canonical' href='/canonical'></head><body><h1>JavaScript heading</h1><a href='/new'>New link</a></body></html>", "seointelligencebot"));
+    page.render_info = Some(serde_json::json!({"blocked_resources": 1}));
+    let result = audit(&dataset(vec![page.clone()], vec![]));
+    let comparison = find(&result.issues, "javascript.rendered_difference", &page.url)
+        .expect("rendered difference");
+    assert_eq!(comparison.evidence["source"], "raw_html_and_rendered_html");
+    assert_eq!(comparison.evidence["raw_title"], "Raw");
+    assert_eq!(comparison.evidence["rendered_title"], "Rendered title");
+    assert_eq!(comparison.evidence["rendered_h1"][0], "JavaScript heading");
+    assert_eq!(comparison.evidence["added_links"][0], "/new");
+    assert!(find(&result.issues, "headings.h1_missing", &page.url).is_none());
 }

@@ -141,7 +141,7 @@ class SeoEngine
      *
      * @return array<string, mixed>
      */
-    public function websiteFor(string $origin, string $host, int $maxPages): array
+    public function websiteFor(string $origin, string $host, int $maxPages, ?bool $renderJavascript = null): array
     {
         $org = $this->orgId();
         $bare = preg_replace('/^www\./i', '', $host);
@@ -152,6 +152,10 @@ class SeoEngine
             'concurrency_per_host' => $parallel,
             'max_crawl_minutes' => $minutes,
         ]];
+
+        if ($renderJavascript !== null) {
+            $config['crawl_config']['render_javascript'] = $renderJavascript;
+        }
 
         $found = $this->ok($this->call('GET', "/orgs/$org/websites", null, [
             'q' => $bare,

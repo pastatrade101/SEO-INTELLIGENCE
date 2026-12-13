@@ -9,6 +9,7 @@
 //! the report states its basis and limitations; nothing is estimated or
 //! extrapolated.
 
+pub mod csv;
 pub mod html;
 pub mod markdown;
 pub mod pdf;
@@ -75,17 +76,62 @@ pub struct SiteReport {
     pub details_url: Option<String>,
 }
 
-/// An http(s) link without spaces or control characters, at most 2000
-/// characters; anything else is dropped.
-pub fn safe_link(url: &str) -> Option<String> {
-    let u = url.trim();
-    let l = u.to_ascii_lowercase();
-    ((l.starts_with("https://") || l.starts_with("http://"))
-        && u.len() <= 2000
-        && !u
+/// Drop development, private and malformed report links.
+pub fn safe_link(input: &str) -> Option<String> {
+    let input = input.trim();
+    if input.len() > 2000
+        || input
             .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>'))
-    .then(|| u.to_string())
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>')
+    {
+        return None;
+    }
+    let url = url::Url::parse(input).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    match url.host()? {
+        url::Host::Domain(domain) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            if !domain.contains('.')
+                || domain.ends_with(".localhost")
+                || domain.ends_with(".local")
+                || domain.ends_with(".internal")
+                || domain.ends_with(".test")
+                || domain.ends_with(".invalid")
+            {
+                return None;
+            }
+        }
+        url::Host::Ipv4(ip) => {
+            if ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || ip.is_multicast()
+                || ip.octets()[0] == 0
+            {
+                return None;
+            }
+        }
+        url::Host::Ipv6(ip) => {
+            if ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.is_multicast()
+                || ip.to_ipv4_mapped().is_some()
+            {
+                return None;
+            }
+        }
+    }
+    Some(input.to_string())
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -815,6 +861,23 @@ impl CrawlActivity {
 }
 
 impl SiteReport {
+    /// Method used for this report, including any bounded browser sample.
+    pub fn method_summary(&self) -> String {
+        let rendering = self
+            .basis
+            .crawl_activity
+            .as_ref()
+            .map(|a| a.rendering.as_str())
+            .unwrap_or("raw_html");
+        if rendering == "raw_html" {
+            "Raw HTML only; JavaScript was not executed. Links and sitemaps were followed within scope, respecting robots.txt.".into()
+        } else {
+            format!(
+                "{rendering} Links and sitemaps were followed within scope, respecting robots.txt."
+            )
+        }
+    }
+
     /// The basis statement with the crawl time printed in the report's zone.
     pub fn statement_in_zone(&self) -> String {
         let mut statement = self.basis.statement.clone();
@@ -850,7 +913,7 @@ pub const CONFIDENCE_NOTE: &str = "Confidence: confirmed = the crawler saw it di
      labels, not statistical probabilities.";
 
 /// Most lines of evidence shown for one example.
-const EVIDENCE_LINES: usize = 4;
+const EVIDENCE_LINES: usize = 8;
 /// Longest evidence line, in characters.
 const EVIDENCE_CHARS: usize = 220;
 
@@ -922,6 +985,88 @@ pub fn evidence_lines(rule_id: &str, ev: &Value) -> Vec<String> {
         "method",
         "scope_note",
     ];
+    if rule_id == "javascript.rendered_difference" {
+        if let Some(changes) = o.get("changes").and_then(Value::as_array) {
+            let names: Vec<String> = changes.iter().filter_map(ev_str).collect();
+            if !names.is_empty() {
+                out.push(format!("Changed after JavaScript: {}", names.join(", ")));
+            }
+        }
+        for (label, raw_key, rendered_key) in [
+            ("Title", "raw_title", "rendered_title"),
+            ("Description", "raw_description", "rendered_description"),
+            ("H1", "raw_h1", "rendered_h1"),
+            ("Canonical", "raw_canonicals", "rendered_canonicals"),
+            ("Robots", "raw_robots", "rendered_robots"),
+            ("Word count", "raw_word_count", "rendered_word_count"),
+            ("Link count", "raw_link_count", "rendered_link_count"),
+        ] {
+            let (a, b) = (
+                o.get(raw_key).unwrap_or(&Value::Null),
+                o.get(rendered_key).unwrap_or(&Value::Null),
+            );
+            if a != b {
+                let display = |v: &Value| -> String {
+                    if let Some(items) = v.as_array() {
+                        let values: Vec<String> = items.iter().filter_map(ev_str).collect();
+                        if values.is_empty() {
+                            "none".into()
+                        } else {
+                            values.join(", ")
+                        }
+                    } else {
+                        ev_str(v).unwrap_or_else(|| "none".into())
+                    }
+                };
+                out.push(format!(
+                    "{label}: raw = {}; rendered = {}",
+                    display(a),
+                    display(b)
+                ));
+            }
+            used.extend([raw_key, rendered_key]);
+        }
+        used.push("changes");
+    }
+    // Group values and site-level evidence must precede URL lists; otherwise
+    // the line limit hides the actual reason for the finding.
+    if let Some(value) = o.get("value").and_then(ev_str) {
+        let label = match rule_id {
+            "title.duplicate" => "Shared title",
+            "meta_description.duplicate" => "Shared description",
+            _ => "Shared value",
+        };
+        out.push(format!("{label}: \"{value}\""));
+        used.push("value");
+    }
+    if let Some(url) = o.get("checked_url").and_then(ev_str) {
+        out.push(format!("Checked URL: {url}"));
+    }
+    if matches!(rule_id, "title.duplicate" | "meta_description.duplicate") {
+        if let Some(language) = o.get("language").and_then(ev_str) {
+            out.push(format!("Language: {language}"));
+        }
+        if let Some(canonical) = o.get("canonical").and_then(ev_str) {
+            out.push(format!("Canonical: {canonical}"));
+        }
+        if let Some(alternates) = o.get("hreflang").and_then(Value::as_array) {
+            let items: Vec<String> = alternates
+                .iter()
+                .take(6)
+                .filter_map(|a| {
+                    Some(format!(
+                        "{}: {}",
+                        a.get("lang").and_then(ev_str)?,
+                        a.get("href").and_then(ev_str)?
+                    ))
+                })
+                .collect();
+            if !items.is_empty() {
+                out.push(format!("hreflang alternatives: {}", items.join("; ")));
+            }
+        }
+        used.extend(["language", "canonical", "hreflang"]);
+    }
     // Requests made for the URL itself (availability rules).
     if let Some(a) = o.get("attempts").and_then(Value::as_array) {
         let parts: Vec<String> = a
@@ -933,10 +1078,7 @@ pub fn evidence_lines(rule_id: &str, ev: &Value) -> Vec<String> {
                     t.push_str(&format!(" after {ms} ms"));
                 }
                 if let Some(at) = x.get("at").and_then(Value::as_str) {
-                    t.push_str(&format!(
-                        " at {}",
-                        at.replace('T', " ").trim_end_matches('Z')
-                    ));
+                    t.push_str(&format!(" at {at}"));
                 }
                 if let Some(id) = x.get("request_id").and_then(ev_str) {
                     t.push_str(&format!(" (request id {id})"));
@@ -950,7 +1092,11 @@ pub fn evidence_lines(rule_id: &str, ev: &Value) -> Vec<String> {
         used.extend(["attempts", "status", "error", "retry_after_s"]);
     }
     if let Some(l) = o.get("persistence_label").and_then(ev_str) {
-        out.push(capitalise(&l));
+        if rule_id == "http.rate_limit_recovered" {
+            out.push("Rate-limited by the server; a later retry succeeded.".into());
+        } else {
+            out.push(capitalise(&l));
+        }
         used.push("persistence_label");
     }
     // Broken links on a page: where each one points and what it answered.
@@ -976,10 +1122,13 @@ pub fn evidence_lines(rule_id: &str, ev: &Value) -> Vec<String> {
         }
         used.push("missing");
     }
-    match (
-        o.get("meta_robots").and_then(ev_str),
-        o.get("x_robots_tag").and_then(ev_str),
-    ) {
+    let meta_robots = o.get("meta_robots").and_then(|v| {
+        v.as_array()
+            .map(|a| a.iter().filter_map(ev_str).collect::<Vec<_>>().join(", "))
+            .filter(|s| !s.is_empty())
+            .or_else(|| ev_str(v))
+    });
+    match (meta_robots, o.get("x_robots_tag").and_then(ev_str)) {
         (None, None) => {}
         (m, x) => {
             if let Some(m) = m {
@@ -1082,12 +1231,48 @@ pub fn example_evidence(i: &ActionItem) -> Vec<(Option<String>, Vec<String>)> {
         .map(|a| {
             a.iter()
                 .map(|x| {
-                    (
-                        x.get("url").and_then(ev_str),
-                        x.get("evidence")
+                    (x.get("url").and_then(ev_str), {
+                        let mut lines = Vec::new();
+                        if let Some(at) = x.get("last_observed_at").and_then(ev_str) {
+                            let state = if x.get("observed_latest").and_then(Value::as_bool)
+                                == Some(true)
+                            {
+                                "Observed in latest crawl"
+                            } else {
+                                "Open, not rechecked in latest crawl"
+                            };
+                            lines.push(format!("{state}; last observed {at}"));
+                            let crawl_status = x
+                                .get("latest_crawl_status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("not reached");
+                            let http = x
+                                .get("latest_http_status")
+                                .and_then(Value::as_i64)
+                                .map(|n| format!(", HTTP {n}"))
+                                .unwrap_or_default();
+                            let cached = x
+                                .get("cached_http_status")
+                                .and_then(Value::as_i64)
+                                .map(|n| format!("; reused cached HTTP {n} content"))
+                                .unwrap_or_default();
+                            lines.push(format!("Latest crawl: {crawl_status}{http}{cached}"));
+                        } else if let Some(at) = x.get("last_processed_at").and_then(ev_str) {
+                            lines.push(format!(
+                                "Observation time unavailable; finding processed {at}"
+                            ));
+                        }
+                        let stored = x
+                            .get("evidence")
                             .map(|e| evidence_lines(&i.rule_id, e))
-                            .unwrap_or_default(),
-                    )
+                            .unwrap_or_default();
+                        if stored.is_empty() {
+                            lines.push("Evidence unavailable".into());
+                        } else {
+                            lines.extend(stored);
+                        }
+                        lines
+                    })
                 })
                 .collect()
         })
@@ -1100,7 +1285,7 @@ pub fn evidence_for(i: &ActionItem, url: &str) -> Vec<String> {
         .into_iter()
         .find(|(u, _)| u.as_deref() == Some(url))
         .map(|(_, l)| l)
-        .unwrap_or_default()
+        .unwrap_or_else(|| vec!["Evidence unavailable".into()])
 }
 
 /// Most changes listed in a report (the JSON keeps this many).
@@ -1118,8 +1303,8 @@ pub fn changes_note(c: &ChangeCounts, shown: usize, details: bool) -> String {
     if (shown as i64) < total {
         t.push_str(&format!(
             " This crawl had {total} changes; the list shows {shown} of them, picked by severity (most severe \
-             first) and, within a severity, new, then came back, then fixed. All of them are in the {}findings view.",
-            if details { "online " } else { "app's " }
+             first) and, within a severity, new, then came back, then fixed. {}",
+            if details { "See the linked findings view for the complete list." } else { "Ask the report provider for the complete stored history." }
         ));
     }
     t
@@ -1195,6 +1380,10 @@ pub fn scope_text(i: &ActionItem) -> String {
     if i.affected_pages > 0 && i.affected != i.affected_pages {
         s.push_str(&format!(" ({} findings)", i.affected));
     }
+    s.push_str(&format!(
+        "; {} observed in latest crawl, {} open but not rechecked",
+        i.observed_latest, i.not_rechecked
+    ));
     s
 }
 
@@ -1228,7 +1417,7 @@ pub fn headline(
     let mut parts = Vec::new();
     if open.critical + open.high == 0 {
         parts.push(format!(
-            "No critical or high-severity issues are open across the {} checked",
+            "No critical or high-severity findings are open in this tool; the latest crawl checked {}",
             plural(checked, "page", "pages")
         ));
     } else {
@@ -1244,7 +1433,7 @@ pub fn headline(
             ));
         }
         parts.push(format!(
-            "{} need attention, affecting {} of the {} checked",
+            "{} remain open across all crawls; the latest crawl observed serious issues on {} of the {} checked",
             sev.join(" and "),
             serious_pages,
             plural(checked, "page", "pages")
@@ -1267,7 +1456,7 @@ pub fn headline(
             " Since the previous crawl: {} new, {} confirmed fixed, {} came back.",
             c.opened, c.resolved, c.regressed
         )),
-        Some(_) => s.push_str(" Nothing changed since the previous crawl."),
+        Some(_) => s.push_str(" No findings were recorded as new, fixed or returned in this crawl."),
     }
     if active_incidents > 0 {
         s.push_str(&format!(
@@ -1342,12 +1531,14 @@ pub fn limitations(crawl: Option<&Crawl>) -> Vec<String> {
             plural(i64::from(c.pages_skipped), "URL was", "URLs were")
         ));
     }
-    l.push(
-        "Pages were analysed as served (raw HTML), without running JavaScript. Content added by scripts is \
-         not seen; findings on pages that look script-built are marked with lower confidence and need a check \
-         in a browser."
-            .into(),
-    );
+    if c.config.get("render_javascript").and_then(Value::as_bool) == Some(true) {
+        let attempted = stat(&c.stats, "render_attempted").unwrap_or(0);
+        let success = stat(&c.stats, "render_success").unwrap_or(0);
+        let failed = stat(&c.stats, "render_failed").unwrap_or(0);
+        l.push(format!("Raw HTML remains the basis of crawl and indexing findings. JavaScript was checked on {success} of {attempted} attempted pages (maximum 20); {failed} renders failed. The isolated browser blocks third-party requests, images, frames and non-GET requests, so results can be incomplete. Rendered links are compared but are not crawled."));
+    } else {
+        l.push("Pages were analysed as served (raw HTML), without running JavaScript. Content added by scripts is not seen; findings on script-built pages need a browser check.".into());
+    }
     l.push(
         "\"Not indexable in this crawl\" describes what the crawler saw. It is not Google's index status, which \
          only Search Console can confirm."
@@ -1388,12 +1579,13 @@ pub fn crawl_activity(c: &Crawl, html_ok: Option<i64>) -> CrawlActivity {
         throttled_responses: stat(&c.stats, "throttled_responses"),
         recovered_after_retry: stat(&c.stats, "recovered_after_retry"),
         max_retries: stat(&c.stats, "max_retries"),
-        rendering: c
-            .stats
-            .get("rendering")
-            .and_then(Value::as_str)
-            .unwrap_or("raw_html")
-            .to_string(),
+        rendering: if c.stats.get("rendering").and_then(Value::as_str)
+            == Some("raw_html_with_rendered_sample")
+        {
+            format!("Raw HTML plus isolated JavaScript comparison: {} of {} attempted pages rendered (maximum 20).", stat(&c.stats, "render_success").unwrap_or(0), stat(&c.stats, "render_attempted").unwrap_or(0))
+        } else {
+            "raw_html".to_string()
+        },
     }
 }
 
@@ -1452,6 +1644,46 @@ pub fn tool_configuration(crawl: Option<&Crawl>, search_connected: bool) -> Vec<
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn duplicate_values_headers_and_attempt_times_remain_visible() {
+        let duplicate = super::evidence_lines(
+            "title.duplicate",
+            &serde_json::json!({"value":"Shared title", "urls":["https://example.com/a"], "group_size":2}),
+        );
+        assert!(duplicate
+            .iter()
+            .any(|line| line.contains("Shared title: \"Shared title\"")));
+        let headers = super::evidence_lines(
+            "security.headers",
+            &serde_json::json!({"checked_url":"https://example.com/", "missing":["Strict-Transport-Security", "X-Content-Type-Options"]}),
+        );
+        assert!(headers
+            .iter()
+            .any(|line| line.contains("Strict-Transport-Security")));
+        let attempt = super::evidence_lines(
+            "http.server_error",
+            &serde_json::json!({"attempts":[{"status":503,"at":"2026-12-12T20:50:12Z"}]}),
+        );
+        assert!(attempt
+            .iter()
+            .any(|line| line.contains("2026-12-12T20:50:12Z")));
+    }
+
+    #[test]
+    fn report_links_reject_development_hosts() {
+        for u in [
+            "http://localhost:8000/report",
+            "http://127.0.0.1/x",
+            "http://[::1]/",
+            "http://10.0.0.2/",
+            "https://host.internal/x",
+            "https://user:pass@example.com/",
+        ] {
+            assert!(super::safe_link(u).is_none(), "{u}");
+        }
+        assert!(super::safe_link("https://pastatrade101.com/").is_some());
+    }
+
     use super::*;
 
     #[test]
@@ -1470,7 +1702,10 @@ mod tests {
         let headers = serde_json::json!({"missing": ["Strict-Transport-Security", "X-Frame-Options"], "checked_url": "https://e.test/"});
         assert_eq!(
             evidence_lines("security.headers", &headers),
-            vec!["Missing headers: Strict-Transport-Security, X-Frame-Options".to_string()]
+            vec![
+                "Checked URL: https://e.test/".to_string(),
+                "Missing headers: Strict-Transport-Security, X-Frame-Options".to_string()
+            ]
         );
         let down = serde_json::json!({"status": 503, "attempts": [
             {"at": "2026-12-12T09:00:00Z", "status": 503, "ms": 3000, "request_id": "r1"},
@@ -1480,7 +1715,7 @@ mod tests {
         let l = evidence_lines("http.server_error", &down);
         assert_eq!(
             l[0],
-            "Attempts: HTTP 503 after 3000 ms at 2026-12-12 09:00:00 (request id r1); timeout at 2026-12-12 09:00:03"
+            "Attempts: HTTP 503 after 3000 ms at 2026-12-12T09:00:00Z (request id r1); timeout at 2026-12-12T09:00:03Z"
         );
         assert_eq!(l[1], "Failed on every attempt in this crawl");
         assert_eq!(l[2], "Linked from https://e.test/, link text \"Home\"");
@@ -1559,7 +1794,7 @@ mod tests {
         );
         assert_eq!(
             h,
-            "1 critical issue and 3 high-severity issues need attention, affecting 5 of the 40 pages checked; \
+            "1 critical issue and 3 high-severity issues remain open across all crawls; the latest crawl observed serious issues on 5 of the 40 pages checked; \
              6 issues of medium or low severity are also open. Since the previous crawl: 2 new, 6 confirmed \
              fixed, 1 came back. 1 incident is currently open."
         );
@@ -1577,8 +1812,7 @@ mod tests {
         );
         assert_eq!(
             h,
-            "No critical or high-severity issues are open across the 1 page checked. Nothing changed since \
-             the previous crawl."
+            "No critical or high-severity findings are open in this tool; the latest crawl checked 1 page. No findings were recorded as new, fixed or returned in this crawl."
         );
     }
 

@@ -187,7 +187,7 @@ function Links({ links, host }) {
     return (
         <div className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-lg border border-border bg-card p-4"><p className="text-xs text-muted-foreground">Pages no other page links to</p><p className="font-mono text-2xl font-semibold">{num(links.orphan_pages)}</p></div>
+                <div className="rounded-lg border border-border bg-card p-4"><p className="text-xs text-muted-foreground">No incoming links found in crawled pages</p><p className="font-mono text-2xl font-semibold">{num(links.orphan_pages)}</p></div>
                 <div className="rounded-lg border border-border bg-card p-4"><p className="text-xs text-muted-foreground">Pages more than 3 clicks deep</p><p className="font-mono text-2xl font-semibold">{num(links.deep_pages)}</p></div>
             </div>
             {links.top_pages?.length > 0 && (

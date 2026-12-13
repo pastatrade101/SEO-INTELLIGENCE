@@ -147,7 +147,7 @@ pub async fn pages_with_serious_findings(
         "SELECT count(DISTINCT cp.page_id) FROM crawl_pages cp
          JOIN findings f ON f.page_id = cp.page_id AND f.website_id = $1
          WHERE cp.crawl_id = $2 AND cp.state = 'done' AND f.status = 'open'
-           AND f.severity IN ('critical', 'high')",
+           AND f.last_crawl_id = $2 AND f.severity IN ('critical', 'high')",
     )
     .bind(website_id)
     .bind(crawl_id)
@@ -164,7 +164,7 @@ pub async fn pages_with_open_findings(
     Ok(sqlx::query_scalar(
         "SELECT count(DISTINCT cp.page_id) FROM crawl_pages cp
          JOIN findings f ON f.page_id = cp.page_id AND f.website_id = $1
-         WHERE cp.crawl_id = $2 AND cp.state = 'done' AND f.status = 'open'",
+         WHERE cp.crawl_id = $2 AND cp.state = 'done' AND f.status = 'open' AND f.last_crawl_id = $2",
     )
     .bind(website_id)
     .bind(crawl_id)

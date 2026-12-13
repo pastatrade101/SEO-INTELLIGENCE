@@ -415,6 +415,8 @@
 .home-welcome > p { max-width: 720px; }
 .home-welcome .scan-form { max-width: none; margin-top: 28px; padding: 0; background: transparent; border: 0; box-shadow: none; }
 .home-welcome .scan-form > label { margin: 0 0 9px; }
+.home-welcome .scan-form > .render-option { display: flex; align-items: center; gap: 9px; margin: 14px 0 2px; color: var(--foreground); font-size: 13px; font-weight: 500; }
+.render-option input { width: 16px; height: 16px; flex: 0 0 auto; accent-color: #f7931a; }
 .home-welcome .scan-input-row { gap: 10px; align-items: stretch; }
 .home-welcome .scan-input-wrap { background: var(--card); min-height: 56px; border-radius: 10px; }
 .home-welcome .scan-input-row button { min-width: 155px; border-radius: 10px; }

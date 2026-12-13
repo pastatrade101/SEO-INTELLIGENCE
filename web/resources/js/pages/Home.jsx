@@ -14,7 +14,7 @@ export function ResultTag({ status, verdict }) {
 
 export default function Home({ recent, limits }) {
     const { app } = usePage().props;
-    const form = useForm({ url: '', max_pages: limits[0] });
+    const form = useForm({ url: '', max_pages: limits[0], render_javascript: false });
     const submit = (e) => { e.preventDefault(); form.post(app.start); };
 
     return (
@@ -31,6 +31,7 @@ export default function Home({ recent, limits }) {
                             <button type="submit" disabled={form.processing}>{form.processing ? <><Loader2 className="animate-spin" size={18} /> Looking up…</> : <>Start check <ArrowRight size={18} /></>}</button>
                         </div>
                         {form.errors.url && <p id="url-error" role="alert" className="scan-error">{form.errors.url}</p>}
+                        <label className="render-option" htmlFor="render_javascript"><input id="render_javascript" type="checkbox" checked={form.data.render_javascript} onChange={(e) => form.setData('render_javascript', e.target.checked)} /> Compare JavaScript on up to 20 pages (slower)</label>
                         <div className="scan-form-bottom"><span><Check size={15} /> Checks public pages gently</span><label htmlFor="max_pages">Page limit <select id="max_pages" value={form.data.max_pages} onChange={(e) => form.setData('max_pages', Number(e.target.value))}>{limits.map((n) => <option key={n} value={n}>{num(n)} pages</option>)}</select></label></div>
                     </form>
                 </section>

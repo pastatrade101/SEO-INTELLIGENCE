@@ -321,7 +321,7 @@ class ReportView
             $row('hidden', 'Hidden from search', (int) $k['non_indexable'], number_format($k['non_indexable']), null, 'your choice');
         }
         if (isset($links['orphan_pages'])) {
-            $row('orphans', 'Pages no other page links to', (int) $links['orphan_pages'], number_format($links['orphan_pages']), 0, 'none');
+            $row('orphans', 'No incoming links found in crawled pages', (int) $links['orphan_pages'], number_format($links['orphan_pages']), 0, 'none');
         }
         if (isset($links['deep_pages'])) {
             $row('deep', 'Pages more than 3 clicks deep', (int) $links['deep_pages'], number_format($links['deep_pages']), 0, 'none');
@@ -348,7 +348,7 @@ class ReportView
             'robots.txt' => [['robots.txt'], 'A file that tells search engine crawlers which parts of the site they must not visit.'],
             'nofollow' => [['nofollow'], 'A marking on a link that asks search engines not to follow it or pass value through it.'],
             'Alt text' => [['alt text', 'alt attribute', 'without alt'], 'A short description of an image, read aloud by screen readers and used by search engines.'],
-            'Orphan page' => [['orphan'], 'A page no other page on the site links to, so visitors and crawlers struggle to find it.'],
+            'Orphan page' => [['orphan'], 'A page with no incoming link found among the pages checked; other pages or JavaScript may contain links.'],
             'Heading levels' => [['heading'], 'The titles inside a page (H1, H2, H3…). They should go in order, like chapters and sub-chapters.'],
             'HTTP status' => [['http 4', 'http 5', '404', '410'], 'The code a server answers with: 200 means the page loaded, 301 or 302 a redirect, 404 not found, 5xx a server error.'],
             'Query parameters' => [['parameter'], 'The part of an address after "?", such as ?sort=price. Different parameters can make one page appear under many addresses.'],

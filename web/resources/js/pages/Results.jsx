@@ -27,7 +27,8 @@ function ReportSection({ active, children, label }) {
 export default function Results({ scan, report, verdict, facts, panel, severity_bar, changes, glossary, newer }) {
     const host = report.website?.primary_domain || scan.host;
     const crawl = report.basis?.crawl;
-    const items = report.action_plan ?? [];
+    const items = report.all_issue_groups ?? report.action_plan ?? [];
+    const carried = (report.all_issue_groups ?? []).reduce((total, item) => total + (item.not_rechecked ?? 0), 0);
     const { flash } = usePage().props;
     const [section, setSection] = useState('overview');
     const [quoteOpen, setQuoteOpen] = useState(Boolean(flash?.quote_sent));
@@ -49,6 +50,7 @@ export default function Results({ scan, report, verdict, facts, panel, severity_
     const actions = (
         <>
             <Button variant="outline" size="sm" asChild><a href={scan.links.pdf} aria-label="Download PDF report"><Download aria-hidden /> <span className="hidden sm:inline">Download PDF</span></a></Button>
+            {scan.links.csv && <Button variant="outline" size="sm" asChild><a href={scan.links.csv} aria-label="Download all stored findings as CSV"><Download aria-hidden /> <span className="hidden sm:inline">Evidence CSV</span></a></Button>}
             <Button variant="outline" size="sm" onClick={() => window.print()} aria-label="Print report"><Printer aria-hidden /> <span className="hidden md:inline">Print</span></Button>
             <Button variant="outline" size="sm" asChild><a href={scan.links.markdown} aria-label="Download Markdown report"><Download aria-hidden /> <span className="hidden sm:inline">Markdown</span></a></Button>
             <Button variant="outline" size="sm" onClick={() => router.post(scan.links.again)} aria-label="Check again"><RotateCw aria-hidden /> <span className="hidden md:inline">Check again</span></Button>
@@ -64,6 +66,8 @@ export default function Results({ scan, report, verdict, facts, panel, severity_
                 <div><p className="report-kicker">Website report</p><h1>{host}</h1><p>Checked {dateTime(crawl?.finished_at ?? scan.created_at)} <span aria-hidden>·</span> {num(report.summary.pages_checked)} pages</p></div>
                 <span className="report-status">{report.basis?.complete ? 'Complete check' : 'Partial check'}</span>
             </div>
+            {report.basis?.crawl_activity?.rendering && report.basis.crawl_activity.rendering !== 'raw_html' && <div role="status" className="report-notice">{report.basis.crawl_activity.rendering}</div>}
+            {carried > 0 && <div role="status" className="report-notice">{num(carried)} older findings remain open but could not be rechecked. They are not confirmed current or fixed.</div>}
             {newer && <div role="status" className="report-notice">A newer check of this site has finished. This report shows the latest results.</div>}
             {report.basis && !report.basis.complete && <div role="status" className="report-notice">This check did not cover the whole site, so some problems may be missing. See “About this check” for details.</div>}
 
@@ -77,7 +81,7 @@ export default function Results({ scan, report, verdict, facts, panel, severity_
                             <div><span>Recommended fixes</span><strong>{num(items.length)}</strong><small>prioritised for your site</small></div>
                         </div>
                         <div className="overview-priorities"><div className="overview-priorities-heading"><div><h3>Where to start</h3><p>Review the fixes with the most potential impact.</p></div><button type="button" onClick={() => changeSection('fixes')}>View all <ArrowRight size={16} /></button></div>
-                            {items.length ? <ol>{items.slice(0, 3).map((item, index) => <li key={item.rule_id}><span className="priority-number">{index + 1}</span><div><strong>{item.title}</strong><small>{num(item.affected)} {item.affected === 1 ? 'page' : 'pages'} affected</small></div><button type="button" onClick={() => { setSelectedRule({ id: item.rule_id, at: Date.now() }); changeSection('fixes'); }} aria-label={`View details for ${item.title}`}><ArrowRight size={17} /></button></li>)}</ol> : <p className="overview-empty">No open issues were found in this check.</p>}
+                            {items.length ? <ol>{items.slice(0, 3).map((item, index) => <li key={item.rule_id}><span className="priority-number">{index + 1}</span><div><strong>{item.title}</strong><small>{num(item.observed_latest ?? 0)} observed · {num(item.not_rechecked ?? 0)} not rechecked</small></div><button type="button" onClick={() => { setSelectedRule({ id: item.rule_id, at: Date.now() }); changeSection('fixes'); }} aria-label={`View details for ${item.title}`}><ArrowRight size={17} /></button></li>)}</ol> : <p className="overview-empty">No open issues were found in this check.</p>}
                         </div>
                         <ResultsPanel rows={panel} />
                     </div>
