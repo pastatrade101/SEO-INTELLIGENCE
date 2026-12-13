@@ -1711,3 +1711,65 @@ async fn a_bare_domain_that_redirects_to_www_is_crawled_in_full() {
         "{pages:#?}"
     );
 }
+
+/// The crawl loop saves its stats every few seconds while pages are in flight.
+/// A page records its counts on the crawl's row inside its own transaction,
+/// and that transaction commits only when the loop polls the page again, so
+/// the loop's save must not wait for the row (it froze a crawl of
+/// emneladventures.com at page 111, and new checks of the site behind it).
+#[tokio::test]
+async fn running_stats_save_skips_a_crawl_row_held_by_a_page() {
+    let app = TestApp::new().await;
+    let fx = Arc::new(Fixture::default());
+    let addr = start_fixture(fx).await;
+    let org = app.org("stats-lock").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let mut conn = app.db.worker.acquire().await.unwrap();
+    let start = format!("http://{HOST}:{}/", addr.port());
+    let crawl = seo_db::crawls::create_crawl(
+        &mut conn,
+        org,
+        &seo_db::crawls::NewCrawl {
+            website_id: website,
+            trigger: "manual",
+            requested_by: None,
+            start_url: &start,
+            config: &json!({}),
+        },
+    )
+    .await
+    .unwrap();
+
+    // A page halfway through recording: its open transaction holds the row.
+    let mut page = app.db.worker.begin().await.unwrap();
+    sqlx::query("UPDATE crawls SET pages_crawled = pages_crawled + 1 WHERE id = $1")
+        .bind(crawl.id)
+        .execute(&mut *page)
+        .await
+        .unwrap();
+
+    let saved = tokio::time::timeout(
+        Duration::from_secs(5),
+        seo_db::crawls::try_set_stats(&mut conn, crawl.id, &json!({ "retries": 1 })),
+    )
+    .await
+    .expect("the running save must not wait for a row a page holds")
+    .unwrap();
+    assert!(!saved, "skipped while the page holds the row");
+
+    // Once the page commits, the next save writes.
+    page.commit().await.unwrap();
+    assert!(
+        seo_db::crawls::try_set_stats(&mut conn, crawl.id, &json!({ "retries": 2 }))
+            .await
+            .unwrap()
+    );
+    let (stats, pages): (Value, i32) =
+        sqlx::query_as("SELECT stats, pages_crawled FROM crawls WHERE id = $1")
+            .bind(crawl.id)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(stats["retries"], 2);
+    assert_eq!(pages, 1, "the page's own count is kept");
+}

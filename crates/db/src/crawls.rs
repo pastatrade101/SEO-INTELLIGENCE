@@ -238,6 +238,24 @@ pub async fn set_stats(conn: &mut PgConnection, id: Uuid, stats: &Value) -> DbRe
     Ok(())
 }
 
+/// [`set_stats`] for the save while pages are in flight: skipped, without
+/// waiting, when another transaction holds the crawl's row. A page records its
+/// counts on that row inside its own transaction, and that transaction commits
+/// only when the crawl loop polls the page again; a loop waiting here for the
+/// row would wait for ever. Returns false when it skipped (the next save
+/// writes the stats).
+pub async fn try_set_stats(conn: &mut PgConnection, id: Uuid, stats: &Value) -> DbResult<bool> {
+    let done = sqlx::query(
+        "UPDATE crawls SET stats = $2
+         WHERE id = (SELECT id FROM crawls WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED)",
+    )
+    .bind(id)
+    .bind(stats)
+    .execute(conn)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 /// Final state. `status` is `completed`, `paused`, `cancelled` or `failed`.
 pub async fn finish(
     conn: &mut PgConnection,

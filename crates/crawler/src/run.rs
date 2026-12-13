@@ -399,7 +399,8 @@ pub async fn run_crawl(
         }
         if last_stats.elapsed() >= STATS_INTERVAL {
             last_stats = Instant::now();
-            run_ref.save_stats(&mut stats).await?;
+            // Pages are in flight: never wait for the crawl's row here.
+            run_ref.save_stats_if_free(&mut stats).await?;
         }
     }
     drop(inflight);
@@ -592,7 +593,28 @@ impl Run {
         Ok(self.pool.acquire().await.map_err(seo_db::DbError::from)?)
     }
 
+    /// Writes the crawl's stats, waiting for the crawl's row. Only where no
+    /// page is in flight: before the page loop, after it, between phases.
     async fn save_stats(&self, stats: &mut Value) -> Result<(), CrawlError> {
+        self.fill_stats(stats);
+        let mut conn = self.conn().await?;
+        store::set_stats(&mut conn, self.crawl.id, stats).await?;
+        Ok(())
+    }
+
+    /// The periodic save inside the page loop. Skipped when a page's
+    /// transaction holds the crawl's row: that page commits only when the loop
+    /// polls it again, so waiting for the row here stalled the crawl for good,
+    /// and every new check of the site waited behind it (emneladventures.com,
+    /// 13 Dec 2026, stuck at page 111). The next save writes the stats.
+    async fn save_stats_if_free(&self, stats: &mut Value) -> Result<(), CrawlError> {
+        self.fill_stats(stats);
+        let mut conn = self.conn().await?;
+        store::try_set_stats(&mut conn, self.crawl.id, stats).await?;
+        Ok(())
+    }
+
+    fn fill_stats(&self, stats: &mut Value) {
         let params = self
             .dropped_params
             .lock()
@@ -618,9 +640,6 @@ impl Run {
         stats["render_failed"] = json!(self.render_failed.load(Ordering::Relaxed));
         stats["render_blocked_resources"] = json!(self.render_blocked.load(Ordering::Relaxed));
         stats["render_page_limit"] = json!(20);
-        let mut conn = self.conn().await?;
-        store::set_stats(&mut conn, self.crawl.id, stats).await?;
-        Ok(())
     }
 
     /// Waits for the host's politeness gate, then reserves the next slot,
