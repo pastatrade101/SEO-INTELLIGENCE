@@ -41,6 +41,12 @@ export default function QuoteCTA({ scan, host, verdict, summary, items, preselec
     const top = useMemo(() => items.slice(0, 6), [items]);
     const [picked, setPicked] = useState(() => new Set(top.map((i) => i.rule_id)));
     const [note, setNote] = useState(false);
+    // The issue list is open beside the form on wide screens and folded above
+    // it on phones. Folded, the form takes the full width (no empty column).
+    const [issuesOpen, setIssuesOpen] = useState(false);
+    useEffect(() => {
+        if (window.matchMedia('(min-width: 1024px)').matches) setIssuesOpen(true);
+    }, []);
     const sent = flash?.quote_sent;
 
     // "Get a quote for this fix" in the fix list narrows the form to one issue.
@@ -103,8 +109,8 @@ export default function QuoteCTA({ scan, host, verdict, summary, items, preselec
                 {line && <p className="mt-1 text-sm opacity-90">{line}</p>}
             </div>
 
-            <div className="quote-content grid grid-cols-1 gap-6 p-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-                <details className="quote-issues lg:order-first">
+            <div className={cn('quote-content grid grid-cols-1 gap-6 p-5', issuesOpen && 'lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]')}>
+                <details className="quote-issues lg:order-first" open={issuesOpen} onToggle={(e) => setIssuesOpen(e.currentTarget.open)}>
                     <summary className="cursor-pointer text-sm font-semibold text-primary">Choose issues for your quote <span className="text-muted-foreground font-normal">({chosen.length} selected)</span></summary>
                     <fieldset className="mt-3">
                     <legend className="sr-only">What you want fixed</legend>

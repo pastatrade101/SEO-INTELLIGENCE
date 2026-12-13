@@ -9,12 +9,17 @@ export function bandClass(band) {
     return 'is-none';
 }
 
-/** Compact score for lists: "72/100 · Needs improvement". */
+/**
+ * Compact score for lists: "72/100 · Needs improvement". Screen readers get
+ * one plain phrase ("72 out of 100, Needs improvement") instead of the split
+ * visible pieces.
+ */
 export function HealthTag({ score, label, band }) {
     if (score == null) return null;
     return (
         <span className={`health-tag ${bandClass(band)}`}>
-            <strong>{score}</strong>/100<span aria-hidden> · </span><span className="sr-only">, </span>{label}
+            <span className="sr-only">{score} out of 100, {label}</span>
+            <span aria-hidden className="contents"><strong>{score}</strong>/100 · {label}</span>
         </span>
     );
 }

@@ -107,6 +107,9 @@ export default function Progress({ scan, steps, poll }) {
         });
     };
 
+    // Until the first status answer arrives nothing is known: the check may
+    // just have started or have finished long ago, so show neither 0% nor zeros.
+    const loading = status === null;
     const state = status?.state ?? 'running';
     const running = state === 'running' || state === 'paused';
     const stopped = !running && state !== 'done';
@@ -126,9 +129,11 @@ export default function Progress({ scan, steps, poll }) {
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
                 <Card>
                     <CardContent className="p-6">
-                        <div className="flex items-baseline justify-between">
-                            <p className="font-medium" aria-live="polite">{status?.headline ?? 'Starting…'}</p>
-                            <span className="font-mono text-2xl font-semibold tabular-nums">{shown}%</span>
+                        <div className="flex items-baseline justify-between gap-4">
+                            <p className="min-w-0 flex-1 font-medium" aria-live="polite">{loading ? 'Getting the latest progress…' : status.headline}</p>
+                            {loading
+                                ? <span className="h-8 w-14 shrink-0 animate-pulse self-center rounded-md bg-muted" aria-hidden />
+                                : <span className="shrink-0 font-mono text-2xl font-semibold tabular-nums">{shown}%</span>}
                         </div>
                         <div
                             className="mt-3 h-2.5 overflow-hidden rounded-full bg-muted"
@@ -136,7 +141,8 @@ export default function Progress({ scan, steps, poll }) {
                             aria-label="Check progress"
                             aria-valuemin={0}
                             aria-valuemax={100}
-                            aria-valuenow={shown}
+                            aria-valuenow={loading ? undefined : shown}
+                            aria-busy={loading || undefined}
                         >
                             <div
                                 className={cn('h-full rounded-full transition-[width] duration-700', stopped ? 'bg-flag-high' : 'bg-primary')}
@@ -147,7 +153,7 @@ export default function Progress({ scan, steps, poll }) {
                         <ol className="mt-6 space-y-3">
                             {steps.map((step, i) => {
                                 const s = stepState[step.key];
-                                let st = s?.state ?? (i === 0 ? 'current' : 'todo');
+                                let st = s?.state ?? (i === 0 && !loading ? 'current' : 'todo');
                                 if (stopped && st === 'current') st = 'todo';
                                 return (
                                     <li key={step.key} className="flex gap-3">
@@ -166,6 +172,9 @@ export default function Progress({ scan, steps, poll }) {
                                 The check could not be stopped: {errors.cancel}
                             </div>
                         )}
+                        {errors?.again && (
+                            <div role="alert" className="mt-6 rounded-md border bg-muted p-3 text-sm">{errors.again}</div>
+                        )}
                         {(lost || (stopped && status?.error)) && (
                             <div role="alert" className="mt-6 rounded-md border border-flag-high/30 bg-flag-high-bg p-3 text-sm text-flag-high">
                                 {lost ?? status.error}
@@ -173,7 +182,7 @@ export default function Progress({ scan, steps, poll }) {
                         )}
 
                         <div className="mt-6 flex flex-wrap gap-2 no-print">
-                            {running && (
+                            {running && !loading && (
                                 <Button variant="outline" size="sm" onClick={stop} disabled={stopping} aria-busy={stopping}>{stopping ? 'Stopping…' : 'Stop the check'}</Button>
                             )}
                             {stopped && (
@@ -198,7 +207,9 @@ export default function Progress({ scan, steps, poll }) {
                             {COUNTS.map(([k, label]) => (
                                 <div key={k} className="rounded-md bg-muted px-3 py-2">
                                     <dt className="text-xs text-muted-foreground">{label}</dt>
-                                    <dd className="font-mono text-lg font-semibold tabular-nums">{num(status?.counts?.[k] ?? 0)}</dd>
+                                    <dd className="font-mono text-lg font-semibold tabular-nums">
+                                        {loading ? <span className="my-1 block h-5 w-10 animate-pulse rounded bg-background/70" aria-hidden /> : num(status.counts?.[k] ?? 0)}
+                                    </dd>
                                 </div>
                             ))}
                         </dl>

@@ -46,16 +46,16 @@ class ScanController extends Controller
             return back()->withInput()->withErrors(['url' => $e->getMessage()]);
         }
 
-        $scan = Scan::firstOrCreate(
-            ['crawl_id' => $crawl['id']],
-            [
-                'url' => $origin,
-                'host' => $host,
-                'max_pages' => $maxPages,
-                'website_id' => $website['id'],
-                'status' => 'running',
-            ]
-        );
+        $scan = $this->claim($request, $crawl, [
+            'url' => $origin,
+            'host' => $host,
+            'max_pages' => $maxPages,
+            'website_id' => $website['id'],
+            'status' => 'running',
+        ]);
+        if ($scan === null) {
+            return back()->withInput()->withErrors(['url' => self::busyMessage($host)]);
+        }
 
         return redirect()->route('scans.show', $scan);
     }
@@ -149,12 +149,44 @@ class ScanController extends Controller
         } catch (EngineException $e) {
             return back()->withErrors(['again' => $e->getMessage()]);
         }
-        $next = Scan::firstOrCreate(
-            ['crawl_id' => $crawl['id']],
+        $next = $this->claim(
+            $request,
+            $crawl,
             $scan->only('url', 'host') + ['max_pages' => $maxPages, 'website_id' => $website['id'], 'status' => 'running']
         );
+        if ($next === null) {
+            return back()->withErrors(['again' => self::busyMessage($scan->host)]);
+        }
 
         return redirect()->route('scans.show', $next);
+    }
+
+    /**
+     * The visitor's scan for the crawl the engine started. The engine runs one
+     * crawl per site at a time and answers a second start with the crawl that
+     * is already running. When that crawl is another visitor's, it is not
+     * shared: its page limit may differ, and its link would land in this
+     * visitor's recent checks. A repeat start of the visitor's own check (a
+     * double click, Back) goes to that check.
+     *
+     * @param  array<string, mixed>  $crawl
+     * @param  array<string, mixed>  $attributes
+     */
+    private function claim(Request $request, array $crawl, array $attributes): ?Scan
+    {
+        $started = (array) $request->session()->get('started_scans', []);
+        $scan = Scan::firstOrCreate(['crawl_id' => $crawl['id']], $attributes);
+        if (! $scan->wasRecentlyCreated) {
+            return in_array($scan->id, $started, true) ? $scan : null;
+        }
+        $request->session()->put('started_scans', array_slice([...$started, $scan->id], -20));
+
+        return $scan;
+    }
+
+    private static function busyMessage(string $host): string
+    {
+        return "Someone else is checking $host right now. Try again in a few minutes, when that check has finished.";
     }
 
     public function results(Scan $scan): InertiaResponse|RedirectResponse

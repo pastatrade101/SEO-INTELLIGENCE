@@ -31,7 +31,7 @@ export default function Results({ scan, report, verdict, facts, panel, severity_
     const crawl = report.basis?.crawl;
     const items = report.all_issue_groups ?? report.action_plan ?? [];
     const carried = (report.all_issue_groups ?? []).reduce((total, item) => total + (item.not_rechecked ?? 0), 0);
-    const { flash } = usePage().props;
+    const { flash, errors } = usePage().props;
     const [section, setSection] = useState('overview');
     const [quoteOpen, setQuoteOpen] = useState(Boolean(flash?.quote_sent));
     const [preselect, setPreselect] = useState(null);
@@ -90,6 +90,7 @@ export default function Results({ scan, report, verdict, facts, panel, severity_
             {report.basis?.crawl_activity?.rendering && report.basis.crawl_activity.rendering !== 'raw_html' && <div role="status" className="report-notice">{report.basis.crawl_activity.rendering}</div>}
             {carried > 0 && <div role="status" className="report-notice">{num(carried)} older findings remain open but could not be rechecked. They are not confirmed current or fixed.</div>}
             {newer && <div role="status" className="report-notice">A newer check of this site has finished. This report shows the latest results.</div>}
+            {errors?.again && <div role="alert" className="report-notice">{errors.again}</div>}
 
             <ReportSection active={section === 'overview'} label="Overview">
                 <div className="overview-layout">
