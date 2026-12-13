@@ -19,6 +19,8 @@ All report endpoints are read-only and need `projects.read`. They are built from
 | Field | Content | Suggested UI |
 |---|---|---|
 | `summary.headline` | One sentence derived only from the numbers. | Banner |
+| `health` | Technical SEO Health (see below): `score` 0-100 or `null`, `band`, `label`, `crawl_status` (`complete`, `partial`, `unavailable`), `crawl_status_label`, `crawl_note` (why), `pages_checked`, `factors[]` (largest first, with `rule_id`, `area_label`, `points`, `observed`, `shares_root_cause`), `areas[]`, `ceiling`, `not_rechecked`, `limitations[]`, `method[]`, `disclaimer`. | Score card at the top: number, written band, pages checked and crawl status side by side, factors linking to the findings, "How this score works". Never colour alone. |
+| `insights` | Plain-language notes: `caveats[]` (counts real but inflated by a partial crawl, e.g. orphan pages), `fixes[]` (practical speed and crawling fixes from the measurements, biggest first: page cache / slow answers, heavy HTML, image dimensions, translated titles, crawler rate limit), `tool_speed` (how fast the check was, unchanged pages, timing sample size), `rerun` (when the page limit stopped the crawl: text and `suggested_max_pages`). Each note is left out when its data is missing. | "Read with care" box next to the counts; numbered fix list; offer a bigger re-check |
 | `summary.*` | `pages_checked` (URLs that answered with any HTTP status in the latest crawl), `pages_with_serious_issues` (at least one critical or high finding), `pages_with_any_issue`, `share_without_serious_issues` (0-1 ratio; not a score), open finding counts (occurrences, not pages), `issue_groups` (kinds of issue), `baseline` (true for the first analysed crawl: nothing is new or fixed yet), changes since the previous crawl, active incidents. Pages and findings are different units; never add them. | KPI tiles |
 | `basis` | `statement`, crawl metadata, `complete`, `limitations[]`, `crawl_activity` (discovered, requested, answered, failed, analysed, skipped, retries, recovered, slow-down answers, rendering). A counter an older crawl did not record is `null`, never 0: show "not recorded". | Always visible under the KPIs. Never hide the limitations. |
 | `timezone` | Label and offset used to print times (from `tz`). | Use for every displayed time. |
@@ -34,6 +36,42 @@ All report endpoints are read-only and need `projects.read`. They are built from
 | `monitoring` | Monitors with 30-day up ratio, plus incidents (active or resolved in the last 30 days). | Status list |
 | `search` | Present when a Search Console property is linked and has data. Contains `source` ("Google Search Console"), the last 28 final days compared with the 28 days before (clicks, impressions, CTR, position), the top 10 open search opportunities, and `notes`. | KPI tiles plus an opportunity list; show `notes` |
 | `trend` | One point per analysed crawl (up to 12): new, fixed and came-back counts, and open counts per severity after the crawl (`null` for crawls analysed before this was recorded). | Line or bar chart |
+
+## Technical SEO Health
+
+A 0-100 summary of the technical findings observed in the latest analysed
+crawl. It is a starting point for prioritising work, not an SEO standard and
+not a Google score: it does not predict rankings or traffic, and a strong
+score does not mean every page is healthy. The formula is documented in
+`crates/report/src/health.rs`; in short:
+
+- 100 points split by area: availability and indexing 45, internal links 25,
+  content 15, performance 10, other checks (accessibility, security) 5. An
+  area never loses more than its points.
+- Per rule with current findings: `area points × severity (critical 1, high
+  0.7, medium 0.4, low 0.15, info 0) × certainty (error 1, best practice 0.8,
+  heuristic 0.5, experimental 0.25) × prevalence (√ share of checked pages,
+  at least 0.1; 1 for site-wide rules)`. In a partial crawl, orphan and
+  click-depth rules count half again.
+- Shared root cause: the share of a rule's findings caused by another current
+  rule (`depends_on`, e.g. broken links to a page that answers 503) counts a
+  quarter.
+- Within an area penalties combine as `points × (1 − Π(1 − penaltyᵢ/points))`.
+- Ceilings: any confirmed critical problem, or confirmed high availability or
+  indexing errors on 20%+ of checked pages, keep the score at 49 or below; on
+  5%+ at 79 or below.
+- Bands: 80-100 Strong foundation, 50-79 Needs improvement, 0-49 Needs
+  attention.
+- Only findings observed in the latest crawl count; older findings that could
+  not be rechecked are reported in `not_rechecked`, never counted.
+- No score (`score: null`, "Score unavailable") without an analysed, finished
+  crawl with at least one page of readable HTML; failed, stopped and
+  unanalysed crawls get none.
+
+The crawl status is shown beside the score: "Complete crawl" (finished within
+its scope, which does not prove every page was found), "Partial crawl" (with
+the reason, e.g. the page limit and how many sitemap pages were not checked)
+or "Score unavailable". All weights and thresholds are initial values.
 
 ## Search Console endpoints (tag `search`)
 

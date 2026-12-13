@@ -30,6 +30,8 @@ Laravel does no crawling or analysis. Every check runs in the engine (`seo-api`,
 4. **Request a quote** (`POST /scans/{id}/quote`): every results page offers to fix what the check found. A "Request a quote" button in the header, a button on the verdict card, a "Get a quote for this fix" button on each fix and a bar on phones all lead to one short form: the problems found (each with what fixing it gives the site, already ticked), name, e-mail and an optional phone number. The request is saved in the `quote_requests` table and e-mailed to you through Resend, with Reply-To set to the person, their chosen issues, the report result and a link to the report. They get a short copy and a thank-you screen. If a WhatsApp number is set, a WhatsApp button opens a chat with the site and its issues already typed.
 
 The `scans` table (SQLite) only lists the checks started here. Crawls and findings live in the engine's PostgreSQL.
+Both are deleted `SEO_KEEP_HOURS` (default 24) after a check finishes: `php artisan seo:prune` does it, hourly in
+the Docker image. Run it by hand when developing.
 
 ## Run it locally
 

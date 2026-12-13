@@ -280,6 +280,36 @@ pub async fn get_website(tx: &mut TenantTx, id: Uuid) -> DbResult<Website> {
     .ok_or(DbError::NotFound)
 }
 
+/// Deletes a website and everything stored for it (crawls, pages, snapshots,
+/// findings, monitors, Search Console data) through the cascading foreign
+/// keys. Refused with [`DbError::Conflict`] while a crawl is queued, running,
+/// paused or still being analysed (fetching done in the last hour, analysis
+/// not stored yet), so a worker never writes into a deleted website. The row
+/// lock makes a crawl that starts at the same moment wait, then fail.
+pub async fn delete_website(tx: &mut TenantTx, id: Uuid) -> DbResult<()> {
+    sqlx::query("SELECT id FROM websites WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(tx.conn())
+        .await?
+        .ok_or(DbError::NotFound)?;
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM crawls WHERE website_id = $1 AND (
+             status IN ('queued', 'running', 'paused')
+             OR (status = 'completed' AND analysis IS NULL AND finished_at > now() - interval '1 hour')))",
+    )
+    .bind(id)
+    .fetch_one(tx.conn())
+    .await?;
+    if active {
+        return Err(DbError::Conflict("website_has_active_crawl".into()));
+    }
+    sqlx::query("DELETE FROM websites WHERE id = $1")
+        .bind(id)
+        .execute(tx.conn())
+        .await?;
+    Ok(())
+}
+
 pub struct WebsiteFilter {
     pub project_id: Option<Uuid>,
     pub industry: Option<String>,

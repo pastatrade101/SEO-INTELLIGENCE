@@ -1,5 +1,5 @@
 import { Head, Link, usePage } from '@inertiajs/react';
-import { Home, Menu, Moon, Plus, Sun, X } from 'lucide-react';
+import { Home, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Sun, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import BrandMark from '@/components/BrandMark';
 
@@ -7,6 +7,16 @@ export default function Layout({ title, actions, children, home = false, reportN
     const { app } = usePage().props;
     const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || 'light');
     const [menuOpen, setMenuOpen] = useState(false);
+    // Desktop: the side menu folds into an icon rail; the choice is kept in this browser.
+    const [collapsed, setCollapsed] = useState(() => document.documentElement.dataset.sidebar === 'collapsed');
+    const toggleSidebar = () => {
+        const next = !collapsed;
+        if (next) document.documentElement.dataset.sidebar = 'collapsed';
+        else delete document.documentElement.dataset.sidebar;
+        try { localStorage.setItem('seo-check-sidebar', next ? 'collapsed' : 'open'); } catch { /* Still works for this visit. */ }
+        setCollapsed(next);
+    };
+    const tip = (label) => (collapsed ? label : undefined);
     const menuButton = useRef(null);
     const closeButton = useRef(null);
     const toggleTheme = () => {
@@ -32,24 +42,25 @@ export default function Layout({ title, actions, children, home = false, reportN
             <div className="app-shell">
                 {menuOpen && <button className="sidebar-backdrop no-print" onClick={() => setMenuOpen(false)} aria-label="Close menu" />}
                 <aside id="app-navigation" className={`app-sidebar no-print ${menuOpen ? 'is-open' : ''}`}>
-                    <Link href={app?.home ?? '/'} className="site-brand sidebar-brand" onClick={() => setMenuOpen(false)}>
+                    <Link href={app?.home ?? '/'} className="site-brand sidebar-brand" onClick={() => setMenuOpen(false)} title={tip('SEO Check home')}>
                         <span className="site-brand-mark"><BrandMark className="brand-mark-icon" /></span>
                         <span><strong>SEO Check<span className="brand-period">.</span></strong><small>by Pastory Joseph</small></span>
                     </Link>
                     <button ref={closeButton} className="sidebar-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><X size={20} /></button>
                     <nav className="sidebar-nav" aria-label="Main navigation">
-                        <Link href={app?.home ?? '/'} className={`sidebar-item ${home ? 'is-active' : ''}`} onClick={() => setMenuOpen(false)}><Home size={18} /> <span>New check</span></Link>
+                        <Link href={app?.home ?? '/'} className={`sidebar-item ${home ? 'is-active' : ''}`} onClick={() => setMenuOpen(false)} title={tip('New check')}><Home size={18} /> <span>New check</span></Link>
                         {reportNav.length > 0 && <>
                             <p className="sidebar-label">This report</p>
-                            {reportNav.map(({ key, label, icon: Icon }) => <button key={key} type="button" className={`sidebar-item ${activeSection === key ? 'is-active' : ''}`} aria-current={activeSection === key ? 'page' : undefined} onClick={() => { onSectionChange(key); setMenuOpen(false); }}><Icon size={18} /><span>{label}</span></button>)}
+                            {reportNav.map(({ key, label, icon: Icon }) => <button key={key} type="button" className={`sidebar-item ${activeSection === key ? 'is-active' : ''}`} aria-current={activeSection === key ? 'page' : undefined} title={tip(label)} onClick={() => { onSectionChange(key); setMenuOpen(false); }}><Icon size={18} /><span>{label}</span></button>)}
                         </>}
-                        <a className="sidebar-item" href={home ? '#recent' : `${app?.home ?? '/'}#recent`} onClick={() => setMenuOpen(false)}><Plus size={18} /><span>Recent checks</span></a>
+                        <a className="sidebar-item" href={home ? '#recent' : `${app?.home ?? '/'}#recent`} onClick={() => setMenuOpen(false)} title={tip('Recent checks')}><Plus size={18} /><span>Recent checks</span></a>
                     </nav>
                     <div className="sidebar-bottom"><a href="https://pastatrade101.com">pastatrade101.com</a><span>Made for better websites</span></div>
                 </aside>
                 <div className="app-body" inert={menuOpen ? true : undefined}>
                     <header className="app-topbar no-print">
                         <button ref={menuButton} className="menu-toggle" type="button" onClick={() => setMenuOpen(true)} aria-label="Open menu" aria-expanded={menuOpen} aria-controls="app-navigation"><Menu size={21} /></button>
+                        <button className="sidebar-toggle" type="button" onClick={toggleSidebar} aria-label={collapsed ? 'Expand side menu' : 'Collapse side menu'} title={collapsed ? 'Expand side menu' : 'Collapse side menu'} aria-expanded={!collapsed} aria-controls="app-navigation">{collapsed ? <PanelLeftOpen size={19} aria-hidden /> : <PanelLeftClose size={19} aria-hidden />}</button>
                         <span className="topbar-title">{home ? 'Website check' : title}</span>
                         <div className="topbar-actions">{actions}</div>
                         <button className="theme-toggle" type="button" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>{theme === 'dark' ? <Sun size={18} aria-hidden /> : <Moon size={18} aria-hidden />}</button>

@@ -9,18 +9,18 @@ const KEYS = ['critical', 'high', 'medium', 'low'];
 export default function TrendChart({ trend }) {
     const points = (trend ?? []).filter((t) => t.open_by_severity);
     const option = useMemo(
-        () => ({
+        () => (c) => ({
             grid: { left: 36, right: 8, top: 28, bottom: 24 },
-            legend: { top: 0, left: 0, itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 11 } },
+            legend: { top: 0, left: 0, itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 11, color: c.text } },
             tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-            xAxis: { type: 'category', data: points.map((p) => shortDate(p.finished_at)), axisTick: { show: false }, axisLine: { lineStyle: { color: '#d5dbe1' } } },
-            yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: '#e4e7eb' } } },
+            xAxis: { type: 'category', data: points.map((p) => shortDate(p.finished_at)), axisTick: { show: false }, axisLine: { lineStyle: { color: c.axis } }, axisLabel: { color: c.text } },
+            yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: c.split } }, axisLabel: { color: c.text } },
             series: KEYS.map((k) => ({
                 name: SEVERITY[k],
                 type: 'bar',
                 stack: 'open',
                 barMaxWidth: 28,
-                itemStyle: { color: severityColor[k] },
+                itemStyle: { color: c.sev[k] ?? severityColor[k] },
                 data: points.map((p) => p.open_by_severity[k] ?? 0),
             })),
         }),

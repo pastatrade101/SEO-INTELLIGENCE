@@ -16,14 +16,15 @@ function Empty({ children }) {
     return <p className="rounded-md border border-dashed border-border bg-card p-4 text-sm text-muted-foreground">{children}</p>;
 }
 
-function barOption(labels, values, color = '#0f5f58') {
-    return {
+/** A horizontal bar chart; returns a function of the theme's chart colours. */
+function barOption(labels, values, tone = 'bar') {
+    return (c) => ({
         grid: { left: 8, right: 40, top: 8, bottom: 8, containLabel: true },
         tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
         xAxis: { type: 'value', show: false },
-        yAxis: { type: 'category', inverse: true, data: labels, axisTick: { show: false }, axisLine: { show: false } },
-        series: [{ type: 'bar', data: values, barMaxWidth: 16, itemStyle: { color, borderRadius: [0, 3, 3, 0] }, label: { show: true, position: 'right', color: '#16202a', fontFamily: '"IBM Plex Mono", monospace' } }],
-    };
+        yAxis: { type: 'category', inverse: true, data: labels, axisTick: { show: false }, axisLine: { show: false }, axisLabel: { color: c.text } },
+        series: [{ type: 'bar', data: values, barMaxWidth: 16, itemStyle: { color: c[tone], borderRadius: [0, 3, 3, 0] }, label: { show: true, position: 'right', color: c.strong, fontFamily: '"IBM Plex Mono", monospace' } }],
+    });
 }
 
 // ------------------------------------------------------------------ issues
@@ -118,7 +119,7 @@ function Crawl({ coverage, facts, crawl }) {
     }, [coverage]);
     const depthOpt = useMemo(() => {
         const b = coverage?.depth ?? [];
-        return barOption(b.map((x) => (x.key === '0' ? 'Start page' : `${x.key} click${x.key === '1' ? '' : 's'}`)), b.map((x) => x.count), '#2b4a75');
+        return barOption(b.map((x) => (x.key === '0' ? 'Start page' : `${x.key} click${x.key === '1' ? '' : 's'}`)), b.map((x) => x.count), 'barAlt');
     }, [coverage]);
     if (!coverage) return <Empty>No crawl data yet.</Empty>;
     const t = coverage.timing;

@@ -78,9 +78,127 @@ th{background:#f5f7fa;font-weight:600}td.n,th.n{text-align:right}\
 .rec{margin:4px 0 0}.box{border:1px solid #e6e9ef;border-radius:8px;padding:12px 16px;margin:10px 0}\
 a{color:#3b5bdb;word-break:break-all}ul{padding-left:20px}\
 .facts td:first-child{color:#5d6678;width:34%}.note{background:#fff8e6;border-left:4px solid #f59f00;padding:10px 14px;border-radius:4px}\
+.health{border:1px solid #e6e9ef;border-left:5px solid var(--band);border-radius:8px;padding:14px 18px;margin:16px 0}\
+.health .k{font-size:12px;font-weight:700;letter-spacing:.06em;color:#5d6678}.health .s{font-size:40px;font-weight:700;color:var(--band);line-height:1.1}\
+.health .s small{font-size:16px;color:#5d6678}.band{display:inline-block;margin-left:10px;padding:2px 10px;border-radius:10px;font-size:13px;font-weight:700;color:var(--band);background:var(--band-bg);vertical-align:middle}\
+.b-strong{--band:#0d5c3f;--band-bg:#e2f2ea}.b-improve{--band:#8a5a00;--band-bg:#fbf1d3}.b-attention{--band:#a4210f;--band-bg:#fbe9e6}.b-none{--band:#4a5561;--band-bg:#eceef0}\
+ol.fixes>li{margin:0 0 10px}\
 @page{size:A4;margin:0}\
 @media print{body{max-width:none;padding:0}main{padding:16mm 14mm;box-decoration-break:clone;-webkit-box-decoration-break:clone}\
 a{color:#1d2433;text-decoration:none;overflow-wrap:anywhere}h2,h3{break-after:avoid}.box,tr,.card,li{break-inside:avoid}.cards{break-inside:avoid}}";
+
+/// The Technical SEO Health box: score, written band, pages and crawl status
+/// with its limitation, main factors, method and disclaimer.
+fn health(h: &mut String, x: &crate::health::Health) {
+    use crate::health::Band;
+    let class = match x.band {
+        Some(Band::StrongFoundation) => "b-strong",
+        Some(Band::NeedsImprovement) => "b-improve",
+        Some(Band::NeedsAttention) => "b-attention",
+        None => "b-none",
+    };
+    let score = x.score.map_or_else(
+        || "No score".to_string(),
+        |s| format!("{s}<small>/100</small>"),
+    );
+    let _ = write!(
+        h,
+        "<section class=\"health {class}\" aria-label=\"Technical SEO Health\"><div class=\"k\">TECHNICAL SEO HEALTH</div>\
+         <p><span class=\"s\">{score}</span><span class=\"band\">{}</span></p>\
+         <p><strong>{} pages checked · {}</strong><br><span class=\"muted small\">{}</span></p>",
+        escape(&x.label),
+        x.pages_checked,
+        escape(&x.crawl_status_label),
+        escape(&x.crawl_note)
+    );
+    if !x.factors.is_empty() {
+        h.push_str("<p class=\"small\"><strong>Main factors that lowered the score</strong></p><ol class=\"small\">");
+        for f in x.factors.iter().take(3) {
+            let _ = write!(
+                h,
+                "<li>{} <span class=\"muted\">– {}, {:.1} points, {} in this check</span></li>",
+                escape(&f.title),
+                escape(&f.area_label),
+                f.points,
+                f.observed
+            );
+        }
+        h.push_str("</ol>");
+    }
+    if let Some(c) = &x.ceiling {
+        let _ = write!(
+            h,
+            "<p class=\"small\"><strong>Capped at {}:</strong> {}</p>",
+            c.max,
+            escape(&c.reason)
+        );
+    }
+    h.push_str(
+        "<p class=\"small\"><strong>How this score works</strong></p><ul class=\"small muted\">",
+    );
+    for line in &x.method {
+        let _ = write!(h, "<li>{}</li>", escape(line));
+    }
+    h.push_str("</ul>");
+    let _ = write!(
+        h,
+        "<p class=\"muted small\">{}</p></section>",
+        escape(&x.disclaimer)
+    );
+}
+
+/// Partial-crawl reason with the re-run tip, then counts a partial crawl
+/// inflates.
+fn caveats(h: &mut String, r: &SiteReport) {
+    if r.basis.crawl.is_some() && !r.basis.complete {
+        let text = r.insights.rerun.as_ref().map_or(
+            "This was a partial crawl. Some pages were not checked, so some issues may be missing \
+             and site-wide findings were not marked fixed. See Coverage and limitations.",
+            |x| x.text.as_str(),
+        );
+        let _ = write!(
+            h,
+            "<p class=\"note small\"><strong>Partial crawl.</strong> {}</p>",
+            escape(text)
+        );
+    }
+    for c in &r.insights.caveats {
+        let _ = write!(
+            h,
+            "<div class=\"box small\"><strong>Read with care: {}</strong><br>{}</div>",
+            escape(&c.title),
+            escape(&c.text)
+        );
+    }
+}
+
+/// Practical fixes from the measurements, biggest first.
+fn fixes(h: &mut String, r: &SiteReport) {
+    let i = &r.insights;
+    if i.fixes.is_empty() && i.tool_speed.is_none() {
+        return;
+    }
+    h.push_str("<h2>Speed and crawling, biggest first</h2>");
+    if !i.fixes.is_empty() {
+        h.push_str("<p class=\"muted small\">Worked out from this check's measurements.</p><ol class=\"fixes\">");
+        for f in &i.fixes {
+            let _ = write!(
+                h,
+                "<li><strong>{}</strong><br>{}</li>",
+                escape(&f.title),
+                escape(&f.text)
+            );
+        }
+        h.push_str("</ol>");
+    }
+    if let Some(t) = &i.tool_speed {
+        let _ = write!(
+            h,
+            "<p class=\"muted small\"><strong>This check's own speed:</strong> {}</p>",
+            escape(t)
+        );
+    }
+}
 
 pub fn render(r: &SiteReport) -> String {
     let mut h = String::with_capacity(64 * 1024);
@@ -128,6 +246,7 @@ pub fn render(r: &SiteReport) -> String {
         "<p class=\"headline\">{}</p>",
         escape(&r.summary.headline)
     );
+    health(&mut h, &r.health);
 
     // Key figures
     let s = &r.summary;
@@ -155,12 +274,7 @@ pub fn render(r: &SiteReport) -> String {
             "<p class=\"muted small\">This first analysed crawl is the baseline. Later crawls can show changes for pages that are rechecked.</p>",
         );
     }
-    if r.basis.crawl.is_some() && !r.basis.complete {
-        h.push_str(
-            "<p class=\"note small\">This was a partial crawl. Some pages were not checked, so some issues may be missing \
-             and site-wide findings were not marked fixed. See Coverage and limitations.</p>",
-        );
-    }
+    caveats(&mut h, r);
 
     // Action plan
     if r.basis.crawl.is_some() {
@@ -265,6 +379,8 @@ pub fn render(r: &SiteReport) -> String {
         }
         h.push_str("</ul>");
     }
+    fixes(&mut h, r);
+
     if !r.tool_configuration.is_empty() {
         h.push_str(
             "<h2>Settings to change for the next crawl</h2><p class=\"muted small\">These are settings of this tool, not fixes to the website.</p><ul>",

@@ -26,6 +26,11 @@ return [
     // scan stops and the report covers the pages checked so far.
     'max_crawl_minutes' => (int) env('SEO_MAX_CRAWL_MINUTES', 60),
 
+    // Hours a finished check is kept. After that the check, its report and
+    // everything the engine stored for the site are deleted by
+    // `php artisan seo:prune` (hourly in the web container). 0 keeps them.
+    'keep_hours' => (int) env('SEO_KEEP_HOURS', 24),
+
     // The PDF download: times are printed in this time zone (an IANA name
     // such as Africa/Dar_es_Salaam), and the header and footer carry this
     // name, link and accent colour.

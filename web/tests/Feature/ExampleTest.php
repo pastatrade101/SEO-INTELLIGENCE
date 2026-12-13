@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Scan;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\Testing\AssertableInertia as Assert;
 use Tests\TestCase;
@@ -16,7 +17,7 @@ class ExampleTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Home')
-                ->has('recent', 0)
+                ->missing('recent')
                 ->where('limits', config('seo.page_limits'))
                 ->has('app.start'));
     }
@@ -32,5 +33,18 @@ class ExampleTest extends TestCase
     {
         $this->from('/')->post('/scans', ['url' => 'http://127.0.0.1.nip.io'])
             ->assertSessionHasErrors('url');
+    }
+
+    public function test_home_page_never_lists_other_visitors_checks(): void
+    {
+        Scan::create([
+            'url' => 'https://private-client.example/', 'host' => 'private-client.example', 'max_pages' => 100,
+            'website_id' => 'w', 'crawl_id' => 'c', 'status' => 'done', 'verdict' => 'Healthy',
+        ]);
+
+        $this->get('/')
+            ->assertOk()
+            ->assertDontSee('private-client.example')
+            ->assertInertia(fn (Assert $page) => $page->component('Home')->missing('recent'));
     }
 }

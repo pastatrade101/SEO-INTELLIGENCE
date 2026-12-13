@@ -96,7 +96,7 @@ class SeoEngine
             return $res->json() ?? [];
         }
         $message = $res->json('error.message') ?? $res->body();
-        throw new EngineException('The SEO engine answered '.$res->status().': '.$message);
+        throw new EngineException('The SEO engine answered '.$res->status().': '.$message, $res->status());
     }
 
     public function orgId(): string
@@ -192,6 +192,27 @@ class SeoEngine
     }
 
     /**
+     * The website for this host and a crawl of it. When seo:prune deleted the
+     * site's old data between the two calls, starts once more from scratch.
+     *
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>}
+     */
+    public function startCheck(string $origin, string $host, int $maxPages, ?bool $renderJavascript = null): array
+    {
+        $website = $this->websiteFor($origin, $host, $maxPages, $renderJavascript);
+        try {
+            return [$website, $this->startCrawl((string) $website['id'])];
+        } catch (EngineException $e) {
+            if ($e->getCode() !== 404) {
+                throw $e;
+            }
+        }
+        $website = $this->websiteFor($origin, $host, $maxPages, $renderJavascript);
+
+        return [$website, $this->startCrawl((string) $website['id'])];
+    }
+
+    /**
      * Starts a crawl, or returns the one already running for this website.
      *
      * @return array<string, mixed>
@@ -227,6 +248,25 @@ class SeoEngine
         ]));
 
         return $res['items'] ?? [];
+    }
+
+    /**
+     * Deletes the engine's website with everything stored for it: 'deleted',
+     * 'gone' when it was already deleted, or 'busy' while a crawl of it is
+     * still queued, running or being analysed.
+     */
+    public function deleteWebsite(string $websiteId): string
+    {
+        $res = $this->call('DELETE', '/orgs/'.$this->orgId()."/websites/$websiteId");
+        if ($res->status() === 404) {
+            return 'gone';
+        }
+        if ($res->status() === 409) {
+            return 'busy';
+        }
+        $this->ok($res);
+
+        return 'deleted';
     }
 
     public function cancelCrawl(string $crawlId): void

@@ -241,7 +241,10 @@ fn duplicate_titles_name_the_value_and_every_url() {
     assert!(urls.contains(&a.url) && urls.contains(&b.url));
     assert!(f.evidence["method"].is_string());
     assert_eq!(f.evidence["language"], "en");
-    assert_eq!(f.evidence["canonical"], a.canonical_abs.unwrap());
+    assert_eq!(
+        f.evidence["canonical"],
+        a.canonical_abs.expect("canonical resolved")
+    );
 }
 
 #[test]

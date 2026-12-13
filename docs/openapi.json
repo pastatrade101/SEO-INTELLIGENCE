@@ -3521,6 +3521,49 @@
           }
         ]
       },
+      "delete": {
+        "tags": [
+          "websites"
+        ],
+        "summary": "Deletes the website with everything stored for it: crawls, pages, page\nsnapshots, findings, link suggestions, monitors and Search Console data.\nUsed by the public SEO Check app to keep nothing a day after a check.",
+        "operationId": "delete_website",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted with everything stored for it"
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": "A crawl is queued, running or paused; stop it first"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
       "patch": {
         "tags": [
           "websites"
@@ -5186,6 +5229,8 @@
           "impact",
           "affected",
           "affected_pages",
+          "observed_latest",
+          "not_rechecked",
           "regressions",
           "example_urls",
           "confidence",
@@ -5197,7 +5242,8 @@
           "priority_label",
           "priority_reason",
           "priority_score",
-          "example_evidence"
+          "example_evidence",
+          "shared_resources"
         ],
         "properties": {
           "affected": {
@@ -5250,6 +5296,16 @@
           "impact": {
             "type": "string"
           },
+          "not_rechecked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Open occurrences last observed in an earlier crawl."
+          },
+          "observed_latest": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Open occurrences observed in the latest analysed crawl."
+          },
           "observed_once": {
             "type": "integer",
             "format": "int64",
@@ -5294,6 +5350,13 @@
           },
           "severity": {
             "type": "string"
+          },
+          "shared_resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SharedResource"
+            },
+            "description": "Shared image URLs seen in example evidence in the latest crawl."
           },
           "title": {
             "type": "string"
@@ -5431,6 +5494,43 @@
           "degraded"
         ]
       },
+      "Area": {
+        "type": "string",
+        "enum": [
+          "availability_indexing",
+          "internal_links",
+          "content",
+          "performance",
+          "other"
+        ]
+      },
+      "AreaLoss": {
+        "type": "object",
+        "required": [
+          "area",
+          "label",
+          "points",
+          "lost"
+        ],
+        "properties": {
+          "area": {
+            "$ref": "#/components/schemas/Area"
+          },
+          "label": {
+            "type": "string"
+          },
+          "lost": {
+            "type": "number",
+            "format": "double",
+            "description": "Points the area lost (0 to `points`)."
+          },
+          "points": {
+            "type": "number",
+            "format": "double",
+            "description": "The area's share of the 100 points (its cap)."
+          }
+        }
+      },
       "AuditLog": {
         "type": "object",
         "required": [
@@ -5522,6 +5622,14 @@
             }
           }
         }
+      },
+      "Band": {
+        "type": "string",
+        "enum": [
+          "strong_foundation",
+          "needs_improvement",
+          "needs_attention"
+        ]
       },
       "Basis": {
         "type": "object",
@@ -5683,6 +5791,23 @@
               "$ref": "#/components/schemas/RuleSummary"
             },
             "description": "Rules with open findings in this category, most severe first."
+          }
+        }
+      },
+      "Ceiling": {
+        "type": "object",
+        "required": [
+          "max",
+          "reason"
+        ],
+        "properties": {
+          "max": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
           }
         }
       },
@@ -6357,6 +6482,14 @@
           }
         }
       },
+      "CrawlStatus": {
+        "type": "string",
+        "enum": [
+          "complete",
+          "partial",
+          "unavailable"
+        ]
+      },
       "CreateChannel": {
         "type": "object",
         "required": [
@@ -6865,9 +6998,18 @@
           "last_seen_at",
           "detected_at",
           "regression_count",
-          "times_seen"
+          "times_seen",
+          "latest_state",
+          "last_observed_hreflang"
         ],
         "properties": {
+          "cached_http_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
           "category": {
             "type": "string"
           },
@@ -6909,9 +7051,43 @@
             ],
             "format": "uuid"
           },
+          "last_observed_canonical": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_observed_hreflang": {
+            "type": "object"
+          },
+          "last_observed_language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "last_seen_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "latest_crawl_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest crawl result for the finding's page, when reached."
+          },
+          "latest_http_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Actual final HTTP response; 304 means cached content was reused."
+          },
+          "latest_state": {
+            "type": "string",
+            "description": "Lifecycle relative to the latest analysed crawl."
           },
           "page_id": {
             "type": [
@@ -7103,6 +7279,30 @@
           },
           "open_by_severity": {
             "$ref": "#/components/schemas/SeverityTotals"
+          }
+        }
+      },
+      "Fix": {
+        "type": "object",
+        "required": [
+          "title",
+          "text"
+        ],
+        "properties": {
+          "rule_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The finding group to open for the affected pages, when there is one."
+          },
+          "text": {
+            "type": "string",
+            "description": "What was measured and what to do."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short instruction, e.g. \"Cache the pages\"."
           }
         }
       },
@@ -7302,6 +7502,148 @@
               "null"
             ],
             "format": "int64"
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": [
+          "label",
+          "crawl_status",
+          "crawl_status_label",
+          "crawl_note",
+          "pages_checked",
+          "factors",
+          "areas",
+          "not_rechecked",
+          "limitations",
+          "method",
+          "disclaimer"
+        ],
+        "properties": {
+          "areas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AreaLoss"
+            }
+          },
+          "band": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Band"
+              }
+            ]
+          },
+          "ceiling": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Ceiling",
+                "description": "Set when a ceiling lowered the score."
+              }
+            ]
+          },
+          "crawl_note": {
+            "type": "string",
+            "description": "Why the crawl is complete or partial, or why there is no score."
+          },
+          "crawl_status": {
+            "$ref": "#/components/schemas/CrawlStatus"
+          },
+          "crawl_status_label": {
+            "type": "string"
+          },
+          "disclaimer": {
+            "type": "string"
+          },
+          "factors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HealthFactor"
+            },
+            "description": "Largest factors first (at most 5)."
+          },
+          "label": {
+            "type": "string",
+            "description": "Badge text, or \"Score unavailable\"."
+          },
+          "limitations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the score cannot see in this crawl."
+          },
+          "method": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "\"How this score works\", one sentence per line."
+          },
+          "not_rechecked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Older open findings that were not rechecked; not counted."
+          },
+          "pages_checked": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "score": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "0-100; absent when there is not enough data for a meaningful score.",
+            "minimum": 0
+          }
+        }
+      },
+      "HealthFactor": {
+        "type": "object",
+        "description": "One kind of issue that lowered the score.",
+        "required": [
+          "rule_id",
+          "title",
+          "area",
+          "area_label",
+          "points",
+          "observed",
+          "shares_root_cause"
+        ],
+        "properties": {
+          "area": {
+            "$ref": "#/components/schemas/Area"
+          },
+          "area_label": {
+            "type": "string"
+          },
+          "observed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Findings of the rule observed in the latest crawl."
+          },
+          "points": {
+            "type": "number",
+            "format": "double",
+            "description": "Points this issue took off the score (its share of its area's loss)."
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "shares_root_cause": {
+            "type": "boolean",
+            "description": "Part of it is caused by another rule (counted at a lower weight)."
+          },
+          "title": {
+            "type": "string"
           }
         }
       },
@@ -7565,6 +7907,47 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "Insights": {
+        "type": "object",
+        "required": [
+          "caveats",
+          "fixes"
+        ],
+        "properties": {
+          "caveats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Note"
+            },
+            "description": "Counts that are real but inflated, with why."
+          },
+          "fixes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Fix"
+            },
+            "description": "Practical fixes, biggest first."
+          },
+          "rerun": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Rerun",
+                "description": "A new check with a bigger page limit would cover more of the site."
+              }
+            ]
+          },
+          "tool_speed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How fast and how thorough the check itself was."
           }
         }
       },
@@ -8160,6 +8543,25 @@
             "items": {
               "$ref": "#/components/schemas/MonitorStatus"
             }
+          }
+        }
+      },
+      "Note": {
+        "type": "object",
+        "required": [
+          "rule_id",
+          "title",
+          "text"
+        ],
+        "properties": {
+          "rule_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         }
       },
@@ -8924,9 +9326,18 @@
                 "last_seen_at",
                 "detected_at",
                 "regression_count",
-                "times_seen"
+                "times_seen",
+                "latest_state",
+                "last_observed_hreflang"
               ],
               "properties": {
+                "cached_http_status": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
                 "category": {
                   "type": "string"
                 },
@@ -8968,9 +9379,43 @@
                   ],
                   "format": "uuid"
                 },
+                "last_observed_canonical": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "last_observed_hreflang": {
+                  "type": "object"
+                },
+                "last_observed_language": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "last_seen_at": {
                   "type": "string",
                   "format": "date-time"
+                },
+                "latest_crawl_status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Latest crawl result for the finding's page, when reached."
+                },
+                "latest_http_status": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32",
+                  "description": "Actual final HTTP response; 304 means cached content was reused."
+                },
+                "latest_state": {
+                  "type": "string",
+                  "description": "Lifecycle relative to the latest analysed crawl."
                 },
                 "page_id": {
                   "type": [
@@ -9956,6 +10401,37 @@
           }
         }
       },
+      "Rerun": {
+        "type": "object",
+        "required": [
+          "text",
+          "suggested_max_pages"
+        ],
+        "properties": {
+          "current_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "sitemap_urls": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "suggested_max_pages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Page limit for the next check."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
       "ResolveIncident": {
         "type": "object",
         "required": [
@@ -10510,6 +10986,22 @@
           }
         }
       },
+      "SharedResource": {
+        "type": "object",
+        "required": [
+          "url",
+          "pages"
+        ],
+        "properties": {
+          "pages": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "SiteReport": {
         "type": "object",
         "required": [
@@ -10519,6 +11011,8 @@
           "website",
           "basis",
           "summary",
+          "health",
+          "insights",
           "findings",
           "action_plan",
           "action_plan_total",
@@ -10584,6 +11078,14 @@
           "generated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "health": {
+            "$ref": "#/components/schemas/Health",
+            "description": "Technical SEO Health: a 0-100 summary of the findings observed in the\nlatest crawl, its badge, crawl completeness and the main factors.\nSee [`health`] for the formula. Not a Google score."
+          },
+          "insights": {
+            "$ref": "#/components/schemas/Insights",
+            "description": "Plain-language notes: counts inflated by a partial crawl, practical\nfixes from the measurements, the check's own speed and whether a\nbigger page limit is worth a new check."
           },
           "link_structure": {
             "$ref": "#/components/schemas/LinkStructure"
@@ -10918,6 +11420,28 @@
             ],
             "format": "double",
             "description": "Average word count of the HTML pages in this crawl."
+          },
+          "heaviest_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "html_max_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Largest HTML page in this crawl (bytes, uncompressed) and its URL."
+          },
+          "html_p50_bytes": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Median HTML size of the pages in this crawl (bytes, uncompressed)."
           },
           "max_ms": {
             "type": [

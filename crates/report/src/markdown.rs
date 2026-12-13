@@ -31,6 +31,73 @@ fn url(u: &str) -> String {
     format!("`{clean}`")
 }
 
+fn health(m: &mut String, x: &crate::health::Health) {
+    let score = x
+        .score
+        .map_or_else(|| "No score".to_string(), |s| format!("{s}/100"));
+    let _ = writeln!(
+        m,
+        "## Technical SEO Health\n\n**{score} — {}**  \n{} pages checked · {}  \n_{}_\n",
+        escape(&x.label),
+        x.pages_checked,
+        escape(&x.crawl_status_label),
+        escape(&x.crawl_note)
+    );
+    if !x.factors.is_empty() {
+        m.push_str("Main factors that lowered the score:\n\n");
+        for (n, f) in x.factors.iter().take(3).enumerate() {
+            let _ = writeln!(
+                m,
+                "{}. {} – {}, {:.1} points, {} in this check (`{}`)",
+                n + 1,
+                escape(&f.title),
+                escape(&f.area_label),
+                f.points,
+                f.observed,
+                f.rule_id
+            );
+        }
+        m.push('\n');
+    }
+    if let Some(c) = &x.ceiling {
+        let _ = writeln!(m, "**Capped at {}:** {}\n", c.max, escape(&c.reason));
+    }
+    m.push_str("How this score works:\n\n");
+    for line in &x.method {
+        let _ = writeln!(m, "- {}", escape(line));
+    }
+    let _ = writeln!(m, "\n_{}_\n", escape(&x.disclaimer));
+}
+
+fn insights(m: &mut String, r: &SiteReport) {
+    if let Some(x) = &r.insights.rerun {
+        let _ = writeln!(m, "> **Partial crawl.** {}\n", escape(&x.text));
+    }
+    for c in &r.insights.caveats {
+        let _ = writeln!(
+            m,
+            "> **Read with care: {}.** {}\n",
+            escape(&c.title),
+            escape(&c.text)
+        );
+    }
+}
+
+fn fixes(m: &mut String, r: &SiteReport) {
+    let i = &r.insights;
+    if i.fixes.is_empty() && i.tool_speed.is_none() {
+        return;
+    }
+    m.push_str("## Speed and crawling, biggest first\n\n");
+    for (n, f) in i.fixes.iter().enumerate() {
+        let _ = writeln!(m, "{}. **{}** {}", n + 1, escape(&f.title), escape(&f.text));
+    }
+    if let Some(t) = &i.tool_speed {
+        let _ = writeln!(m, "\n_This check's own speed: {}_", escape(t));
+    }
+    m.push('\n');
+}
+
 pub fn render(r: &SiteReport) -> String {
     let z = &r.timezone;
     let mut m = String::new();
@@ -53,6 +120,8 @@ pub fn render(r: &SiteReport) -> String {
         let _ = writeln!(m, "| Method | {} |\n", escape(&r.method_summary()));
     }
     let _ = writeln!(m, "> {}\n", escape(&r.summary.headline));
+    health(&mut m, &r.health);
+    insights(&mut m, r);
 
     let s = &r.summary;
     let _ = writeln!(
@@ -152,6 +221,8 @@ pub fn render(r: &SiteReport) -> String {
         }
         m.push('\n');
     }
+
+    fixes(&mut m, r);
 
     if !r.tool_configuration.is_empty() {
         m.push_str("## Settings to change for the next crawl\n\n_These are settings of this tool, not fixes to the website._\n\n");

@@ -26,13 +26,13 @@ export default function Interpretation({ verdict, severityBar, share, onQuote })
                 <div className="mt-4">
                     <div className="flex h-2.5 overflow-hidden rounded-full bg-card" aria-hidden>
                         {severityBar.map((s) => (
-                            <div key={s.key} style={{ width: `${(s.n / total) * 100}%`, background: severityColor[s.key] }} />
+                            <div key={s.key} style={{ width: `${(s.n / total) * 100}%`, background: `var(--sev-${s.key}, ${severityColor[s.key]})` }} />
                         ))}
                     </div>
                     <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs">
                         {severityBar.map((s) => (
                             <li key={s.key} className="flex items-center gap-1.5">
-                                <span className="size-2 rounded-full" style={{ background: severityColor[s.key] }} aria-hidden />
+                                <span className="size-2 rounded-full" style={{ background: `var(--sev-${s.key}, ${severityColor[s.key]})` }} aria-hidden />
                                 {s.label} <b className="font-mono tabular-nums">{num(s.n)}</b>
                             </li>
                         ))}

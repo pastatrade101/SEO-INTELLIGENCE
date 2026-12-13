@@ -92,6 +92,9 @@ where
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| "Docker renderer could not be started".to_string())?;
+    // When Stop drops this future mid-render, the normal cleanup below never
+    // runs; the guard removes the container instead.
+    let mut guard = ContainerGuard(Some(name.clone()));
     let Some(mut stdin) = child.stdin.take() else {
         return Err("Renderer input unavailable".into());
     };
@@ -142,7 +145,26 @@ where
         .stderr(Stdio::null())
         .status()
         .await;
+    guard.0 = None;
     result
+}
+
+/// Removes a renderer container if its render was abandoned (the future was
+/// dropped, for example when a person stopped the crawl).
+struct ContainerGuard(Option<String>);
+
+impl Drop for ContainerGuard {
+    fn drop(&mut self) {
+        if let Some(name) = self.0.take() {
+            // Fire and forget: Drop cannot await. std::process keeps working
+            // even while the async runtime is shutting down.
+            let _ = std::process::Command::new("docker")
+                .args(["rm", "-f", &name])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
 }
 
 #[cfg(test)]

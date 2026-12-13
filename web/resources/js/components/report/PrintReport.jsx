@@ -32,9 +32,20 @@ export default function PrintReport({ scan, report, verdict, host, newer }) {
                         <div><span>Pages needing attention</span><strong>{num(report.summary?.pages_with_serious_issues)}</strong><small>With serious issues</small></div>
                         <div><span>Kinds of issue found</span><strong>{num(report.action_plan_total ?? actions.length)}</strong><small>{(report.action_plan_total ?? actions.length) > actions.length ? `Top ${num(actions.length)} shown here` : 'Ranked by the check'}</small></div>
                     </div>
+                    {report.health && (
+                        <div className="pdf-health">
+                            <div><small>TECHNICAL SEO HEALTH</small><strong>{report.health.score != null ? <>{report.health.score}<span>/100</span></> : 'No score'}</strong><em>{report.health.label}</em></div>
+                            <div>
+                                <p><b>{num(report.health.pages_checked)} pages checked · {report.health.crawl_status_label}.</b> {report.health.crawl_note}</p>
+                                {report.health.factors?.length > 0 && <p><b>Main factors:</b> {report.health.factors.slice(0, 3).map((f) => f.title).join('; ')}.</p>}
+                                <p className="pdf-health-fine">{report.health.disclaimer}</p>
+                            </div>
+                        </div>
+                    )}
                     <div className="pdf-insight"><strong>What this means</strong>{(verdict.lines ?? []).map((line) => <p key={line}>{line}</p>)}</div>
                     {newer && <p className="pdf-notice">A newer check of this site has finished. This document shows the latest available report.</p>}
-                    {report.basis && !report.basis.complete && <p className="pdf-notice">This was a partial check. Some issues may not appear; see the scope and limitations at the end.</p>}
+                    {report.basis && !report.basis.complete && <p className="pdf-notice">{report.insights?.rerun?.text ?? 'This was a partial check. Some issues may not appear; see the scope and limitations at the end.'}</p>}
+                    {(report.insights?.caveats ?? []).map((c) => <p className="pdf-notice" key={c.rule_id}><b>Read with care: {c.title}.</b> {c.text}</p>)}
                 </section>
 
                 <section className="pdf-section pdf-actions">
@@ -48,10 +59,19 @@ export default function PrintReport({ scan, report, verdict, host, newer }) {
                     ))}
                 </section>
 
+                {(report.insights?.fixes ?? []).length > 0 && (
+                    <section className="pdf-section pdf-fixes">
+                        <div className="pdf-section-heading"><div><span>SPEED AND CRAWLING</span><h2>Practical fixes, biggest first</h2></div><p>Worked out from this check’s measurements.</p></div>
+                        <ol>{report.insights.fixes.map((f) => <li key={f.title}><b>{f.title}</b><p>{f.text}</p></li>)}</ol>
+                        {report.insights.tool_speed && <p className="pdf-health-fine">This check’s own speed: {report.insights.tool_speed}</p>}
+                    </section>
+                )}
+
                 <section className="pdf-section pdf-method">
                     <div className="pdf-section-heading"><div><span>03 / ABOUT THIS CHECK</span><h2>Scope &amp; limitations</h2></div></div>
                     <p>{report.basis?.statement || 'This report is based on the pages observed during the check.'}</p>
                     {limitations.length > 0 && <ul>{limitations.map((item, i) => <li key={i}>{item}</li>)}</ul>}
+                    {report.health?.method?.length > 0 && <><p><b>How the Technical SEO Health score works</b></p><ul>{report.health.method.map((line) => <li key={line}>{line}</li>)}</ul></>}
                     <p>Results describe what the check observed; they are not a guarantee of search rankings or traffic. Review inferred findings before acting.</p>
                 </section>
                 <section className="pdf-contact"><div><span>NEED A HAND?</span><h2>Let’s make your next move count.</h2><p>Discuss the findings and get help planning the work.</p></div><a href="https://pastatrade101.com">pastatrade101.com ↗</a></section>

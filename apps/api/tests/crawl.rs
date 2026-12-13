@@ -1395,3 +1395,212 @@ async fn a_site_full_of_503s_is_crawled_quickly_and_reported_honestly() {
     assert_eq!(with(200), HEALTHY_PAGES + 1, "{pages:#?}");
     assert_eq!(stats["parallel_requests"], json!(8), "{c}");
 }
+
+// ---- Fifth fixture: every page but the home page hangs far longer than the
+// page timeout (test fixture content).
+
+const HANGING_PAGES: usize = 6;
+
+async fn start_hanging_site() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let links: String = (1..=HANGING_PAGES)
+        .map(|i| format!(" <a href=\"/hut{i}\">Hut {i}</a>"))
+        .collect();
+    let home_html = html(
+        "Mountain huts | Fixture",
+        "Opening times of the mountain huts, one page per hut.",
+        "Mountain huts",
+        &format!("{FILLER}{links}"),
+    );
+    let app = Router::new()
+        .route("/", get(move || async move { page(home_html) }))
+        .route(
+            "/{name}",
+            get(|| async {
+                // Only a real stop can end the crawl before this answers.
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                page(html("Hut | Fixture", "A mountain hut.", "Hut", FILLER))
+            }),
+        )
+        .route("/robots.txt", get(|| async { "User-agent: *\n" }))
+        .route(
+            "/sitemap.xml",
+            get(|| async { StatusCode::NOT_FOUND.into_response() }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+#[tokio::test]
+async fn stop_ends_a_crawl_at_once_while_pages_hang() {
+    let app = TestApp::new().await;
+    let addr = start_hanging_site().await;
+    let org = app.org("stop-org").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let w = Arc::new(worker(&app));
+
+    let (s, c) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/crawls"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{c}");
+    let id = c["id"].as_str().unwrap().to_string();
+    let runner = {
+        let w = w.clone();
+        tokio::spawn(async move { w.run_once(4).await })
+    };
+    let get_crawl = || async {
+        app.call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/crawls/{id}"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await
+        .1
+    };
+    let mut running = false;
+    for _ in 0..200 {
+        if get_crawl().await["status"] == "running" {
+            running = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(running, "the crawl never started");
+    // Let the hanging pages get in flight.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let (s, b) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/crawls/{id}/cancel"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let asked = std::time::Instant::now();
+    // Without a forced stop the crawl waits out the 20 s page timeout (and
+    // retries) for every hanging page.
+    tokio::time::timeout(Duration::from_secs(10), runner)
+        .await
+        .expect("the crawl kept running after Stop")
+        .unwrap()
+        .unwrap();
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "Stop took {:?}",
+        asked.elapsed()
+    );
+    let c = get_crawl().await;
+    assert_eq!(c["status"], "cancelled", "{c}");
+    assert_eq!(c["stop_reason"], "cancelled", "{c}");
+}
+
+// ---- Deleting a website (the public SEO Check app keeps nothing a day
+// after a check).
+
+/// Rows in each table that holds crawl data. Each test has its own database,
+/// so whole-table counts are this test's rows.
+async fn stored_rows(app: &TestApp) -> Vec<(&'static str, i64)> {
+    let mut out = Vec::new();
+    for table in [
+        "websites",
+        "environments",
+        "crawls",
+        "crawl_pages",
+        "crawl_links",
+        "crawl_resources",
+        "pages",
+        "page_snapshots",
+        "findings",
+        "finding_events",
+    ] {
+        let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&app.db.worker)
+            .await
+            .unwrap();
+        out.push((table, n));
+    }
+    out
+}
+
+#[tokio::test]
+async fn deleting_a_website_removes_everything_stored_for_it() {
+    let app = TestApp::new().await;
+    let fx = Arc::new(Fixture::default());
+    let addr = start_fixture(fx).await;
+    let org = app.org("delete-org").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let w = worker(&app);
+    crawl(&app, &w, org, website).await;
+    let other_org = app.org("other-org").await;
+
+    let before = stored_rows(&app).await;
+    for (table, n) in &before {
+        if *table != "crawl_resources" {
+            assert!(*n > 0, "{table} has no rows before the delete: {before:?}");
+        }
+    }
+
+    // Refused while a crawl is waiting to run.
+    let (s, c) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/crawls"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{c}");
+    let path = format!("/api/v1/orgs/{org}/websites/{website}");
+    let (s, b) = app
+        .call("DELETE", &path, Some(&app.admin_token), None)
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert!(b.to_string().contains("stop it first"), "{b}");
+    let (s, b) = app
+        .call(
+            "POST",
+            &format!(
+                "/api/v1/orgs/{org}/crawls/{}/cancel",
+                c["id"].as_str().unwrap()
+            ),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    w.run_once(4).await.unwrap();
+
+    // Another organization cannot see or delete it.
+    let (s, _) = app
+        .call(
+            "DELETE",
+            &format!("/api/v1/orgs/{other_org}/websites/{website}"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, b) = app
+        .call("DELETE", &path, Some(&app.admin_token), None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let after = stored_rows(&app).await;
+    assert!(after.iter().all(|(_, n)| *n == 0), "rows left: {after:?}");
+
+    let (s, _) = app.call("GET", &path, Some(&app.admin_token), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = app
+        .call("DELETE", &path, Some(&app.admin_token), None)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}

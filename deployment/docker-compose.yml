@@ -98,7 +98,8 @@ services:
   # The SEO Check web app (web/, Laravel on FrankenPHP). It reads web/.env as environment
   # variables; the values below override it for production. Its own data (the scans list,
   # sessions, cache) is SQLite in the web_storage volume. It forwards /api/* and /health/*
-  # to the engine, so the public host serves both.
+  # to the engine, so the public host serves both. Every hour it deletes checks that
+  # finished more than SEO_KEEP_HOURS ago (default 24), with the engine data for their sites.
   seo-web:
     image: seo-intelligence-web:${SEO_IMAGE_TAG:-local}
     build:

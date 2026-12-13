@@ -93,6 +93,7 @@ fn conflict_message(constraint: &str) -> String {
         "website_domains_website_id_hostname_key" => {
             "this hostname is already attached to the website"
         }
+        "website_has_active_crawl" => "the website has a crawl in progress; stop it first",
         c if c.ends_with("_name_key") => "a resource with this name already exists",
         _ => "the resource already exists",
     }

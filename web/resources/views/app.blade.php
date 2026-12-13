@@ -11,6 +11,7 @@
         try {
             const preference = localStorage.getItem('seo-check-theme');
             document.documentElement.dataset.theme = preference === 'dark' || (preference !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+            if (localStorage.getItem('seo-check-sidebar') === 'collapsed') document.documentElement.dataset.sidebar = 'collapsed';
         } catch {
             document.documentElement.dataset.theme = 'light';
         }

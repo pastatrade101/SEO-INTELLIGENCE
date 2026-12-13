@@ -153,4 +153,42 @@ class ResultsPageTest extends TestCase
 
         $this->get(route('scans.show', $scan))->assertRedirect(route('scans.results', $scan));
     }
+
+    public function test_results_page_passes_health_and_offers_a_bigger_check(): void
+    {
+        $report = json_decode(file_get_contents(base_path('tests/Fixtures/report.json')), true);
+        $report['health'] = [
+            'score' => 72, 'band' => 'needs_improvement', 'label' => 'Needs improvement',
+            'crawl_status' => 'partial', 'crawl_status_label' => 'Partial crawl',
+            'crawl_note' => 'Stopped at the 100-page limit; about 544 of the 644 pages in the sitemap were not checked, so their problems are not counted.',
+            'pages_checked' => 100, 'factors' => [], 'areas' => [], 'ceiling' => null, 'not_rechecked' => 0,
+            'limitations' => [], 'method' => ['The score starts at 100.'], 'disclaimer' => 'Technical SEO Health is not a Google score.',
+        ];
+        $report['insights'] = ['caveats' => [], 'fixes' => [], 'tool_speed' => null, 'rerun' => [
+            'text' => 'Check again with a 1,000-page limit.', 'current_limit' => 100, 'sitemap_urls' => 644, 'suggested_max_pages' => 1000,
+        ]];
+        Http::fake([
+            'engine.test/api/v1/auth/login' => Http::response(['token' => 't']),
+            'engine.test/api/v1/orgs/org-1/websites/*/report/full' => Http::response($report),
+        ]);
+        $scan = $this->scan();
+
+        $this->get(route('scans.results', $scan))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Results')
+                ->where('report.health.score', 72)
+                ->where('report.health.label', 'Needs improvement')
+                ->where('report.health.crawl_status_label', 'Partial crawl')
+                // Smallest configured limit that reaches the suggestion.
+                ->where('again_limit', 2000));
+    }
+
+    public function test_no_bigger_check_is_offered_for_a_complete_crawl(): void
+    {
+        $this->fakeEngine();
+        $this->get(route('scans.results', $this->scan()))
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page->where('again_limit', null));
+    }
 }

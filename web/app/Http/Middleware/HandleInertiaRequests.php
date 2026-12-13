@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\QuoteMailer;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
 
@@ -26,14 +27,17 @@ class HandleInertiaRequests extends Middleware
                 'home' => route('home'),
                 'start' => route('scans.start'),
                 'debug' => (bool) config('app.debug'),
+                // Checks are deleted this many hours after they finish (0: kept).
+                'keep_hours' => (int) config('seo.keep_hours'),
             ],
             'contact' => self::contact(),
             'quote' => [
-                'email_ready' => app(\App\Services\QuoteMailer::class)->configured(),
+                'email_ready' => app(QuoteMailer::class)->configured(),
                 'reply_time' => (string) config('seo.quote.reply_time'),
             ],
             'flash' => [
                 'quote_sent' => fn () => $request->session()->get('quote_sent'),
+                'expired' => fn () => $request->session()->get('expired'),
             ],
         ];
     }

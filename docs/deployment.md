@@ -18,6 +18,8 @@ docker compose -f deployment/docker-compose.yml --env-file deployment/.env run -
 ```
 After that, the bootstrap command refuses to run again. Add further users through `POST /api/v1/admin/users`.
 
+Latest release hand-over (what changed, steps, checks, rollback): [deploy-2026-12-13.md](deploy-2026-12-13.md).
+
 ## The SEO Check web app (`seo-web`)
 The compose file also builds and runs the Laravel app in `web/` (`deployment/docker/web.Dockerfile`: FrankenPHP,
 PHP 8.4, as www-data on port 8080). It serves the public host and forwards `/api/*` and `/health/*` to the engine,
@@ -31,6 +33,13 @@ so the engine itself is never published.
 - **Engine account:** `SEO_API_EMAIL` / `SEO_API_PASSWORD` must be an engine user (the bootstrap administrator
   works), and that user's organization needs one active project: the app adds every checked website to it.
 - **Start-up:** each start runs `php artisan migrate --force` and `php artisan optimize`, then FrankenPHP.
+- **Nothing kept for long:** the app is public, so it deletes each check `SEO_KEEP_HOURS` after it finished
+  (default 24; `0` keeps everything). A shell loop in the entrypoint runs `php artisan seo:prune` at start and then
+  hourly. It deletes the `scans` rows and, through `DELETE /api/v1/orgs/{org}/websites/{id}`, the engine website
+  with its crawls, pages, snapshots and findings, once every check of that site is past the keep time. A site
+  with a crawl still running is skipped and tried again the next hour. Quote requests are kept (their link to
+  the check is cleared): they are leads the visitor chose to send. Old report links go to the start page with
+  a "That report has been deleted" note; the visitor's recent list lives only in their browser.
 
 ## Behind a shared Caddy (the Makutano server)
 On a host that already runs Caddy on ports 80/443, add `deployment/docker-compose.shared-caddy.yml`. It leaves the

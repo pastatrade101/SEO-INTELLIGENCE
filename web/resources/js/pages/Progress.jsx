@@ -5,6 +5,7 @@ import Layout from '@/components/Layout';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { dateTime, num } from '@/lib/format';
+import { rememberCheck } from '@/lib/recentChecks';
 import { cn } from '@/lib/utils';
 
 const INSIGHTS = [
@@ -31,13 +32,21 @@ function StepMark({ state }) {
 }
 
 export default function Progress({ scan, steps, poll }) {
-    const { app } = usePage().props;
+    const { app, errors } = usePage().props;
     const [status, setStatus] = useState(null);
+    const [stopping, setStopping] = useState(false);
     const [shown, setShown] = useState(0);
     const [lost, setLost] = useState(null);
     const [insightIndex, setInsightIndex] = useState(0);
     const seen = useRef(new Set());
     const timer = useRef(null);
+
+    useEffect(() => {
+        rememberCheck({ id: scan.id, host: scan.host, url: scan.links.show, created_at: scan.created_at, status: scan.status });
+    }, [scan.id]);
+    useEffect(() => {
+        if (status?.state && status.state !== 'running') rememberCheck({ id: scan.id, status: status.state });
+    }, [scan.id, status?.state]);
 
     useEffect(() => {
         const interval = setInterval(() => setInsightIndex((index) => (index + 1) % INSIGHTS.length), 9000);
@@ -86,6 +95,17 @@ export default function Progress({ scan, steps, poll }) {
             document.removeEventListener('visibilitychange', onVisible);
         };
     }, [scan.links.status, poll]);
+
+    // Stop is final: the page shows the check as stopped at once, without
+    // waiting for the next status poll (the server marks it stopped too).
+    const stop = () => {
+        setStopping(true);
+        router.post(scan.links.cancel, {}, {
+            preserveScroll: true,
+            onSuccess: () => setStatus((prev) => ({ ...(prev ?? {}), state: 'cancelled', headline: 'The check was stopped.', checking_now: [], error: null })),
+            onFinish: () => setStopping(false),
+        });
+    };
 
     const state = status?.state ?? 'running';
     const running = state === 'running' || state === 'paused';
@@ -141,6 +161,11 @@ export default function Progress({ scan, steps, poll }) {
                             })}
                         </ol>
 
+                        {errors?.cancel && (
+                            <div role="alert" className="mt-6 rounded-md border border-flag-high/30 bg-flag-high-bg p-3 text-sm text-flag-high">
+                                The check could not be stopped: {errors.cancel}
+                            </div>
+                        )}
                         {(lost || (stopped && status?.error)) && (
                             <div role="alert" className="mt-6 rounded-md border border-flag-high/30 bg-flag-high-bg p-3 text-sm text-flag-high">
                                 {lost ?? status.error}
@@ -149,7 +174,7 @@ export default function Progress({ scan, steps, poll }) {
 
                         <div className="mt-6 flex flex-wrap gap-2 no-print">
                             {running && (
-                                <Button variant="outline" size="sm" onClick={() => router.post(scan.links.cancel)}>Stop the check</Button>
+                                <Button variant="outline" size="sm" onClick={stop} disabled={stopping} aria-busy={stopping}>{stopping ? 'Stopping…' : 'Stop the check'}</Button>
                             )}
                             {stopped && (
                                 <>

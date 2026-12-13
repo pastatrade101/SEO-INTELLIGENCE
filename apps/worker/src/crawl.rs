@@ -307,12 +307,35 @@ pub async fn load_dataset(conn: &mut PgConnection, crawl: &Crawl) -> Result<Data
     })
 }
 
+/// A person pressed Stop while the crawl was being analysed: end it as
+/// cancelled. Called only before anything is stored, so a stopped crawl never
+/// leaves half-written findings behind.
+async fn stopped_during_analysis(
+    conn: &mut PgConnection,
+    crawl_id: Uuid,
+) -> Result<bool, JobError> {
+    let flags = store::control_flags(conn, crawl_id).await.map_err(db_err)?;
+    if flags.cancel {
+        store::finish(conn, crawl_id, "cancelled", Some("cancelled"), None)
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(flags.cancel)
+}
+
 pub async fn analyse_crawl(
     conn: &mut PgConnection,
     deps: &Deps,
     crawl: &Crawl,
 ) -> Result<Value, JobError> {
+    let cancelled = || json!({"cancelled": true});
+    if stopped_during_analysis(conn, crawl.id).await? {
+        return Ok(cancelled());
+    }
     let ds = load_dataset(conn, crawl).await?;
+    if stopped_during_analysis(conn, crawl.id).await? {
+        return Ok(cancelled());
+    }
     // CPU-bound: keep it off the async executor threads.
     let result = tokio::task::spawn_blocking(move || {
         let r = seo_audit::audit(&ds);
@@ -321,6 +344,9 @@ pub async fn analyse_crawl(
     .await
     .map_err(|e| JobError::Retryable(format!("audit task failed: {e}")))?;
     let (ds, result) = result;
+    if stopped_during_analysis(conn, crawl.id).await? {
+        return Ok(cancelled());
+    }
 
     let graph: Vec<(Uuid, i32, f64)> = result
         .graph

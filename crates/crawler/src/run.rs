@@ -162,6 +162,16 @@ const RESOURCE_PAGE: i64 = 500;
 const RESOURCE_DELAY: Duration = Duration::from_millis(100);
 /// How often a running crawl reads its pause/cancel flags.
 const CONTROL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How the outbound link and image checks ended.
+enum ResourceEnd {
+    /// Every check ran (or the worker is shutting down).
+    Done,
+    /// The time budget ran out first.
+    TimeBudget,
+    /// A person pressed Stop.
+    Cancelled,
+}
 /// How often a running crawl saves its stats for the progress view.
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -336,7 +346,12 @@ pub async fn run_crawl(
             let mut conn = run_ref.conn().await?;
             let flags = store::control_flags(&mut conn, crawl_id).await?;
             if flags.cancel {
+                // A person pressed Stop: end now. Pages in flight are dropped
+                // mid-request instead of waiting out slow answers, retries and
+                // back-off (that took minutes on slow sites). Their rows stay
+                // `fetching`; a cancelled crawl is final and never resumes.
                 stop = Some(Stop::Cancelled);
+                break;
             } else if flags.pause {
                 stop = Some(Stop::PauseRequested);
             } else if since_stop_check.elapsed() > Duration::from_secs(15) {
@@ -405,8 +420,17 @@ pub async fn run_crawl(
     run.save_stats(&mut stats).await?;
 
     let resource_deadline = deadline.max(Instant::now() + RESOURCE_GRACE);
-    if !run.check_resources(cancel, resource_deadline).await? {
-        stats["resource_checks_stopped"] = json!("time_budget");
+    match run.check_resources(cancel, resource_deadline).await? {
+        ResourceEnd::Done => {}
+        ResourceEnd::TimeBudget => {
+            stats["resource_checks_stopped"] = json!("time_budget");
+        }
+        ResourceEnd::Cancelled => {
+            run.save_stats(&mut stats).await?;
+            let mut conn = run.conn().await?;
+            store::finish(&mut conn, crawl_id, "cancelled", Some("cancelled"), None).await?;
+            return Ok(RunOutcome::Cancelled);
+        }
     }
 
     let mut conn = run.conn().await?;
@@ -1723,37 +1747,62 @@ impl Run {
     /// `RESOURCE_CONCURRENCY` at a time as one continuous stream per round.
     /// Status checks of images and links. Returns false when it stopped at
     /// `deadline` with checks left.
+    /// Checks outbound links and images. A person's Stop is read every
+    /// [`CONTROL_INTERVAL`] here too (it used to be ignored until the whole
+    /// phase ended), and checks still in flight are dropped at once.
     async fn check_resources(
         &self,
         cancel: &CancellationToken,
         deadline: Instant,
-    ) -> Result<bool, CrawlError> {
+    ) -> Result<ResourceEnd, CrawlError> {
+        let mut last_control = Instant::now();
         loop {
             if cancel.is_cancelled() {
-                return Ok(true);
+                return Ok(ResourceEnd::Done);
             }
             if Instant::now() >= deadline {
-                return Ok(false);
+                return Ok(ResourceEnd::TimeBudget);
+            }
+            if self.stop_requested().await? {
+                return Ok(ResourceEnd::Cancelled);
             }
             let mut conn = self.conn().await?;
             let items = store::unchecked_resources(&mut conn, self.crawl.id, RESOURCE_PAGE).await?;
             drop(conn);
             if items.is_empty() {
-                return Ok(true);
+                return Ok(ResourceEnd::Done);
             }
             let mut checks = futures::stream::iter(items)
                 .map(|r| self.check_resource(r))
                 .buffer_unordered(RESOURCE_CONCURRENCY);
-            while let Some(done) = checks.next().await {
-                done?;
+            loop {
+                // Wake when a check finishes, or after CONTROL_INTERVAL to read
+                // the Stop flag while every check in flight is still slow.
+                match tokio::time::timeout(CONTROL_INTERVAL, checks.next()).await {
+                    Ok(Some(done)) => done?,
+                    Ok(None) => break,
+                    Err(_) => {}
+                }
                 if cancel.is_cancelled() {
-                    return Ok(true);
+                    return Ok(ResourceEnd::Done);
                 }
                 if Instant::now() >= deadline {
-                    return Ok(false);
+                    return Ok(ResourceEnd::TimeBudget);
+                }
+                if last_control.elapsed() >= CONTROL_INTERVAL {
+                    last_control = Instant::now();
+                    if self.stop_requested().await? {
+                        return Ok(ResourceEnd::Cancelled);
+                    }
                 }
             }
         }
+    }
+
+    /// Whether a person asked to stop this crawl.
+    async fn stop_requested(&self) -> Result<bool, CrawlError> {
+        let mut conn = self.conn().await?;
+        Ok(store::control_flags(&mut conn, self.crawl.id).await?.cancel)
     }
 
     async fn check_resource(&self, r: store::ResourceItem) -> Result<(), CrawlError> {

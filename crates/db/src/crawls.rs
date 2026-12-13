@@ -160,6 +160,11 @@ pub async fn request_cancel(tx: &mut TenantTx, id: Uuid) -> DbResult<ControlOutc
     let current = get_crawl(tx, id).await?;
     let sql = match current.status.as_str() {
         "running" => "UPDATE crawls SET cancel_requested = true WHERE id = $1",
+        // Fetching is over but the worker is still analysing: the worker reads
+        // this flag before it stores anything and ends the crawl as cancelled.
+        "completed" if current.analysis.is_none() => {
+            "UPDATE crawls SET cancel_requested = true WHERE id = $1"
+        }
         "queued" | "paused" => {
             "UPDATE crawls SET status = 'cancelled', stop_reason = 'cancelled', finished_at = now() WHERE id = $1"
         }
@@ -257,7 +262,9 @@ pub async fn finish(
 }
 
 pub async fn set_analysis(conn: &mut PgConnection, id: Uuid, analysis: &Value) -> DbResult<()> {
-    sqlx::query("UPDATE crawls SET analysis = $2 WHERE id = $1")
+    // A Stop that came after the worker's last check is too late: the crawl
+    // finished, so the flag is cleared with the analysis.
+    sqlx::query("UPDATE crawls SET analysis = $2, cancel_requested = false WHERE id = $1")
         .bind(id)
         .bind(analysis)
         .execute(conn)

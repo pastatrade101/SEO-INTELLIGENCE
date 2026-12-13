@@ -172,6 +172,9 @@ fn parts(crawl: Option<Crawl>, plan: Vec<ActionItem>, history: usize) -> Parts {
                 p90_ms: Some(2900.0),
                 max_ms: Some(11000),
                 avg_words: Some(530.0),
+                html_p50_bytes: Some(180_000.0),
+                html_max_bytes: Some(640_000),
+                heaviest_url: Some("https://example.com/tours".into()),
             },
         }),
         changes: if history > 1 {
@@ -552,4 +555,172 @@ fn branded_pdf_keeps_the_layout() {
     assert!(text.contains("(Pastory Joseph)"));
     assert!(text.contains("/URI (https://pastatrade101.com)"));
     assert!(!text.contains("127.0.0.1"));
+}
+
+/// A partial crawl like a real slow multilingual site: stopped at the page
+/// limit with a much larger sitemap, slow answers, throttling, heavy HTML,
+/// duplicate titles between language versions and orphan counts inflated by
+/// the partial crawl.
+fn partial_site_report() -> SiteReport {
+    let mut c = crawl(
+        Some("page_budget"),
+        json!({
+            "sitemaps": [{"url": "https://www.adventures.example/sitemap.xml", "urls": 1044}],
+            "throttled_responses": 38,
+            "render_attempted": 0
+        }),
+    );
+    c.config = json!({"max_pages": 500});
+    c.pages_crawled = 500;
+    c.pages_failed = 0;
+    c.pages_not_modified = 406;
+    let heuristic = |mut i: ActionItem| {
+        i.classification = "heuristic".into();
+        i
+    };
+    let best = |mut i: ActionItem| {
+        i.classification = "best_practice".into();
+        i
+    };
+    let mut titles = best(item(
+        "title.duplicate",
+        "Duplicate titles",
+        "content",
+        "medium",
+        0.8,
+        223,
+        223,
+        "low",
+        urls(3, "sw"),
+    ));
+    titles.example_evidence = json!([{"url": "https://www.adventures.example/sw/x", "evidence": {
+        "hreflang": [{"lang": "en", "href": "https://www.adventures.example/x"}, {"lang": "sw", "href": "https://www.adventures.example/sw/x"}]
+    }}]);
+    let mut orphans = heuristic(item(
+        "links.orphan",
+        "No incoming links found within crawled pages",
+        "links",
+        "medium",
+        0.5,
+        358,
+        358,
+        "medium",
+        urls(3, "de"),
+    ));
+    orphans.not_rechecked = 202;
+    let plan = vec![
+        titles,
+        orphans,
+        best(item(
+            "images.missing_dimensions",
+            "Images to check for reserved space",
+            "performance",
+            "low",
+            0.6,
+            499,
+            499,
+            "low",
+            urls(3, "img"),
+        )),
+        heuristic(item(
+            "performance.slow_server_response",
+            "Slow server response time",
+            "performance",
+            "low",
+            0.6,
+            37,
+            37,
+            "medium",
+            urls(3, "es"),
+        )),
+        heuristic(item(
+            "http.rate_limit_recovered",
+            "Crawler rate-limited, then recovered",
+            "crawl_access",
+            "low",
+            0.9,
+            38,
+            38,
+            "low",
+            urls(3, "de"),
+        )),
+    ];
+    let mut p = parts(Some(c), plan, 2);
+    p.pages_checked = 500;
+    if let Some(cov) = p.coverage.as_mut() {
+        cov.counts.html_ok = 499;
+        cov.counts.not_modified = 406;
+        cov.timing = Timing {
+            samples: 93,
+            p50_ms: Some(2322.0),
+            p90_ms: Some(6420.0),
+            max_ms: Some(12549),
+            avg_words: Some(1094.0),
+            html_p50_bytes: Some(240_000.0),
+            html_max_bytes: Some(617_000),
+            heaviest_url: Some("https://www.adventures.example/tours".into()),
+        };
+    }
+    assemble(p)
+}
+
+#[test]
+fn partial_crawl_explains_the_score_counts_and_next_steps() {
+    let r = partial_site_report();
+    let h = &r.health;
+    assert_eq!(h.crawl_status_label, "Partial crawl");
+    assert!(h.crawl_note.contains("500-page limit"), "{}", h.crawl_note);
+    assert!(h.crawl_note.contains("1,044"), "{}", h.crawl_note);
+    let score = h.score.unwrap();
+    assert!((50..=100).contains(&score), "{score}");
+    assert_eq!(h.not_rechecked, 202);
+    assert!(h.factors.len() >= 3, "{:?}", h.factors);
+
+    let i = &r.insights;
+    assert_eq!(i.caveats.len(), 1, "{:?}", i.caveats);
+    assert!(i.caveats[0].text.contains("likely inflated"));
+    assert!(i.caveats[0].text.contains("1,044"));
+    let titles: Vec<&str> = i.fixes.iter().map(|f| f.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Cache the pages so the server answers faster",
+            "Cut the data each page carries",
+            "Give images a width and height",
+            "Give each language version its own title",
+            "Loosen the rate limit for search engine crawlers",
+        ]
+    );
+    assert!(i.fixes[0].text.contains("2.3 s"), "{}", i.fixes[0].text);
+    assert!(
+        i.fixes[1].text.contains("617 KB (/tours)"),
+        "{}",
+        i.fixes[1].text
+    );
+    let speed = i.tool_speed.as_deref().unwrap();
+    assert!(speed.contains("406 pages had not changed"), "{speed}");
+    assert!(speed.contains("93 pages downloaded in full"), "{speed}");
+    let rerun = i.rerun.as_ref().unwrap();
+    assert_eq!(rerun.suggested_max_pages, 1500);
+    assert!(
+        rerun.text.contains("about 544 were not checked"),
+        "{}",
+        rerun.text
+    );
+
+    let (pdf, _) = render("partial", &r);
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("TECHNICAL SEO HEALTH"));
+    assert!(text.contains("PRACTICAL FIXES"));
+}
+
+#[test]
+fn missing_or_failed_crawls_get_no_score() {
+    // No crawl at all.
+    let r = assemble(parts(None, vec![], 0));
+    assert_eq!(r.health.score, None);
+    assert_eq!(r.health.label, "Score unavailable");
+    assert!(r.insights.is_empty());
+    let (pdf, _) = render("unavailable", &r);
+    assert!(String::from_utf8_lossy(&pdf).contains("No score"));
 }

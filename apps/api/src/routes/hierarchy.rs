@@ -27,7 +27,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_projects, create_project))
         .routes(routes!(get_project, update_project))
         .routes(routes!(list_websites, create_website))
-        .routes(routes!(get_website, update_website))
+        .routes(routes!(get_website, update_website, delete_website))
         .routes(routes!(list_domains, add_domain))
         .routes(routes!(remove_domain))
         .routes(routes!(list_environments, create_environment))
@@ -771,6 +771,38 @@ async fn update_website(
     .await?;
     tx.commit().await?;
     Ok(Json(w))
+}
+
+/// Deletes the website with everything stored for it: crawls, pages, page
+/// snapshots, findings, link suggestions, monitors and Search Console data.
+/// Used by the public SEO Check app to keep nothing a day after a check.
+#[utoipa::path(delete, path = "/api/v1/orgs/{org_id}/websites/{website_id}", tag = "websites", security(("session" = [])),
+    params(("org_id" = Uuid, Path), ("website_id" = Uuid, Path)),
+    responses((status = 204, description = "Deleted with everything stored for it"), (status = 404),
+        (status = 409, description = "A crawl is queued, running or paused; stop it first")))]
+async fn delete_website(
+    State(s): State<AppState>,
+    Org(a): Org,
+    ReqId(rid): ReqId,
+    path: Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    let Path((_, id)) = path;
+    a.require(Permission::ProjectsManage)?;
+    let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
+    h::delete_website(&mut tx, id).await?;
+    audit(
+        tx.conn(),
+        Some(a.org_id),
+        Actor::User(a.user_id),
+        "website.deleted",
+        Some("website"),
+        Some(id),
+        json!({}),
+        &rid,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ----------------------------------------------------------------- domains

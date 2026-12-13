@@ -93,6 +93,27 @@ class ScanProgress
         ];
     }
 
+    /**
+     * The progress of a check the visitor stopped: final, whatever the engine
+     * still reports for the second it needs to drop the work in flight.
+     *
+     * @param  array<string, mixed>  $progress
+     * @return array<string, mixed>
+     */
+    public static function stopped(array $progress): array
+    {
+        $progress['state'] = 'cancelled';
+        $progress['headline'] = self::headline('cancelled', 0, 0, 0, '');
+        $progress['checking_now'] = [];
+        $progress['error'] = null;
+        $progress['steps'] = array_map(
+            fn (array $s) => $s['state'] === 'current' ? ['state' => 'todo'] + $s : $s,
+            $progress['steps']
+        );
+
+        return $progress;
+    }
+
     private static function headline(string $state, int $step, int $handled, int $found, string $host): string
     {
         return match ($state) {

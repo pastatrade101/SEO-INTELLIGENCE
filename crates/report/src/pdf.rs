@@ -1433,9 +1433,154 @@ fn action_card(n: usize, i: &ActionItem, examples: usize, evidence_lines: usize)
     }
 }
 
+/// Vertical space inside a card, as an empty line of the given height.
+fn gap(height: f32) -> Line {
+    Line {
+        runs: vec![run("", BODY.size(height / 1.38))],
+    }
+}
+
+/// Text and fill colours of a Technical SEO Health band. The band is always
+/// written out as well, never shown by colour alone.
+fn band_colors(band: Option<crate::health::Band>) -> (Rgb, Rgb) {
+    use crate::health::Band;
+    match band {
+        Some(Band::StrongFoundation) => (hex(0x0d5c3f), hex(0xe2f2ea)),
+        Some(Band::NeedsImprovement) => (hex(0x8a5a00), hex(0xfbf1d3)),
+        Some(Band::NeedsAttention) => (hex(0xa4210f), hex(0xfbe9e6)),
+        None => (hex(0x4a5561), hex(0xeceef0)),
+    }
+}
+
+/// The Technical SEO Health card: score, band, pages and crawl status with
+/// its limitation, the main factors and a one-line method.
+fn health_blocks(h: &crate::health::Health) -> Vec<Block> {
+    let (fg, bg) = band_colors(h.band);
+    let inner = card_inner();
+    let mut lines = wrap(
+        &[run(
+            "TECHNICAL SEO HEALTH",
+            BODY.size(8.0).bold().color(MUTED),
+        )],
+        inner,
+    );
+    let mut head = Vec::new();
+    match h.score {
+        Some(score) => {
+            head.push(run(format!("{score}"), BODY.size(26.0).bold().color(fg)));
+            head.push(run("/100   ", BODY.size(12.0).bold().color(MUTED)));
+        }
+        None => head.push(run("No score   ", BODY.size(18.0).bold().color(fg))),
+    }
+    head.push(Run {
+        text: h.label.to_ascii_uppercase(),
+        style: Style {
+            bold: true,
+            size: 8.0,
+            color: fg,
+            badge: Some(bg),
+        },
+        link: None,
+    });
+    lines.extend(wrap(&head, inner));
+    lines.push(gap(4.0));
+    lines.extend(wrap(
+        &[run(
+            format!(
+                "{} checked  ·  {}",
+                plural(h.pages_checked, "page", "pages"),
+                h.crawl_status_label
+            ),
+            BODY.size(10.0).bold(),
+        )],
+        inner,
+    ));
+    lines.extend(wrap(
+        &[run(h.crawl_note.as_str(), DETAIL.color(MUTED))],
+        inner,
+    ));
+    if !h.factors.is_empty() {
+        lines.push(gap(8.0));
+        lines.extend(wrap(
+            &[run("Main factors that lowered the score", BODY.bold())],
+            inner,
+        ));
+        for (n, f) in h.factors.iter().take(3).enumerate() {
+            lines.extend(wrap(
+                &[
+                    run(format!("{}. {} ", n + 1, f.title), BODY),
+                    run(
+                        format!(
+                            "– {}, {:.1} points, {} in this check",
+                            f.area_label,
+                            f.points,
+                            plural(f.observed, "finding", "findings")
+                        ),
+                        DETAIL.color(MUTED),
+                    ),
+                ],
+                inner,
+            ));
+        }
+    }
+    if let Some(c) = &h.ceiling {
+        lines.push(gap(4.0));
+        lines.extend(wrap(
+            &[
+                run(format!("Capped at {}: ", c.max), DETAIL.bold()),
+                run(c.reason.as_str(), DETAIL),
+            ],
+            inner,
+        ));
+    }
+    if h.not_rechecked > 0 {
+        lines.extend(wrap(
+            &[run(
+                format!(
+                    "{} older findings could not be rechecked; they are listed separately and not counted.",
+                    h.not_rechecked
+                ),
+                DETAIL.color(MUTED),
+            )],
+            inner,
+        ));
+    }
+    lines.push(gap(8.0));
+    lines.extend(wrap(
+        &[
+            run("How it works: ", DETAIL.bold().color(MUTED)),
+            run(
+                "100 points split by area (availability and indexing 45, internal links 25, content 15, \
+                 performance 10, other checks 5). Confirmed problems count fully, likely problems half, and \
+                 a problem caused by another counts a quarter. Details under About this check.",
+                DETAIL.color(MUTED),
+            ),
+        ],
+        inner,
+    ));
+    lines.extend(wrap(
+        &[run(h.disclaimer.as_str(), DETAIL.color(MUTED))],
+        inner,
+    ));
+    vec![Block::Card {
+        lines,
+        fill: WHITE,
+        border: BORDER,
+        accent: Some(fg),
+    }]
+}
+
+/// Next numbered section kicker, e.g. "02 / PRIORITIES". Sections that are
+/// left out leave no gap.
+fn kicker(sec: &mut u32, name: &str) -> String {
+    *sec += 1;
+    format!("{:02} / {name}", *sec)
+}
+
 fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
     let z = &r.timezone;
     let mut b = Vec::new();
+    let mut sec = 0;
     let s = &r.summary;
 
     // Title
@@ -1505,9 +1650,10 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
 
     // Summary
     b.push(Block::Heading {
-        kicker: "01 / SUMMARY".into(),
+        kicker: kicker(&mut sec, "SUMMARY"),
         title: "Where the website stands".into(),
     });
+    b.extend(health_blocks(&r.health));
     let mut summary_text = s.headline.clone();
     if !r.basis.complete {
         summary_text
@@ -1565,24 +1711,38 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
         }
     }
     if !r.basis.complete && r.basis.crawl.is_some() {
+        let text = match &r.insights.rerun {
+            Some(rerun) => rerun.text.clone(),
+            None => "This was a partial crawl. Some pages were not checked, so some issues may be missing and \
+                     site-wide findings were not marked fixed. See Coverage and limitations."
+                .to_string(),
+        };
+        let mut lines = wrap(&[run("Partial crawl", BODY.bold())], card_inner());
+        lines.extend(wrap(&[run(text, BODY)], card_inner()));
         b.push(Block::Card {
-            lines: wrap(
-                &[run(
-                    "This was a partial crawl. Some pages were not checked, so some issues may be missing and \
-                     site-wide findings were not marked fixed. See Coverage and limitations.",
-                    BODY,
-                )],
-                card_inner(),
-            ),
+            lines,
             fill: WARN_BG,
             border: WARN_BG,
             accent: Some(severity_colors("medium").0),
         });
     }
+    for c in &r.insights.caveats {
+        let mut lines = wrap(
+            &[run(format!("Read with care: {}", c.title), BODY.bold())],
+            card_inner(),
+        );
+        lines.extend(wrap(&[run(c.text.as_str(), BODY)], card_inner()));
+        b.push(Block::Card {
+            lines,
+            fill: PANEL,
+            border: BORDER,
+            accent: None,
+        });
+    }
 
     // Priorities
     b.push(Block::Heading {
-        kicker: "02 / PRIORITIES".into(),
+        kicker: kicker(&mut sec, "PRIORITIES"),
         title: "Fix these first".into(),
     });
     if r.basis.crawl.is_none() {
@@ -1614,9 +1774,43 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
         }
     }
 
+    if !r.insights.fixes.is_empty() || r.insights.tool_speed.is_some() {
+        b.push(Block::Heading {
+            kicker: kicker(&mut sec, "PRACTICAL FIXES"),
+            title: "Speed and crawling, biggest first".into(),
+        });
+        if !r.insights.fixes.is_empty() {
+            b.push(note(
+                "Worked out from this check's measurements. The kinds of issue they relate to are listed under Priorities and in the appendix.",
+            ));
+        }
+        for (n, f) in r.insights.fixes.iter().enumerate() {
+            let mut lines = wrap(
+                &[run(
+                    format!("{}. {}", n + 1, f.title),
+                    BODY.size(10.5).bold(),
+                )],
+                card_inner(),
+            );
+            lines.extend(wrap(&[run(f.text.as_str(), BODY)], card_inner()));
+            b.push(Block::Card {
+                lines,
+                fill: WHITE,
+                border: BORDER,
+                accent: Some(brand.accent),
+            });
+        }
+        if let Some(t) = &r.insights.tool_speed {
+            b.push(para(vec![
+                run("This check's own speed: ", DETAIL.bold().color(MUTED)),
+                run(t.as_str(), DETAIL.color(MUTED)),
+            ]));
+        }
+    }
+
     if !r.tool_configuration.is_empty() {
         b.push(Block::Heading {
-            kicker: "03 / CRAWL SETTINGS".into(),
+            kicker: kicker(&mut sec, "CRAWL SETTINGS"),
             title: "Settings to change for the next crawl".into(),
         });
         b.push(note(
@@ -1627,7 +1821,7 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
 
     // Changes
     b.push(Block::Heading {
-        kicker: "04 / CHANGES".into(),
+        kicker: kicker(&mut sec, "CHANGES"),
         title: "Changes since the previous crawl".into(),
     });
     if r.basis.crawl.is_none() {
@@ -1678,7 +1872,7 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
 
     // Coverage
     b.push(Block::Heading {
-        kicker: "05 / COVERAGE".into(),
+        kicker: kicker(&mut sec, "COVERAGE"),
         title: "What the crawler did".into(),
     });
     if let Some(a) = &r.basis.crawl_activity {
@@ -1739,7 +1933,7 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
 
     // Search Console
     b.push(Block::Heading {
-        kicker: "06 / GOOGLE DATA".into(),
+        kicker: kicker(&mut sec, "GOOGLE DATA"),
         title: "Google Search Console".into(),
     });
     match &r.search {
@@ -1779,7 +1973,7 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
 
     // Limitations
     b.push(Block::Heading {
-        kicker: "07 / ABOUT THIS CHECK".into(),
+        kicker: kicker(&mut sec, "ABOUT THIS CHECK"),
         title: "Coverage and limitations".into(),
     });
     let statement = r.statement_in_zone();
@@ -1787,6 +1981,27 @@ fn build(r: &SiteReport, brand: &Brand) -> Vec<Block> {
     if !r.basis.limitations.is_empty() {
         b.extend(bullets(&r.basis.limitations, BODY.size(9.0)));
     }
+    b.push(Block::Text {
+        lines: wrap(
+            &[run(
+                "How the Technical SEO Health score works",
+                BODY.size(11.0).bold(),
+            )],
+            CONTENT_W,
+        ),
+        after: 4.0,
+        keep: false,
+    });
+    b.extend(bullets(&r.health.method, BODY.size(9.0)));
+    if !r.health.limitations.is_empty() {
+        b.push(Block::Text {
+            lines: wrap(&[run("What this score cannot see", BODY.bold())], CONTENT_W),
+            after: 3.0,
+            keep: false,
+        });
+        b.extend(bullets(&r.health.limitations, BODY.size(9.0)));
+    }
+    b.push(note(&r.health.disclaimer));
 
     // Appendix
     if !r.all_issue_groups.is_empty() {

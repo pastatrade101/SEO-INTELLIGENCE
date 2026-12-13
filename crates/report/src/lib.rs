@@ -10,7 +10,9 @@
 //! extrapolated.
 
 pub mod csv;
+pub mod health;
 pub mod html;
+pub mod insights;
 pub mod markdown;
 pub mod pdf;
 mod pdf_metrics;
@@ -42,6 +44,14 @@ pub struct SiteReport {
     pub website: WebsiteInfo,
     pub basis: Basis,
     pub summary: Summary,
+    /// Technical SEO Health: a 0-100 summary of the findings observed in the
+    /// latest crawl, its badge, crawl completeness and the main factors.
+    /// See [`health`] for the formula. Not a Google score.
+    pub health: health::Health,
+    /// Plain-language notes: counts inflated by a partial crawl, practical
+    /// fixes from the measurements, the check's own speed and whether a
+    /// bigger page limit is worth a new check.
+    pub insights: insights::Insights,
     pub coverage: Option<Coverage>,
     pub findings: FindingsSection,
     /// The first 15 issue groups of the ranked plan: availability and
@@ -751,6 +761,20 @@ pub fn assemble(mut p: Parts) -> SiteReport {
         })
         .collect();
 
+    let health = health::compute(&health::HealthInput {
+        crawl: p.crawl.as_ref(),
+        pages_checked: p.pages_checked,
+        html_ok: p.coverage.as_ref().map(|c| c.counts.html_ok),
+        groups: &p.plan,
+        search_connected: p.search.is_some(),
+    });
+    let insights = insights::compute(&insights::InsightInput {
+        crawl: p.crawl.as_ref(),
+        pages_checked: p.pages_checked,
+        coverage: p.coverage.as_ref(),
+        groups: &p.plan,
+    });
+
     let mut suggestions = p.suggestions;
     suggestions.sort_by(|a, b| b.score.total_cmp(&a.score));
     suggestions.truncate(10);
@@ -770,6 +794,8 @@ pub fn assemble(mut p: Parts) -> SiteReport {
         },
         website: p.website,
         summary,
+        health,
+        insights,
         coverage: p.coverage,
         findings: FindingsSection {
             open_by_severity: open,

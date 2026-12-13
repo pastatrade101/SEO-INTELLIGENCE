@@ -114,6 +114,14 @@ pub struct Timing {
     pub max_ms: Option<i32>,
     /// Average word count of the HTML pages in this crawl.
     pub avg_words: Option<f64>,
+    /// Median HTML size of the pages in this crawl (bytes, uncompressed).
+    #[sqlx(default)]
+    pub html_p50_bytes: Option<f64>,
+    /// Largest HTML page in this crawl (bytes, uncompressed) and its URL.
+    #[sqlx(default)]
+    pub html_max_bytes: Option<i32>,
+    #[sqlx(default)]
+    pub heaviest_url: Option<String>,
 }
 
 pub async fn timing(tx: &mut TenantTx, crawl_id: Uuid) -> DbResult<Timing> {
@@ -127,7 +135,14 @@ pub async fn timing(tx: &mut TenantTx, crawl_id: Uuid) -> DbResult<Timing> {
                 percentile_cont(0.9) WITHIN GROUP (ORDER BY cp.response_ms)
                     FILTER (WHERE cp.status_code BETWEEN 200 AND 299) AS p90_ms,
                 max(cp.response_ms) FILTER (WHERE cp.status_code BETWEEN 200 AND 299) AS max_ms,
-                avg(ps.word_count)::float8 AS avg_words
+                avg(ps.word_count)::float8 AS avg_words,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY ps.content_length)
+                    FILTER (WHERE ps.content_type LIKE 'text/html%') AS html_p50_bytes,
+                max(ps.content_length) FILTER (WHERE ps.content_type LIKE 'text/html%') AS html_max_bytes,
+                (SELECT h.url FROM crawl_pages h
+                   JOIN page_snapshots hs ON hs.id = h.snapshot_id
+                  WHERE h.crawl_id = $1 AND h.state = 'done' AND hs.content_type LIKE 'text/html%'
+                  ORDER BY hs.content_length DESC NULLS LAST, h.url LIMIT 1) AS heaviest_url
          FROM crawl_pages cp
          LEFT JOIN page_snapshots ps ON ps.id = cp.snapshot_id
          WHERE cp.crawl_id = $1 AND cp.state = 'done'",
