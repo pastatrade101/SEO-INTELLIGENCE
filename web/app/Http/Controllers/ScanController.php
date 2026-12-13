@@ -274,9 +274,7 @@ class ScanController extends Controller
     /** When seo:prune deletes this check (null while it runs or when deletion is off). */
     private function deleteAfter(Scan $scan): ?string
     {
-        $hours = (int) config('seo.keep_hours');
-
-        return $hours > 0 && $scan->finished_at ? $scan->finished_at->copy()->addHours($hours)->toIso8601String() : null;
+        return $scan->keptUntil()?->toIso8601String();
     }
 
     /**

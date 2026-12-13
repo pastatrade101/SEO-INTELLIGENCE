@@ -86,6 +86,56 @@ class QuoteRequestTest extends TestCase
         Http::assertSent(fn (Request $r) => ! str_contains($r['html'], '<script>') && str_contains($r['html'], '&lt;script&gt;'));
     }
 
+    public function test_both_emails_are_branded_and_link_the_report_until_it_is_deleted(): void
+    {
+        $this->configure();
+        config(['seo.keep_hours' => 24, 'seo.report.timezone' => 'Africa/Dar_es_Salaam', 'seo.report.brand_name' => 'Pastory Joseph']);
+        Http::fake(['api.resend.com/*' => Http::response(['id' => 'e1'])]);
+        $scan = $this->scan();
+        $scan->update(['finished_at' => '2026-12-13 09:30:00']);
+
+        $this->post(route('scans.quote', $scan), $this->payload());
+
+        $report = route('scans.results', $scan);
+        $pdf = route('scans.download', [$scan, 'pdf']);
+        Http::assertSent(fn (Request $r) => $r['to'] === ['owner@example.net']
+            && $r['subject'] === 'New quote request: example.com (Asha)'
+            && str_contains($r['html'], asset('brand/email-logo.png'))
+            && str_contains($r['html'], 'alt="Pastory Joseph"')
+            && str_contains($r['html'], 'Asha wants help with example.com')
+            && str_contains($r['html'], 'href="mailto:asha@shop.example?subject=Your%20quote%20for%20example.com"')
+            && str_contains($r['html'], 'href="https://wa.me/255712345678"')
+            && str_contains($r['html'], 'Internal link points to a missing page')
+            && str_contains($r['html'], 'href="'.$report.'"')
+            && str_contains($r['html'], 'The report link works until 14 Dec 2026, 12:30 EAT.')
+            && str_contains($r['html'], 'href="'.$pdf.'"')
+            && str_contains($r['text'], 'The report link works until 14 Dec 2026, 12:30 EAT.'));
+        Http::assertSent(fn (Request $r) => $r['to'] === ['asha@shop.example']
+            && $r['subject'] === 'Your quote request for example.com'
+            && str_contains($r['html'], asset('brand/email-logo.png'))
+            && str_contains($r['html'], 'Thanks, Asha. Your request is in.')
+            && str_contains($r['html'], 'Pastory will look at your report for')
+            && str_contains($r['html'], 'Kept until 14 Dec 2026, 12:30 EAT')
+            && str_contains($r['html'], 'href="'.$pdf.'"')
+            && ! str_contains($r['html'], 'Please call me.')
+            && str_contains($r['text'], 'Hi Asha,'));
+    }
+
+    public function test_the_note_keeps_its_line_breaks_and_stays_escaped(): void
+    {
+        $this->configure();
+        config(['seo.quote.send_copy' => false]);
+        Http::fake(['api.resend.com/*' => Http::response(['id' => 'e1'])]);
+
+        $this->post(route('scans.quote', $this->scan()), $this->payload(['message' => "<b>Hi</b>\nSecond line", 'phone' => '0712 345 678']));
+
+        Http::assertSent(fn (Request $r) => str_contains($r['html'], '&lt;b&gt;Hi&lt;/b&gt;<br />')
+            && ! str_contains($r['html'], '<b>Hi</b>')
+            // A local number cannot open WhatsApp, so only the phone link is offered.
+            && ! str_contains($r['html'], 'wa.me')
+            && str_contains($r['html'], 'href="tel:0712345678"'));
+    }
+
     public function test_without_resend_settings_the_request_is_still_saved(): void
     {
         Http::fake();

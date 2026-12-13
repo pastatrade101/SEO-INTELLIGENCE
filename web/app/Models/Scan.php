@@ -42,6 +42,14 @@ class Scan extends Model
         ];
     }
 
+    /** When seo:prune deletes this check, or null when it is not finished or nothing is deleted. */
+    public function keptUntil(): ?Carbon
+    {
+        $hours = (int) config('seo.keep_hours');
+
+        return $hours > 0 && $this->finished_at ? $this->finished_at->copy()->addHours($hours) : null;
+    }
+
     public function isFinished(): bool
     {
         return $this->status !== 'running';

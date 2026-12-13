@@ -49,6 +49,8 @@ class QuoteController extends Controller
         $mailer->send($quote, array_filter([
             ...($data['context'] ?? []),
             'report_url' => route('scans.results', $scan),
+            'pdf_url' => route('scans.download', [$scan, 'pdf']),
+            'kept_until' => $scan->keptUntil(),
         ], fn ($v) => $v !== null));
 
         return back()->with('quote_sent', ['name' => $quote->name, 'email' => $quote->email]);
