@@ -104,14 +104,26 @@ impl Scope {
         hosts.dedup();
         Self { hosts }
     }
+    /// True for the scope's hosts and their `www.` twins: `example.com` and
+    /// `www.example.com` are one site. A start address that redirects from
+    /// one to the other, or a sitemap that lists the other, stays in scope.
     pub fn contains(&self, url: &Url) -> bool {
         url.host_str()
-            .map(|h| self.hosts.iter().any(|s| s == h))
+            .map(|h| {
+                let h = h.trim_end_matches('.');
+                self.hosts.iter().any(|s| same_site_host(s, h))
+            })
             .unwrap_or(false)
     }
     pub fn hosts(&self) -> &[String] {
         &self.hosts
     }
+}
+
+fn same_site_host(scope: &str, host: &str) -> bool {
+    scope == host
+        || host.strip_prefix("www.") == Some(scope)
+        || scope.strip_prefix("www.") == Some(host)
 }
 
 /// Reason to refuse a URL as a likely crawl trap (infinite calendars,
@@ -207,11 +219,23 @@ mod tests {
     }
 
     #[test]
-    fn scope_matches_exact_hosts() {
+    fn scope_matches_its_hosts_and_their_www_twins() {
         let s = Scope::new(["Shop.Example.org".to_string()]);
         assert!(s.contains(&Url::parse("http://shop.example.org:8080/x").expect("url")));
-        assert!(!s.contains(&Url::parse("https://www.shop.example.org/").expect("url")));
+        assert!(s.contains(&Url::parse("https://www.shop.example.org/").expect("url")));
         assert!(!s.contains(&Url::parse("https://example.org/").expect("url")));
+        assert!(!s.contains(&Url::parse("https://blog.shop.example.org/").expect("url")));
+
+        // A bare domain whose home page redirects to www (emneladventures.com).
+        let bare = Scope::new(["emneladventures.com".to_string()]);
+        assert!(bare.contains(&Url::parse("https://www.emneladventures.com/tours").expect("url")));
+        assert!(!bare.contains(&Url::parse("https://www.www.emneladventures.com/").expect("url")));
+        assert!(!bare.contains(&Url::parse("https://notemneladventures.com/").expect("url")));
+
+        // And the other way round.
+        let www = Scope::new(["www.example.com".to_string()]);
+        assert!(www.contains(&Url::parse("https://example.com/").expect("url")));
+        assert!(!www.contains(&Url::parse("https://cdn.example.com/").expect("url")));
     }
 
     #[test]

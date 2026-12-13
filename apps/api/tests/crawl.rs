@@ -1604,3 +1604,110 @@ async fn deleting_a_website_removes_everything_stored_for_it() {
         .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+// ---- A site whose bare domain redirects every address to www, the way
+// emneladventures.com does (test fixture content).
+
+const BARE: &str = "coastal-trips.net";
+
+async fn start_www_site() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let port = addr.port();
+    let app = Router::new().fallback(move |headers: HeaderMap, uri: axum::http::Uri| async move {
+        let host = headers
+            .get("host")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        if !host.starts_with("www.") {
+            return Redirect::permanent(&format!("http://www.{BARE}:{port}{}", uri.path()))
+                .into_response();
+        }
+        match uri.path() {
+            "/robots.txt" => "User-agent: *\n".into_response(),
+            "/" => page(html(
+                "Coastal Trips | Fixture",
+                "Island hopping and coastal walks, planned by people who live on the coast.",
+                "Coastal Trips",
+                &format!("{FILLER}<a href=\"/tours\">Tours</a> <a href=\"/about\">About</a>"),
+            )),
+            p @ ("/tours" | "/about") => page(html(
+                &format!("{} | Fixture", &p[1..]),
+                &format!("The {} page of the coastal trips fixture site.", &p[1..]),
+                &p[1..],
+                &format!("{FILLER}<a href=\"/\">Home</a>"),
+            )),
+            _ => (StatusCode::NOT_FOUND, "not found").into_response(),
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+#[tokio::test]
+async fn a_bare_domain_that_redirects_to_www_is_crawled_in_full() {
+    let app = TestApp::new().await;
+    let addr = start_www_site().await;
+    let org = app.org("www-org").await;
+    let (_, website) = app.site(&app.admin_token, org, BARE).await;
+    let (s, b) = app
+        .call(
+            "POST",
+            &format!("/api/v1/orgs/{org}/websites/{website}/environments"),
+            Some(&app.admin_token),
+            Some(json!({"name": "Production", "kind": "production", "base_url": format!("http://{BARE}:{}", addr.port())})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let (s, b) = app
+        .call(
+            "PATCH",
+            &format!("/api/v1/orgs/{org}/websites/{website}"),
+            Some(&app.admin_token),
+            Some(json!({"crawl_config": {"min_delay_ms": 0, "check_external_links": false}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let resolver = seo_fetch::StaticResolver::new()
+        .with(BARE, local)
+        .with(&format!("www.{BARE}"), local);
+    let w = Worker::new(
+        app.db.worker.clone(),
+        seo_worker::registry(
+            common::worker_deps_with(resolver, Arc::default()),
+            Duration::from_secs(86_400),
+        ),
+        WorkerSettings {
+            worker_id: "www-test".into(),
+            concurrency: 2,
+            lease: Duration::from_secs(60),
+            poll_interval: Duration::from_millis(50),
+            shutdown_grace: Duration::from_secs(5),
+        },
+    );
+    let c = crawl(&app, &w, org, website).await;
+
+    // The start address redirects to www; the www pages are the same site
+    // and must be crawled, not dropped as another site after one redirect.
+    let pages = crawl_pages(&app, org, c["id"].as_str().unwrap()).await;
+    let ok: Vec<&str> = pages
+        .iter()
+        .filter(|p| p["status_code"].as_i64() == Some(200))
+        .filter_map(|p| p["url"].as_str())
+        .collect();
+    assert_eq!(ok.len(), 3, "{pages:#?}");
+    assert!(
+        ok.iter().all(|u| u.contains(&format!("//www.{BARE}:"))),
+        "{ok:?}"
+    );
+    assert!(
+        pages.iter().any(|p| p["status_code"].as_i64() == Some(308)
+            && p["url"]
+                .as_str()
+                .is_some_and(|u| u.contains(&format!("//{BARE}:")))),
+        "{pages:#?}"
+    );
+}
