@@ -44,7 +44,8 @@ so the engine itself is never published.
 ## Behind a shared Caddy (the Makutano server)
 On a host that already runs Caddy on ports 80/443, add `deployment/docker-compose.shared-caddy.yml`. It leaves the
 bundled Caddy out and puts only `seo-web` on the external network (default `makutano-net`, alias
-`seo-intelligence-web`):
+`seo-intelligence-web`). On the Makutano server the same file also points the engine at the shared Supabase
+database instead of the bundled PostgreSQL (see the next section):
 
 ```bash
 docker compose -f deployment/docker-compose.yml -f deployment/docker-compose.shared-caddy.yml \
@@ -65,6 +66,37 @@ seo.pastatrade101.com {
 Live since 12 December 2026 at https://seo.pastatrade101.com: code in `/home/makutano/app/services/seo-intelligence`
 on `194.163.139.108` (SSH port 2807, user `makutano`), synced by rsync from the Mac. Both `.env` files sit
 next to the code with mode 600 and are never synced by the code rsync.
+
+## Database on the shared Supabase (the Makutano server)
+Since 14 December 2026 the engine's tables live in the server's self-hosted Supabase, so a portal can later be
+built on them with Supabase tools:
+
+- **Where:** container `supabase-db` (PostgreSQL 17), database `postgres`, schema `seo`, on the Docker network
+  `supabase_default`. `docker-compose.shared-caddy.yml` puts `migrate`, `api`, `worker` and `scheduler` on that
+  network, sets their `SEO_DATABASE_URL` to `supabase-db:5432/postgres` and leaves the bundled `postgres` service
+  out (profile `bundled-postgres`). Override the host or network with `SEO_SUPABASE_DB_HOST` and
+  `SEO_SUPABASE_NETWORK`.
+- **Roles:** the same three roles with the same passwords (`SEO_*_PASSWORD`). Each logs in with
+  `search_path = seo, extensions`; `citext` is installed in Supabase's `extensions` schema. `seo_app` and
+  `seo_worker` keep `idle_in_transaction_session_timeout = 60s`. Row-level security works as before.
+- **Privacy:** Supabase's API roles (`anon`, `authenticated`, `service_role`) have no access to schema `seo`, and
+  PostgREST does not expose it. A portal must be given access explicitly: grants and policies for the roles it
+  uses, and `seo` added to the exposed schemas only for what it may read.
+- **Look at the data:** Supabase Studio at https://supabase.pastatrade101.com (schema `seo`), or
+  `docker exec -it supabase-db psql -U supabase_admin -d postgres` then `set search_path = seo, extensions;`.
+- **Supabase restarts:** the engine is down while `supabase-db` is down and reconnects when it is back. If the
+  Supabase stack is removed with `docker compose down`, its network goes too: bring Supabase up first, then run
+  the SEO compose command again.
+- **How it was moved:** the engine was stopped; its database was dumped, restored into a scratch database where
+  `public` was renamed to `seo` and `citext` moved to a new `extensions` schema, then dumped with `-n seo` and
+  restored into `supabase-db` in one transaction (about 25 seconds for 133 MB). Every table's row count, the
+  policies, indexes, triggers, default privileges and the migration history were compared before the switch.
+- **The old database:** the bundled container `seo-intelligence-postgres-1` is stopped, not removed; its volume
+  `seo-intelligence_pgdata` holds the data as of the move. Its three roles were set to `NOLOGIN` so a deploy with an
+  old compose file fails loudly instead of quietly using stale data. Remove it only when it is no longer wanted.
+- **Roll back** (loses anything written to Supabase since the move unless copied back): start the old container,
+  `ALTER ROLE seo_owner LOGIN; ALTER ROLE seo_app LOGIN; ALTER ROLE seo_worker LOGIN;` in it, restore the
+  previous `docker-compose.shared-caddy.yml` and run the compose command.
 
 ## Without Docker
 ```bash
@@ -133,7 +165,8 @@ On the server use `composer install --no-dev --optimize-autoloader` instead, so 
 `/health/live` (process), `/health/ready` (database), `/metrics` (Prometheus; blocked at Caddy, scrape `api:8080/metrics` from the internal network).
 
 ## Backups
-- **Database:** `pg_dump -Fc -U postgres seo > seo-$(date +%F).dump` daily, plus WAL archiving if a recovery point objective under 24 hours is required. Store dumps off-host and encrypted.
+- **Database:** `pg_dump -Fc -U postgres seo > seo-$(date +%F).dump` daily, plus WAL archiving if a recovery point objective under 24 hours is required. Store dumps off-host and encrypted. On the Makutano server (schema `seo` in Supabase): `docker exec supabase-db pg_dump -Fc -U supabase_admin -n seo postgres > backups/seo-$(date +%F).dump` for a one-off dump; restore it into another Supabase database or schema the same way, as `supabase_admin`, after creating the roles and `citext` (see "Database on the shared Supabase").
+- **Nightly Supabase backup (Makutano server, since 14 Dec 2026):** cron runs `/home/makutano/supabase/backup/supabase-backup.sh` at 02:47 server time (01:47 UTC), 30 minutes after the traccar backup. Each run writes `/home/makutano/backups/supabase/<UTC stamp>/` with `postgres.dump` (the whole main database, schema `seo` included), `_supabase.dump` and `globals.sql.gz` (roles, with password hashes only), all mode 600. A run only counts once `pg_restore -l` reads the dump and finds `seo.crawls`, `seo.websites`, `seo.findings`, `auth.users` and `storage.objects`. It keeps every run for 14 days and Sunday runs for 56 days. Results: `backup.log` and `.status/last-success` or `.status/last-failure` in the same folder (also in the system journal, tag `supabase-backup`). **No off-host copy yet:** the dumps sit on the same disk as the database.
 - **Master key:** back up `SEO_MASTER_KEY` (and any retired keys) **separately** from the database dumps. Without it, stored agent secrets cannot be decrypted, and agents would need to re-enroll.
 
 ## Restore

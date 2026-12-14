@@ -609,6 +609,9 @@ pub async fn action_plan(
     website_id: Uuid,
     limit: i64,
 ) -> DbResult<Vec<ActionItem>> {
+    // Inside its own (non-recursive) definition the CTE name `findings` is not
+    // in scope, so `FROM findings f` there reads the table. No schema name: the
+    // tables live in `public` in tests and in `seo` on the shared Supabase database.
     let mut items: Vec<ActionItem> = sqlx::query_as(
         "WITH findings AS (
             SELECT f.*, CASE WHEN f.rule_id = 'http.intermittent_error'
@@ -616,7 +619,7 @@ pub async fn action_plan(
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(f.evidence->'attempts') a WHERE a->>'status' = '429')
               AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.evidence->'attempts') a WHERE ((a->>'status')::int >= 400 AND a->>'status' <> '429') OR a->>'error' IS NOT NULL)
               THEN 'http.rate_limit_recovered' ELSE f.rule_id END AS report_rule_id
-            FROM public.findings f WHERE f.website_id = $1 AND f.status = 'open'
+            FROM findings f WHERE f.website_id = $1 AND f.status = 'open'
          ) SELECT report_rule_id AS rule_id,
                 (array_agg(category ORDER BY id))[1] AS category,
                 (array_agg(severity ORDER BY CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4

@@ -1,12 +1,54 @@
-# For a host that already runs its own Caddy on an external Docker network (the Makutano server:
-# network makutano-net, container makutano-digital-caddy). Leaves the bundled Caddy out and puts
-# only the web app on that network; the shared Caddy proxies the public host to
-# seo-intelligence-web:8080. The engine and PostgreSQL stay on the private compose network.
+# For the Makutano server, which already runs its own Caddy and its own self-hosted Supabase.
 #   docker compose -f deployment/docker-compose.yml -f deployment/docker-compose.shared-caddy.yml \
 #     --env-file deployment/.env up -d --build
+#
+# Caddy: the server's Caddy is on an external Docker network (makutano-net, container
+# makutano-digital-caddy). This leaves the bundled Caddy out and puts only the web app on that
+# network; the shared Caddy proxies the public host to seo-intelligence-web:8080.
+#
+# Database: since 14 Dec 2026 the engine's tables live in the Supabase database (container
+# supabase-db, database "postgres", network supabase_default) in their own schema "seo". The three
+# roles keep their names and passwords (SEO_*_PASSWORD) and log in with search_path
+# "seo, extensions" (citext is in Supabase's "extensions" schema). Supabase's API roles (anon,
+# authenticated, service_role) have no access to schema seo. The bundled PostgreSQL is left out
+# (profile "bundled-postgres"); its volume is kept as the copy from before the move.
+# See docs/deployment.md, "Database on the shared Supabase".
 services:
   caddy:
     profiles: ["bundled-caddy"]
+
+  postgres:
+    profiles: ["bundled-postgres"]
+
+  migrate:
+    environment:
+      SEO_DATABASE_URL: postgres://seo_owner:${SEO_OWNER_PASSWORD}@${SEO_SUPABASE_DB_HOST:-supabase-db}:5432/postgres
+    depends_on: !reset {}
+    networks:
+      default: {}
+      supabase: {}
+
+  api:
+    environment:
+      SEO_DATABASE_URL: postgres://seo_app:${SEO_APP_PASSWORD}@${SEO_SUPABASE_DB_HOST:-supabase-db}:5432/postgres
+    networks:
+      default:
+        aliases: [seo-intelligence-api]
+      supabase: {}
+
+  worker:
+    environment:
+      SEO_DATABASE_URL: postgres://seo_worker:${SEO_WORKER_PASSWORD}@${SEO_SUPABASE_DB_HOST:-supabase-db}:5432/postgres
+    networks:
+      default: {}
+      supabase: {}
+
+  scheduler:
+    environment:
+      SEO_DATABASE_URL: postgres://seo_worker:${SEO_WORKER_PASSWORD}@${SEO_SUPABASE_DB_HOST:-supabase-db}:5432/postgres
+    networks:
+      default: {}
+      supabase: {}
 
   seo-web:
     networks:
@@ -17,4 +59,7 @@ services:
 networks:
   edge:
     name: ${SEO_EDGE_NETWORK:-makutano-net}
+    external: true
+  supabase:
+    name: ${SEO_SUPABASE_NETWORK:-supabase_default}
     external: true
