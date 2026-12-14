@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
+use crate::page_facts;
+pub use crate::page_facts::{Byline, DateFact, QuestionFact, SdItem, PARSER_VERSION};
+
 fn sel(s: &str) -> Selector {
     Selector::parse(s).expect("static selector")
 }
@@ -39,6 +42,10 @@ pub struct LinkOut {
     pub href: String,
     pub text: String,
     pub nofollow: bool,
+    /// Page region of the link: `nav`, `header`, `footer`, `aside` or `main`
+    /// (parser version 2; None when in none of them or parsed earlier).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -68,6 +75,9 @@ pub struct StructuredData {
     pub valid: bool,
     pub types: Vec<String>,
     pub error: Option<String>,
+    /// Main facts of each typed node (parser version 2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<SdItem>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -101,6 +111,24 @@ pub struct PageData {
     /// `#app`, `#__next`, `#__nuxt`, `#___gatsby`, `[ng-version]`, …).
     #[serde(default)]
     pub js_app_root: bool,
+    /// [`PARSER_VERSION`] of the parser that read this page; 0 for pages
+    /// stored before versions were recorded. Facts below need version 2.
+    #[serde(default)]
+    pub parser_version: u32,
+    /// Dates in the markup, as written, with their source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dates: Vec<DateFact>,
+    /// Names the markup labels as authors or reviewers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bylines: Vec<Byline>,
+    /// Headings phrased as questions, with the text that follows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<QuestionFact>,
+    #[serde(default)]
+    pub form_count: u32,
+    /// `og:site_name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_name: Option<String>,
 }
 
 impl PageData {
@@ -235,6 +263,7 @@ pub fn extract(html: &str, robots_token: &str) -> PageData {
             nofollow: rel
                 .split_whitespace()
                 .any(|r| matches!(r, "nofollow" | "ugc" | "sponsored")),
+            region: page_facts::region(&a).map(str::to_string),
         });
     }
 
@@ -281,12 +310,14 @@ pub fn extract(html: &str, robots_token: &str) -> PageData {
                         valid: true,
                         types,
                         error: None,
+                        items: page_facts::sd_items(&v),
                     }
                 }
                 Err(e) => StructuredData {
                     valid: false,
                     types: vec![],
                     error: Some(e.to_string()),
+                    items: vec![],
                 },
             });
     }
@@ -312,6 +343,19 @@ pub fn extract(html: &str, robots_token: &str) -> PageData {
         .filter(|s| s.value().attr("type") != Some("application/ld+json"))
         .count() as u32;
     d.js_app_root = doc.select(&APP_ROOT).next().is_some();
+
+    d.parser_version = PARSER_VERSION;
+    d.site_name = page_facts::meta_facts(&doc, &mut d.dates, &mut d.bylines);
+    page_facts::element_dates(&doc, &mut d.dates);
+    page_facts::element_bylines(&doc, &mut d.bylines);
+    let items: Vec<SdItem> = d
+        .structured_data
+        .iter()
+        .flat_map(|s| s.items.iter().cloned())
+        .collect();
+    page_facts::json_ld_facts(&items, &mut d.dates, &mut d.bylines);
+    d.questions = page_facts::questions(&doc);
+    d.form_count = page_facts::form_count(&doc);
 
     let mut text = String::new();
     if let Some(body) = doc.select(&BODY).next() {
@@ -382,7 +426,7 @@ fn push_type(out: &mut Vec<String>, t: &str) {
     }
 }
 
-fn visible_text(el: &ElementRef<'_>, out: &mut String) {
+pub(crate) fn visible_text(el: &ElementRef<'_>, out: &mut String) {
     for child in el.children() {
         match child.value() {
             Node::Text(t) => {

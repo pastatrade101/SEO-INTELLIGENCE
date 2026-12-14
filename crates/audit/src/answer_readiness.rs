@@ -1,4 +1,9 @@
-//! AI Answer Readiness, phase 1: a separate, additive analysis of one crawl.
+//! AI Answer Readiness: a separate, additive analysis of one crawl. Phase 1
+//! (this module) covers access, raw-HTML content, the empty-page guard,
+//! structured-data validity, About and Contact links, indexing signals and
+//! llms.txt; phase 2 ([`crate::answer_content`]) reads page facts: questions,
+//! business and author details, dates, structured-data contents, tour facts,
+//! sources and languages.
 //!
 //! It checks whether the website has a strong foundation for being
 //! understood and referenced by answer engines. It cannot guarantee AI
@@ -33,7 +38,7 @@ use crate::placeholder;
 use crate::rules::rule_name;
 
 /// Version of the stored JSON. Bump when a field changes meaning.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const NAME: &str = "AI Answer Readiness";
 pub const EXPLANATION: &str = "This analysis checks whether your website has a strong foundation for being understood and referenced by answer engines. It cannot guarantee AI citations or search visibility.";
 /// Fewest words of visible text in the raw HTML for a page to count as
@@ -42,7 +47,7 @@ pub const RAW_MIN_WORDS: u32 = 50;
 /// URLs evaluated against robots.txt per user agent at most.
 const MAX_ROBOTS_URLS: usize = 20_000;
 /// Example URLs kept per list.
-const EXAMPLES: usize = 10;
+pub(crate) const EXAMPLES: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -246,7 +251,7 @@ pub struct Counts {
     pub not_applicable: u32,
 }
 
-/// Runs every phase 1 check. Pure: no I/O.
+/// Runs every phase 1 and phase 2 check. Pure: no I/O.
 pub fn analyse(input: &Input<'_>) -> Value {
     let ds = input.ds;
     let readable: Vec<&PageInput> = ds.pages.iter().filter(|p| p.is_html_ok()).collect();
@@ -309,6 +314,19 @@ pub fn analyse(input: &Input<'_>) -> Value {
         crawl_time.clone(),
     ));
     checks.push(llms_txt_check(ds, crawl_time.clone()));
+    let crawl_date = crawl_time
+        .as_deref()
+        .and_then(crate::answer_content::parse_date);
+    checks.extend(crate::answer_content::checks(&crate::answer_content::Ctx {
+        ds,
+        readable: &readable,
+        placeholders: &placeholders,
+        not_readable: not_readable.len() as u64,
+        observed_at: crawl_time.clone(),
+        crawl_date,
+        finding_counts: &finding_counts,
+        crawl_complete: crawl_complete(input),
+    }));
 
     let mut counts = Counts::default();
     for c in &checks {
@@ -353,7 +371,10 @@ fn finding_counts(issues: &[Issue]) -> BTreeMap<&'static str, u64> {
 }
 
 /// `[{rule, name, count}]` for the rules that have findings in this crawl.
-fn related(counts: &BTreeMap<&'static str, u64>, wanted: impl Fn(&str) -> bool) -> Vec<Value> {
+pub(crate) fn related(
+    counts: &BTreeMap<&'static str, u64>,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<Value> {
     counts
         .iter()
         .filter(|(r, _)| wanted(r))
@@ -943,7 +964,7 @@ fn placeholder_check(
 }
 
 /// Schema.org types that identify who is behind a site.
-const IDENTITY_TYPES: &[&str] = &[
+pub(crate) const IDENTITY_TYPES: &[&str] = &[
     "Organization",
     "LocalBusiness",
     "Corporation",
@@ -1209,15 +1230,66 @@ fn find_page(
         Some(t) if t.state == "skipped" => "skipped",
         Some(_) => "failed",
     };
+    let regions = link_regions(&by_id, &sources, url);
+    let site_wide = ["nav", "header", "footer"]
+        .iter()
+        .map(|r| regions.get(*r).copied().unwrap_or(0))
+        .max()
+        .unwrap_or(0);
     Some(json!({
         "url": url,
         "link_text": text,
         "linked_from_pages": sources.len(),
+        "linked_from_regions": regions,
+        "site_wide_link_pages": site_wide,
         "linked_from_start_page": start_id.is_some_and(|s| sources.contains(&s)),
         "target_state": state,
         "target_status": target.and_then(|t| t.status),
         "checked_at": target.and_then(|t| t.fetched_at.clone()),
     }))
+}
+
+/// For the pages that link to `target`: how many link from each page region
+/// (`nav`, `header`, `footer`, `aside`, `main`, `other`), read from the
+/// stored links of parser version 2. A page counts once per region.
+fn link_regions(
+    by_id: &HashMap<Uuid, &PageInput>,
+    sources: &HashSet<Uuid>,
+    target: &str,
+) -> BTreeMap<String, usize> {
+    let mut out: BTreeMap<String, usize> = BTreeMap::new();
+    let strip = |u: &str| {
+        u.split('#')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('/')
+            .to_string()
+    };
+    let target = strip(target);
+    for id in sources {
+        let Some(p) = by_id.get(id) else { continue };
+        let Some(h) = p
+            .html
+            .as_ref()
+            .filter(|h| h.parser_version >= seo_crawler::html::PARSER_VERSION)
+        else {
+            continue;
+        };
+        let Ok(base) = Url::parse(p.final_url.as_deref().unwrap_or(&p.url)) else {
+            continue;
+        };
+        let mut seen: HashSet<&str> = HashSet::new();
+        for l in &h.links {
+            let Ok(u) = base.join(&l.href) else { continue };
+            if strip(u.as_str()) == target {
+                seen.insert(l.region.as_deref().unwrap_or("other"));
+            }
+        }
+        for r in seen {
+            *out.entry(r.to_string()).or_default() += 1;
+        }
+    }
+    out
 }
 
 fn about_contact_check(
@@ -1238,8 +1310,12 @@ fn about_contact_check(
             ),
             Some(v) => match v["target_state"].as_str() {
                 Some("readable") => format!(
-                    "{name} page linked from {} page(s): {}",
+                    "{name} page linked from {} page(s){}: {}",
                     v["linked_from_pages"],
+                    match v["site_wide_link_pages"].as_u64() {
+                        Some(n) if n > 0 => format!(" ({n} from the navigation, header or footer)"),
+                        _ => String::new(),
+                    },
                     v["url"].as_str().unwrap_or_default()
                 ),
                 Some(s) => format!(

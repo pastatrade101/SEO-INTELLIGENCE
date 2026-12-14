@@ -1961,7 +1961,7 @@ async fn failed_pages_are_rechecked_one_at_a_time_and_readiness_is_stored_apart(
             .unwrap();
     assert!(robots.unwrap().contains("User-agent: GPTBot"));
     let ar = readiness.expect("answer readiness stored");
-    assert_eq!(ar["version"], 1);
+    assert_eq!(ar["version"], 2);
     assert_eq!(ar["scored"], false);
     let agent = |t: &str| {
         ar["agents"]
@@ -1993,7 +1993,7 @@ async fn failed_pages_are_rechecked_one_at_a_time_and_readiness_is_stored_apart(
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{report}");
-    assert_eq!(report["answer_readiness"]["version"], 1);
+    assert_eq!(report["answer_readiness"]["version"], 2);
     assert!(
         report["health"]["score"].is_number(),
         "{}",
@@ -2001,4 +2001,87 @@ async fn failed_pages_are_rechecked_one_at_a_time_and_readiness_is_stored_apart(
     );
     let issues = report["findings"].to_string();
     assert!(!issues.contains("AI Answer Readiness"));
+}
+
+/// Latest stored parser version per page path (`None`: no stored HTML page).
+async fn parser_versions(app: &TestApp, website: Uuid) -> Vec<(String, Option<i32>)> {
+    sqlx::query_as(
+        "SELECT p.url, (s.data->'page'->>'parser_version')::int
+           FROM pages p JOIN page_snapshots s ON s.id = p.latest_snapshot_id
+          WHERE p.website_id = $1 ORDER BY p.url",
+    )
+    .bind(website)
+    .fetch_all(&app.db.owner)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn pages_stored_by_an_older_parser_are_read_again_once() {
+    let app = TestApp::new().await;
+    let site = Arc::new(ChangingSite::default());
+    let addr = start_changing_site(site.clone()).await;
+    let org = app.org("parser-org").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let w = worker(&app);
+    let current = seo_crawler::html::PARSER_VERSION as i32;
+
+    crawl(&app, &w, org, website).await;
+    let first = parser_versions(&app, website).await;
+    let html_pages: Vec<&String> = first
+        .iter()
+        .filter(|(_, v)| v.is_some())
+        .map(|(u, _)| u)
+        .collect();
+    assert!(html_pages.len() >= 3, "{first:?}");
+    assert!(
+        first.iter().all(|(_, v)| v.is_none_or(|v| v == current)),
+        "{first:?}"
+    );
+
+    // Pretend every stored HTML page was read by the parser before versions.
+    sqlx::query(
+        "UPDATE page_snapshots s SET data = jsonb_set(s.data, '{page}', (s.data->'page') - 'parser_version')
+           FROM pages p WHERE p.latest_snapshot_id = s.id AND p.website_id = $1 AND s.data ? 'page'",
+    )
+    .bind(website)
+    .execute(&app.db.owner)
+    .await
+    .unwrap();
+
+    // Nothing changed on the site, yet each such page gets a new snapshot
+    // read by the current parser; the 404 page without HTML does not.
+    let c2 = crawl(&app, &w, org, website).await;
+    let pages2 = crawl_pages(&app, org, c2["id"].as_str().unwrap()).await;
+    let changed = |list: &[Value], suffix: &str| {
+        list.iter()
+            .find(|p| p["url"].as_str().unwrap().ends_with(suffix))
+            .map(|p| p["changed"].clone())
+    };
+    assert_eq!(
+        changed(&pages2, "/routes"),
+        Some(Value::Bool(true)),
+        "{pages2:#?}"
+    );
+    assert_eq!(
+        changed(&pages2, "/gone"),
+        Some(Value::Bool(false)),
+        "{pages2:#?}"
+    );
+    let second = parser_versions(&app, website).await;
+    assert!(
+        second.iter().all(|(_, v)| v.is_none_or(|v| v == current)),
+        "{second:?}"
+    );
+    // Downgraded pages were fetched in full, not answered with 304.
+    assert_eq!(c2["pages_not_modified"].as_i64().unwrap_or(0), 0, "{c2}");
+
+    // From then on, unchanged pages are left alone again.
+    let c3 = crawl(&app, &w, org, website).await;
+    let pages3 = crawl_pages(&app, org, c3["id"].as_str().unwrap()).await;
+    assert_eq!(
+        changed(&pages3, "/routes"),
+        Some(Value::Bool(false)),
+        "{pages3:#?}"
+    );
 }

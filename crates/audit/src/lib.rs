@@ -2,6 +2,7 @@
 //! opportunities. No I/O: the crawler loads a [`model::Dataset`] and stores
 //! the [`model::AuditResult`].
 
+pub mod answer_content;
 pub mod answer_readiness;
 pub mod graph;
 pub mod model;

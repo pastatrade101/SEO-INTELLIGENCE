@@ -148,7 +148,7 @@ fn agent<'a>(v: &'a Value, token: &str) -> &'a Value {
 fn robots_rules_are_evaluated_per_user_agent_without_claiming_access() {
     let (pages, links) = site();
     let v = run(&dataset(pages, links, true), saved(ROBOTS), None, &[]);
-    assert_eq!(v["version"], 1);
+    assert_eq!(v["version"], 2);
     assert_eq!(v["scored"], false);
     assert!(v.get("score").is_none());
 

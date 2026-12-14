@@ -9,6 +9,7 @@ description = "Rule-based technical SEO audit, internal link graph and link oppo
 seo-crawler.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+chrono.workspace = true
 uuid.workspace = true
 url.workspace = true
 aho-corasick = "1"

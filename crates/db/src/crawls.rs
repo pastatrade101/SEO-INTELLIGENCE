@@ -529,6 +529,11 @@ pub struct FrontierItem {
     pub last_modified: Option<String>,
     pub latest_snapshot_id: Option<Uuid>,
     pub latest_signature: Option<String>,
+    /// Parser version that read the stored snapshot's HTML (0 for one stored
+    /// before versions were recorded). `None` when there is no stored HTML
+    /// page (no snapshot, or a redirect, error or non-HTML answer).
+    #[sqlx(default)]
+    pub parser_version: Option<i32>,
 }
 
 /// Takes up to `n` queued URLs (best priority, then shallowest).
@@ -551,8 +556,12 @@ pub async fn claim_batch(
              RETURNING cp.id, cp.page_id, cp.url, cp.depth, cp.attempts
          )
          SELECT upd.id, upd.page_id, upd.url, upd.depth, upd.attempts,
-                p.etag, p.last_modified, p.latest_snapshot_id, p.latest_signature
+                p.etag, p.last_modified, p.latest_snapshot_id, p.latest_signature,
+                CASE WHEN s.data ? 'page'
+                     THEN COALESCE((s.data->'page'->>'parser_version')::int, 0)
+                END AS parser_version
          FROM upd JOIN pages p ON p.id = upd.page_id
+         LEFT JOIN page_snapshots s ON s.id = p.latest_snapshot_id
          ORDER BY upd.depth, upd.id",
     )
     .bind(crawl_id)

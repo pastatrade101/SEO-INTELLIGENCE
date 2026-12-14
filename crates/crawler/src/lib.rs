@@ -5,6 +5,7 @@
 //! without I/O.
 
 pub mod html;
+pub mod page_facts;
 pub mod render;
 pub mod robots;
 pub mod run;

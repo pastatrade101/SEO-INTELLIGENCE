@@ -104,7 +104,7 @@ function Evidence({ check, host }) {
                                 {v ? (
                                     <>
                                         <SafeLink url={v.url} host={host} />
-                                        <span className="text-muted-foreground"> · linked from {num(v.linked_from_pages)} page(s){v.linked_from_start_page ? ', including the start page' : ''} · {v.target_state.replaceAll('_', ' ')}{v.target_status ? ` (HTTP ${v.target_status})` : ''}</span>
+                                        <span className="text-muted-foreground"> · linked from {num(v.linked_from_pages)} page(s){v.linked_from_start_page ? ', including the start page' : ''}{v.site_wide_link_pages > 0 ? `, ${num(v.site_wide_link_pages)} from the navigation, header or footer` : ''} · {v.target_state.replaceAll('_', ' ')}{v.target_status ? ` (HTTP ${v.target_status})` : ''}</span>
                                     </>
                                 ) : (
                                     <span className="text-muted-foreground">not found{e.crawl_complete ? '' : ' on the pages checked'}</span>
@@ -115,8 +115,83 @@ function Evidence({ check, host }) {
                     <p className="text-muted-foreground">{e.method}</p>
                 </div>
             );
+        case 'question_answers':
+            return (
+                <div className="space-y-3">
+                    <Examples title="Answered right below" items={e.answered_examples} host={host} render={(x) => `“${x.question}” → ${x.answer_excerpt}`} />
+                    <Examples title="Little or no text below" items={e.unanswered_examples} host={host} render={(x) => `“${x.question}” · ${x.answer_words ? `${num(x.answer_words)} word(s)` : 'no text'} before the next heading`} />
+                    <p className="text-xs text-muted-foreground">Rules: {e.rules} {e.not_checked}</p>
+                </div>
+            );
+        case 'business_author':
+            return (
+                <div className="space-y-3 text-xs">
+                    {(e.business_names ?? []).map((b, i) => (
+                        <div key={b.name}>
+                            {i === 1 && <p className="mb-1 font-medium text-muted-foreground">Other names in the markup (for example clients or partners)</p>}
+                            <p><span className="font-semibold">{b.name}</span>{b.likely_site_name && <Badge variant="outline" className="ml-2">Most likely the site&rsquo;s own name</Badge>}<span className="text-muted-foreground"> · {b.sources.join(', ')}{b.pages != null ? ` · on ${num(b.pages)} page(s)${b.on_start_page ? ', including the start page' : ''}` : ''} · in the visible text of {num(b.visible_on_sampled_pages)} of {num(b.sampled_pages)} sampled page(s)</span></p>
+                        </div>
+                    ))}
+                    <p className="text-muted-foreground">Phone links on {num(e.phone_link_pages)}, e-mail links on {num(e.email_link_pages)}, WhatsApp links on {num(e.whatsapp_link_pages)} page(s). {num(e.article_like_pages)} article-like page(s): {num(e.articles_with_author)} name an author, {num(e.articles_with_reviewer)} a reviewer, {num(e.articles_with_publication_date)} show a date.</p>
+                    <Examples title="Names the markup gives" items={e.author_examples} host={host} render={(x) => x.bylines.map((b) => `${b.name} (${b.role}, ${b.source.replace('_', ' ')})`).join('; ')} />
+                    <Examples title="Article-like pages with no name in the markup" items={e.articles_without_author_examples} host={host} />
+                    <p className="text-muted-foreground">{e.not_checked}</p>
+                </div>
+            );
+        case 'freshness':
+            return (
+                <div className="space-y-3">
+                    <Examples title="Dates that need a look" items={e.problems} host={host} render={(x) => x.problems.join('; ')} />
+                    <Examples title="Dates found" items={e.dated_examples} host={host} render={(x) => x.dates.map((d) => `${d.kind}: ${d.value} (${d.source.replace('_', ' ')})`).join('; ')} />
+                    <Examples title="Mention prices, fees, entry rules, schedules or seasons" items={e.time_sensitive_examples} host={host} render={(x) => `${x.mentions.join(', ')} · ${x.latest_date ? `latest date ${x.latest_date}` : 'no date found'}`} />
+                    <p className="text-xs text-muted-foreground">{e.note}</p>
+                </div>
+            );
+        case 'structured_data_contents':
+            return (
+                <div className="space-y-3">
+                    <Examples title="FAQ questions not in the visible text" items={e.faq_examples} host={host} render={(x) => `“${x.question}”`} />
+                    <Examples title="Prices not in the visible text" items={e.price_examples} host={host} render={(x) => `${x.type}: ${x.price}${x.currency ? ` ${x.currency}` : ''}`} />
+                    <Examples title="Headlines not in the visible text" items={e.headline_examples} host={host} render={(x) => `“${x.headline}”`} />
+                    <p className="text-xs text-muted-foreground">{e.scope}</p>
+                </div>
+            );
+        case 'practical_info': {
+            const label = { duration: 'Duration', price: 'Price', inclusions: 'Inclusions', exclusions: 'Exclusions', itinerary: 'Itinerary', book_or_ask: 'Book or ask' };
+            return (
+                <div className="space-y-3">
+                    {e.tour_pages > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                            {Object.entries(label).map(([k, l]) => <Badge key={k} variant="outline">{l} · {num(e.found?.[k] ?? 0)} of {num(e.tour_pages)}</Badge>)}
+                        </div>
+                    )}
+                    <Examples title="Possible formatting problems (check by hand)" items={e.formatting_to_review} host={host} render={(x) => x.problems.join('; ')} />
+                    <Examples title="What each page shows" items={e.examples} host={host} render={(x) => [x.duration, x.prices?.length ? x.prices.join(', ') : x.json_ld_price ? `${x.json_ld_price.price} ${x.json_ld_price.currency ?? ''} (JSON-LD)` : 'no price', x.inclusions ? 'inclusions' : null, x.exclusions ? 'exclusions' : null, x.itinerary_days ? `${x.itinerary_days} itinerary day(s)` : null, x.book_or_ask ? 'book or ask' : 'no booking or contact found'].filter(Boolean).join(' · ')} />
+                    {Object.entries(e.missing_examples ?? {}).map(([k, urls]) => (
+                        <Examples key={k} title={`No ${label[k]?.toLowerCase() ?? k} found`} items={urls.map((url) => ({ url }))} host={host} />
+                    ))}
+                    {e.rules && <p className="text-xs text-muted-foreground">Rules: {e.rules} {e.not_checked}</p>}
+                </div>
+            );
+        }
+        case 'sources':
+            return (
+                <div className="space-y-3">
+                    <Examples title="Link to other websites" items={e.examples} host={host} render={(x) => `${num(x.outside_links)} outside link(s), e.g. ${x.first.join(', ')}`} />
+                    <Examples title="No outside links in the main content" items={(e.without_examples ?? []).map((url) => ({ url }))} host={host} />
+                    {e.rules && <p className="text-xs text-muted-foreground">Rules: {e.rules} {e.not_checked}</p>}
+                </div>
+            );
+        case 'multilingual':
+            return (
+                <div className="space-y-3 text-xs">
+                    <p className="text-muted-foreground">Languages declared: {Object.entries(e.languages ?? {}).map(([l, n]) => `${l} (${num(n)})`).join(', ') || 'none'}.</p>
+                    <Examples title="lang differs from the page's own hreflang entry" items={e.mismatch_examples} host={host} render={(x) => `lang=${x.lang}, hreflang=${x.hreflang_for_this_page}`} />
+                    <p className="text-muted-foreground">{e.not_checked}</p>
+                </div>
+            );
         default:
-            return null;
+            return e.older_parser_pages ? <p className="text-xs text-muted-foreground">{num(e.older_parser_pages)} page(s) were stored by an older reader version.</p> : null;
     }
 }
 

@@ -1156,8 +1156,12 @@ impl Run {
             store::skip(&mut conn, self.crawl.id, item.id, "robots").await?;
             return Ok(());
         }
-        let wants_body =
-            self.settings.render_javascript && self.render_attempted.load(Ordering::Relaxed) < 20;
+        // A full body is needed for the render sample, and when the stored
+        // copy was read by an older parser (it lacks facts the current one
+        // stores), so no conditional request then.
+        let wants_body = (self.settings.render_javascript
+            && self.render_attempted.load(Ordering::Relaxed) < 20)
+            || stale_parser(&item);
         let opts = RequestOptions {
             if_none_match: (!wants_body)
                 .then(|| item.latest_snapshot_id.and(item.etag.clone()))
@@ -1830,9 +1834,12 @@ impl Run {
     ) -> Result<(), CrawlError> {
         let mut conn = self.conn().await?;
         let response_ms = snapshot.response_ms;
+        // A page stored by an older parser gets a new snapshot even when
+        // nothing SEO-relevant changed, so its new facts are kept.
         let changed = item.latest_signature.as_deref() != Some(signature.as_str())
             || item.latest_snapshot_id.is_none()
-            || snapshot.data.get("render_info").is_some();
+            || snapshot.data.get("render_info").is_some()
+            || (stale_parser(item) && snapshot.data.get("page").is_some());
         if changed {
             if let Some(prev_id) = item.latest_snapshot_id {
                 // Keep what the page looked like before, for regression rules.
@@ -2159,6 +2166,12 @@ fn etag(r: &seo_fetch::Response) -> Option<String> {
 
 fn last_modified(r: &seo_fetch::Response) -> Option<String> {
     r.header("last-modified").map(str::to_string)
+}
+
+/// The stored HTML of this page was read by an older parser version.
+fn stale_parser(item: &FrontierItem) -> bool {
+    item.parser_version
+        .is_some_and(|v| v < crate::html::PARSER_VERSION as i32)
 }
 
 /// Response headers kept with snapshots (SEO and security relevant only;
