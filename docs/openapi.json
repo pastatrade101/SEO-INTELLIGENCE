@@ -5238,6 +5238,7 @@
           "observed_once",
           "persistent",
           "dependent",
+          "related_latest",
           "priority_tier",
           "priority_label",
           "priority_reason",
@@ -5270,14 +5271,14 @@
           "dependent": {
             "type": "integer",
             "format": "int64",
-            "description": "Occurrences that carry the `depends_on` root cause."
+            "description": "Occurrences related to another rule's findings."
           },
           "depends_on": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Rule that this group depends on (shared root cause), when most of its\noccurrences point at pages failing for that rule."
+            "description": "The other rule most of this group's occurrences are related to (the\nsame failing destination, or the same placeholder response), shown\nonly when it covers most of the group. A shared URL, not a confirmed\ncause."
           },
           "effort": {
             "type": "string"
@@ -5339,6 +5340,18 @@
           "regressions": {
             "type": "integer",
             "format": "int64"
+          },
+          "related_latest": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Occurrences observed in the latest crawl that are related to another\nrule's findings."
+          },
+          "related_rule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The rule most occurrences in the latest crawl are related to, however\nfew they are. The health score charges those occurrences once, with\nthat rule."
           },
           "reproduced": {
             "type": "integer",
@@ -6168,6 +6181,22 @@
             "format": "int64",
             "description": "How many times each failing URL could be retried."
           },
+          "recheck_succeeded": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Of those, pages that answered normally on the recheck."
+          },
+          "rechecked": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Failed pages asked for once more after the crawl, one at a time\n(sequential recheck). `None` when the crawl made no recheck."
+          },
           "recovered_after_retry": {
             "type": [
               "integer",
@@ -6227,6 +6256,13 @@
         "type": "object",
         "description": "Crawl settings. Robots.txt compliance is always on and is not configurable.",
         "properties": {
+          "ai_user_agents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "User-agent product tokens that AI Answer Readiness evaluates against\nthe saved robots.txt (for example `GPTBot`). Empty (default) uses the\nbuilt-in list. Up to 40 tokens of letters, `_` and `-`."
+          },
           "check_external_links": {
             "type": "boolean",
             "description": "HEAD-check outbound links and images on other hosts (default true)."
@@ -6272,6 +6308,12 @@
             "type": "integer",
             "format": "int32",
             "description": "Delay between requests to the site, ms, 0-60000 (default 500). With\nseveral parallel requests the gap between two request starts is this\nvalue divided by `concurrency_per_host` (at least 100 ms), and never\nshorter than a robots.txt crawl-delay.",
+            "minimum": 0
+          },
+          "recheck_failed_sample": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Failed pages (server errors 500, 502-504, 520-524, timeouts and\nconnection failures) asked for once more after the page phase, one at\na time, 0-20 (default 5; 0 = off). The crawl's own results are kept;\nthe recheck result is reported beside them.",
             "minimum": 0
           },
           "recrawl_interval_hours": {
@@ -6609,7 +6651,7 @@
               "object",
               "null"
             ],
-            "description": "Kind-specific options: see HttpCfg, SslCfg, DnsCfg."
+            "description": "Kind-specific options: see HttpCfg, SslCfg, DnsCfg, FormCfg."
           },
           "failure_threshold": {
             "type": [
@@ -6618,6 +6660,14 @@
             ],
             "format": "int32",
             "description": "Consecutive failures before the monitor is down, 1-10 (default 2)."
+          },
+          "first_check_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the first check runs, within the next 8 days (default now).\nDaily form checks keep this time of day."
           },
           "interval_seconds": {
             "type": [
@@ -6629,14 +6679,14 @@
           },
           "kind": {
             "type": "string",
-            "description": "`http`, `ssl`, `dns`, `robots` or `sitemap`."
+            "description": "`http`, `ssl`, `dns`, `robots`, `sitemap` or `form`."
           },
           "name": {
             "type": "string"
           },
           "target": {
             "type": "string",
-            "description": "URL for http/robots/sitemap monitors (e.g. `https://example.com/robots.txt`);\nhostname for ssl/dns monitors. Must belong to the website."
+            "description": "URL for http/robots/sitemap/form monitors (e.g. `https://example.com/robots.txt`);\nhostname for ssl/dns monitors. Must belong to the website."
           }
         },
         "additionalProperties": false
@@ -7640,7 +7690,7 @@
           },
           "shares_root_cause": {
             "type": "boolean",
-            "description": "Part of it is caused by another rule (counted at a lower weight)."
+            "description": "Some of its findings are related to another rule's findings and are\ncharged with that rule instead (they stay listed)."
           },
           "title": {
             "type": "string"
@@ -11044,6 +11094,13 @@
               "$ref": "#/components/schemas/ActionItem"
             },
             "description": "Every open issue group, ranked, with up to five example URLs each.\nThe complete per-URL list is the findings endpoint filtered by\n`rule_id`."
+          },
+          "answer_readiness": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "AI Answer Readiness of the latest analysed crawl (see\n`seo_audit::answer_readiness`): a separate analysis with its own\nchecks and counts and no score. It never changes the findings or the\nhealth score above. Absent for crawls analysed before it existed."
           },
           "basis": {
             "$ref": "#/components/schemas/Basis"

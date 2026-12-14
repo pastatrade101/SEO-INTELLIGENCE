@@ -20,6 +20,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property int|null $latency_avg_ms
  * @property int|null $latency_p50_ms
  * @property int|null $latency_p95_ms
+ * @property string|null $note Why the day's last failing check failed
  */
 class MonitorDaily extends Model
 {

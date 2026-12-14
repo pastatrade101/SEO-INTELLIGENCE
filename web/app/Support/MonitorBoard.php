@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\Cache;
 class MonitorBoard
 {
     // Monitors whose failure means visitors cannot use the site.
-    private const CRITICAL_KINDS = ['http', 'ssl', 'dns'];
+    private const CRITICAL_KINDS = ['http', 'ssl', 'dns', 'form'];
 
     public const OFFLINE_KEY = 'monitor-offline';
 
@@ -123,6 +123,7 @@ class MonitorBoard
             ] : null,
             'uptime' => $uptime,
             'ssl_days' => is_numeric($sslDays) ? (int) $sslDays : null,
+            'forms' => self::forms($monitors),
             'monitors' => $monitors->map(fn ($m) => [
                 'kind' => $m['kind'],
                 'name' => $m['name'],
@@ -130,6 +131,31 @@ class MonitorBoard
             ])->values()->all(),
             'incidents' => count($incidents),
             'link' => route('admin.sites.show', $site),
+        ];
+    }
+
+    /**
+     * The site's form checks in one line: how many, how many fail now
+     * (including a first failing day, before it becomes an incident) and
+     * when they last ran.
+     *
+     * @param  Collection<int, array<string, mixed>>  $monitors
+     * @return array{count: int, failing: int, state: string, last_checked_at: string|null}|null
+     */
+    public static function forms(Collection $monitors): ?array
+    {
+        $forms = $monitors->where('kind', 'form')->where('enabled', true);
+        if ($forms->isEmpty()) {
+            return null;
+        }
+        $failing = $forms->filter(fn ($m) => $m['state'] === 'down' || (int) ($m['consecutive_failures'] ?? 0) > 0)->count();
+        $checked = $forms->pluck('last_checked_at')->filter()->sort()->last();
+
+        return [
+            'count' => $forms->count(),
+            'failing' => $failing,
+            'state' => $failing > 0 ? 'failing' : ($checked ? 'passed' : 'waiting'),
+            'last_checked_at' => $checked,
         ];
     }
 
@@ -170,7 +196,9 @@ class MonitorBoard
             || collect($incidents)->contains('severity', 'critical')) {
             return 'red';
         }
+        // A form that failed this morning: amber until a second day makes it an incident.
         if ($on->contains(fn ($m) => in_array($m['state'], ['down', 'degraded'], true))
+            || $on->contains(fn ($m) => $m['kind'] === 'form' && (int) ($m['consecutive_failures'] ?? 0) > 0)
             || collect($incidents)->contains('severity', 'warning')) {
             return 'amber';
         }

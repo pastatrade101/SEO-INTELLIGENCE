@@ -86,6 +86,10 @@ return [
             'robots' => 21600,
             'sitemap' => 86400,
         ],
+        // Form checks run once a day from this local time, spread over a few
+        // minutes so sites on one server are not all loaded at once.
+        'form_check_at' => '06:00',
+        'form_spread_minutes' => 10,
         // Seconds the status board keeps engine answers.
         'board_cache_seconds' => 60,
         // Where the checking server is, for the report's small print ("in Germany"). Empty: not said.

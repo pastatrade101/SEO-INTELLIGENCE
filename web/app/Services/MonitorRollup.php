@@ -7,6 +7,7 @@ use App\Models\MonitorDaily;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 /**
  * Writes monitor_daily: each monitor's checks per finished local day, with
@@ -76,6 +77,8 @@ class MonitorRollup
                 ? array_values(array_filter(array_column($list, 'latency_ms'), fn ($v) => $v !== null))
                 : [];
             sort($lat);
+            $failed = array_values(array_filter($list, fn ($c) => $c['outcome'] !== 'up'));
+            $note = $failed ? Str::limit((string) ($failed[count($failed) - 1]['error'] ?? ''), 290) : null;
             MonitorDaily::updateOrCreate(
                 ['monitor_id' => $m['id'], 'day' => $day->toDateString()],
                 [
@@ -89,6 +92,7 @@ class MonitorRollup
                     'latency_avg_ms' => $lat ? (int) round(array_sum($lat) / count($lat)) : null,
                     'latency_p50_ms' => $lat ? (int) self::percentile($lat, 0.5) : null,
                     'latency_p95_ms' => $lat ? (int) self::percentile($lat, 0.95) : null,
+                    'note' => $note === '' ? null : $note,
                 ],
             );
             $rows++;

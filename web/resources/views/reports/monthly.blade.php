@@ -1,5 +1,6 @@
 {{--
-    Monthly client report: five A4 pages. The same page is the PDF (dompdf,
+    Monthly client report: five A4 pages (six when form checks need a page
+    of their own). The same page is the PDF (dompdf,
     $pdf = true) and the admin preview in a browser. dompdf reads CSS 2.1
     with some CSS 3, so the layout uses tables and fixed sizes, not flex or
     grid. Everything printed is escaped with {{ }}; the two charts are SVGs
@@ -17,9 +18,13 @@
     $shownIncidents = collect($incidents)->sortByDesc(fn ($i) => [$i['outage'], $i['minutes']])->take(5)->sortBy('sort')->values()->all();
     $renewals = $v->renewalRows();
     $watched = $v->watchedRows();
+    $forms = $v->formRows();
     $chart = $v->responseChart();
     $trend = $v->trendChart();
-    $pages = 5;
+    // Form checks share page 3 unless they would push it over: then they get page 4.
+    $formsPage = $v->formsOwnPage();
+    $pages = $formsPage ? 6 : 5;
+    $after = $formsPage ? 1 : 0;
     $font = fn (string $file) => $pdf ? public_path('fonts/report/'.$file) : asset('fonts/report/'.$file);
     $img = fn (?string $svg) => $svg ? 'data:image/svg+xml;base64,'.base64_encode($svg) : null;
     $title = $v->domain().' · '.$v->monthLabel();
@@ -74,6 +79,9 @@
         .list th { text-align: left; font-size: 7.5pt; letter-spacing: .06em; text-transform: uppercase; color: #7a7d83; padding: 0 3mm 2mm 0; border-bottom: 1px solid #d9d4ca; }
         .list td { padding: 2mm 3mm 2mm 0; border-bottom: 1px solid #eeeae3; vertical-align: top; }
         .list .num { white-space: nowrap; }
+        /* Page 3 with form checks: tighter, so renewals, forms and checks stay on one page. */
+        .tight .section { margin-top: 6mm; }
+        .tight .list td { padding: 1.4mm 3mm 1.4mm 0; }
 
         .cal { margin: 2mm 0 0 -1.4mm; border-collapse: separate; border-spacing: 1.4mm; }
         .cal th { width: 12mm; font-size: 7.5pt; color: #7a7d83; font-weight: 600; text-align: center; padding: 0; }
@@ -195,8 +203,8 @@
     @include('reports.partials.foot', ['n' => 2])
 </div>
 
-{{-- Page 3: renewals and checks --}}
-<div class="page">
+{{-- Page 3: renewals, form checks and what is watched --}}
+<div class="page{{ $forms && ! $formsPage ? ' tight' : '' }}">
     @include('reports.partials.top')
     <div class="section" style="margin-top:8mm">
         <h2>Renewals</h2>
@@ -218,6 +226,10 @@
         @endif
     </div>
 
+    @if ($forms && ! $formsPage)
+        @include('reports.partials.forms')
+    @endif
+
     <div class="section">
         <h2>What we watch</h2>
         <p class="sub">Checks that run day and night from our monitoring server.</p>
@@ -230,6 +242,15 @@
     </div>
     @include('reports.partials.foot', ['n' => 3])
 </div>
+
+@if ($formsPage)
+    {{-- Page 4 when there are many forms or failures: form checks --}}
+    <div class="page">
+        @include('reports.partials.top')
+        @include('reports.partials.forms', ['first' => true])
+        @include('reports.partials.foot', ['n' => 4])
+    </div>
+@endif
 
 {{-- Page 4: search health --}}
 <div class="page">
@@ -278,7 +299,7 @@
             <p class="sub" style="margin-top:4mm">{{ $m['seo_note'] ?? 'No SEO check this month.' }}</p>
         @endif
     </div>
-    @include('reports.partials.foot', ['n' => 4])
+    @include('reports.partials.foot', ['n' => 4 + $after])
 </div>
 
 {{-- Page 5: work done and next steps --}}
@@ -304,7 +325,7 @@
     <div class="section">
         <p class="small muted">About these numbers. Uptime and response times are measured from one monitoring server{{ config('seo.monitor.location') ? ' in '.config('seo.monitor.location') : '' }}, not from your visitors' devices. When our own server lost its connection, those minutes are left out rather than counted against your website. Times are East Africa Time. The SEO Health score is a technical summary of the pages we checked; it is not a Google ranking or a traffic forecast.</p>
     </div>
-    @include('reports.partials.foot', ['n' => 5])
+    @include('reports.partials.foot', ['n' => 5 + $after])
 </div>
 
 @if (! $pdf)

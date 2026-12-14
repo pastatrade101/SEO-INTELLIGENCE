@@ -3,6 +3,7 @@
 use App\Http\Controllers\Admin\CheckController;
 use App\Http\Controllers\Admin\ClientController;
 use App\Http\Controllers\Admin\DashboardController;
+use App\Http\Controllers\Admin\FormMonitorController;
 use App\Http\Controllers\Admin\IncidentController;
 use App\Http\Controllers\Admin\PlanController;
 use App\Http\Controllers\Admin\QuoteRequestController;
@@ -46,6 +47,9 @@ Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(func
         Route::get('/sites/{site}', [SiteController::class, 'show'])->name('sites.show');
         Route::put('/sites/{site}', [SiteController::class, 'update'])->name('sites.update');
         Route::delete('/sites/{site}', [SiteController::class, 'destroy'])->name('sites.destroy');
+        Route::get('/sites/{site}/forms/scan', [FormMonitorController::class, 'scan'])->middleware('throttle:10,1')->name('sites.forms.scan');
+        Route::post('/sites/{site}/forms', [FormMonitorController::class, 'store'])->name('sites.forms.store');
+        Route::delete('/sites/{site}/forms/{monitor}', [FormMonitorController::class, 'destroy'])->whereUuid('monitor')->name('sites.forms.destroy');
 
         Route::get('/clients', [ClientController::class, 'index'])->name('clients.index');
         Route::put('/clients/{client}', [ClientController::class, 'update'])->name('clients.update');

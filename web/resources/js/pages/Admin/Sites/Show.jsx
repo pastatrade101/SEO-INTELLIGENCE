@@ -1,9 +1,10 @@
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { ArrowLeft, ChevronRight, ExternalLink, Pencil, Trash2 } from 'lucide-react';
+import { ArrowLeft, ChevronRight, ExternalLink, FileSearch, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import AdminLayout from '@/components/admin/AdminLayout';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
 import { Field, PlanCards, Segmented } from '@/components/admin/FormBits';
+import { FindFormsDialog, FormRow, RemoveFormDialog } from '@/components/admin/FormChecks';
 import IncidentList from '@/components/admin/IncidentList';
 import Modal from '@/components/admin/Modal';
 import { every, MonitorState, SITE_STATUS } from '@/components/admin/MonitorBits';
@@ -21,13 +22,22 @@ const day = (d) => new Date(`${d}T00:00:00`).toLocaleDateString('en-GB', { day: 
 
 // One client site: its checks with their last result, its incidents, and
 // its plan and status (edited in a popup; pausing switches every check off).
-export default function SiteShow({ site, monitors, incidents, error, plans, statuses, renewals = [], reports = [], renewals_link }) {
+export default function SiteShow({ site, monitors, incidents, error, plans, statuses, renewals = [], reports = [], renewals_link, find_forms = false }) {
     const { admin } = usePage().props;
     const [editing, setEditing] = useState(false);
     const [removing, setRemoving] = useState(false);
     const [busy, setBusy] = useState(false);
     const [editingRenewal, setEditingRenewal] = useState(null);
     const [renewing, setRenewing] = useState(null);
+    const [finding, setFinding] = useState(find_forms);
+    const [removingForm, setRemovingForm] = useState(null);
+    const checks = monitors.filter((m) => m.kind !== 'form');
+    const forms = monitors.filter((m) => m.kind === 'form');
+    const closeFinder = () => {
+        setFinding(false);
+        // Opened by the add-site step: drop ?find=forms so a reload does not open it again.
+        if (find_forms) window.history.replaceState(window.history.state, '', window.location.pathname);
+    };
     const form = useForm({ plan_id: site.plan_id ?? '', status: site.status, renews_on: site.renews_on ?? '', notes: site.notes ?? '' });
 
     const closeEdit = () => {
@@ -66,7 +76,7 @@ export default function SiteShow({ site, monitors, incidents, error, plans, stat
                 <Card>
                     <div className="overview-priorities-heading"><div><h3>Checks</h3><p>What the monitor looks at, and the last result of each.</p></div></div>
                     <ul className="border-t border-hairline md:hidden">
-                        {monitors.map((m) => (
+                        {checks.map((m) => (
                             <li key={m.id} className="border-b border-hairline px-4 py-3 last:border-0">
                                 <div className="flex items-center justify-between gap-3"><span className="font-medium">{m.name}</span><MonitorState state={m.state} /></div>
                                 <div className="mt-1 text-xs text-muted-foreground">
@@ -90,7 +100,7 @@ export default function SiteShow({ site, monitors, incidents, error, plans, stat
                                 </tr>
                             </thead>
                             <tbody>
-                                {monitors.map((m) => (
+                                {checks.map((m) => (
                                     <tr key={m.id} className="border-b border-hairline align-top last:border-0">
                                         <td className="px-4 py-3"><div className="font-medium">{m.name}</div><div className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{m.target}</div></td>
                                         <td className="px-3 py-3"><MonitorState state={m.state} />{m.since && m.state !== 'unknown' && <div className="mt-1 text-xs text-muted-foreground" title={dateTime(m.since)}>since {ago(m.since)}</div>}</td>
@@ -106,6 +116,20 @@ export default function SiteShow({ site, monitors, incidents, error, plans, stat
                             </tbody>
                         </table>
                     </div>
+                </Card>
+
+                <Card>
+                    <div className="overview-priorities-heading">
+                        <div><h3>Forms</h3><p>Checked every morning at about 06:00. Nothing is sent. Two failing mornings in a row raise an alert.</p></div>
+                        <Button size="sm" variant="outline" onClick={() => setFinding(true)} disabled={site.status === 'cancelled'}><FileSearch aria-hidden />Find forms</Button>
+                    </div>
+                    {forms.length === 0 ? (
+                        <p className="border-t border-hairline px-[18px] py-4 text-sm text-muted-foreground">No forms watched yet. Find forms reads the home and contact pages and lists the forms and booking widgets on them.</p>
+                    ) : (
+                        <ul className="border-t border-hairline">
+                            {forms.map((m) => <FormRow key={m.id} m={m} onRemove={setRemovingForm} />)}
+                        </ul>
+                    )}
                 </Card>
 
                 <Card>
@@ -195,6 +219,8 @@ export default function SiteShow({ site, monitors, incidents, error, plans, stat
                 </Field>
             </Modal>
 
+            <FindFormsDialog open={finding} onClose={closeFinder} scanUrl={site.forms_scan} storeUrl={site.forms_store} site={site.host.replace(/^www\./, '')} />
+            <RemoveFormDialog form={removingForm} onClose={() => setRemovingForm(null)} />
             {editingRenewal && <EditRenewalDialog row={editingRenewal} onClose={() => setEditingRenewal(null)} />}
             {renewing && <RenewedDialog row={renewing} onClose={() => setRenewing(null)} />}
 

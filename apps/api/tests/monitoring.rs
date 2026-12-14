@@ -352,3 +352,102 @@ async fn downtime_raises_one_incident_notifies_signed_and_recovers() {
         .await;
     assert!(b.as_array().unwrap().is_empty());
 }
+
+/// The contact page the form monitor watches: the form, or (when broken)
+/// the page without it.
+async fn contact(State(f): State<Arc<Fx>>) -> axum::response::Html<&'static str> {
+    axum::response::Html(if f.healthy.load(Ordering::SeqCst) {
+        r#"<form id="enquiry" method="post"><input name="name"><textarea name="message"></textarea></form>"#
+    } else {
+        "<p>Call us instead.</p>"
+    })
+}
+
+#[tokio::test]
+async fn form_check_alerts_after_two_failing_days_and_keeps_its_time() {
+    let app = TestApp::new().await;
+    let fx = Arc::new(Fx::default());
+    fx.healthy.store(true, Ordering::SeqCst);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let router = Router::new()
+        .route("/contact", get(contact))
+        .with_state(fx.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let org = app.org("form-org").await;
+    let (_, website) = app.site(&app.admin_token, org, HOST).await;
+    let w = worker(&app);
+    let url = format!("/api/v1/orgs/{org}/websites/{website}/monitors");
+    let target = format!("http://{HOST}:{port}/contact");
+
+    // Options are checked: a broken selector and unknown keys are refused,
+    // and so is a first check more than 8 days ahead.
+    for bad in [
+        json!({"kind": "form", "name": "Contact form", "target": target, "config": {"selector": "#["}}),
+        json!({"kind": "form", "name": "Contact form", "target": target, "config": {"submit": true}}),
+        json!({"kind": "form", "name": "Contact form", "target": target,
+               "first_check_at": (chrono::Utc::now() + chrono::Duration::days(9)).to_rfc3339()}),
+    ] {
+        let (s, b) = app
+            .call("POST", &url, Some(&app.admin_token), Some(bad))
+            .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    }
+    let first = chrono::Utc::now() + chrono::Duration::hours(5);
+    let (s, m) = app
+        .call(
+            "POST",
+            &url,
+            Some(&app.admin_token),
+            Some(
+                json!({"kind": "form", "name": "Contact form", "target": target,
+                        "config": {"selector": "#enquiry", "fields": ["name", "message"]},
+                        "interval_seconds": 86_400, "failure_threshold": 2,
+                        "first_check_at": first.to_rfc3339()}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{m}");
+    let next: chrono::DateTime<chrono::Utc> = m["next_check_at"].as_str().unwrap().parse().unwrap();
+    assert!(
+        (next - first).num_milliseconds().abs() < 1,
+        "first check at {next}, asked {first}"
+    );
+
+    // Passing, then one failing day: no incident yet.
+    tick(&app, &w).await;
+    assert!(incidents(&app, org).await.is_empty());
+    fx.healthy.store(false, Ordering::SeqCst);
+    tick(&app, &w).await;
+    assert!(
+        incidents(&app, org).await.is_empty(),
+        "one failing day is not an incident"
+    );
+    // The second failing day: one critical incident with the reason.
+    tick(&app, &w).await;
+    let list = incidents(&app, org).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["severity"], "critical");
+    assert_eq!(
+        list[0]["title"],
+        "Form check failed 2 days running: Contact form"
+    );
+    // Back: resolved.
+    fx.healthy.store(true, Ordering::SeqCst);
+    tick(&app, &w).await;
+    let list = incidents(&app, org).await;
+    assert_eq!(list[0]["status"], "resolved", "{list:?}");
+
+    // A daily form check keeps its time of day: due 2 days and 3 hours ago,
+    // the next one is 3 days after that (21 hours from now), not a day from now.
+    let due: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "UPDATE monitors SET next_check_at = now() - interval '51 hours' RETURNING next_check_at",
+    )
+    .fetch_one(&app.db.owner)
+    .await
+    .unwrap();
+    let mut conn = app.db.worker.acquire().await.unwrap();
+    let claimed = seo_db::monitoring::claim_due(&mut conn, 10).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!((claimed[0].2 - due).num_seconds(), 3 * 86_400);
+}

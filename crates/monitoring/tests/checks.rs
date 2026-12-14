@@ -103,6 +103,116 @@ async fn robots_and_sitemap_checks() {
     assert_eq!(missing.outcome, "down");
 }
 
+async fn form_fixture() -> u16 {
+    use axum::response::Html;
+    use axum::routing::post;
+    let page = |action: &'static str, token: &'static str| {
+        move || async move {
+            Html(format!(
+                r#"<form id="enquiry" action="{action}" method="post">
+                     <input type="hidden" name="_token" value="{token}">
+                     <input name="name"><input name="email"><textarea name="message"></textarea>
+                   </form>
+                   <script src="/widget/loader.js"></script>"#
+            ))
+        }
+    };
+    let app = Router::new()
+        .route("/contact", get(page("/send", "t0k3n")))
+        .route("/moved", get(page("/gone", "t0k3n")))
+        .route("/broken", get(page("/send", "")))
+        .route("/plain", get(|| async { Html("<p>No form here.</p>") }))
+        // Answers only to submissions, like many form handlers.
+        .route("/send", post(|| async { "thanks" }))
+        .route("/widget/loader.js", get(|| async { "window.widget = 1;" }));
+    let l = tokio::net::TcpListener::bind((LOCAL, 0))
+        .await
+        .expect("bind");
+    let port = l.local_addr().expect("addr").port();
+    tokio::spawn(async move { axum::serve(l, app).await.expect("serve") });
+    port
+}
+
+#[tokio::test]
+async fn form_checks() {
+    let port = form_fixture().await;
+    let f = fetcher();
+    let url = |p: &str| format!("http://{HOST}:{port}{p}");
+    let cfg = FormConfig {
+        selector: Some("#enquiry".into()),
+        fields: vec!["name".into(), "email".into(), "message".into()],
+        script: Some("/widget/loader.js".into()),
+        skip_action: false,
+    };
+
+    let ok = check_form(&f, &url("/contact"), &cfg).await;
+    assert_eq!(ok.outcome, "up", "{:?}", ok.error);
+    assert_eq!(ok.details["form"]["method"], "post");
+    assert_eq!(
+        ok.details["action_status"], 405,
+        "a POST-only handler answers"
+    );
+    assert_eq!(ok.details["script_status"], 200);
+
+    let gone = check_form(&f, &url("/moved"), &cfg).await;
+    assert_eq!(gone.outcome, "down");
+    assert!(
+        gone.error
+            .as_deref()
+            .unwrap_or("")
+            .contains("no longer exists (HTTP 404)"),
+        "{:?}",
+        gone.error
+    );
+    let skipped = check_form(
+        &f,
+        &url("/moved"),
+        &FormConfig {
+            skip_action: true,
+            ..cfg.clone()
+        },
+    )
+    .await;
+    assert_eq!(skipped.outcome, "up", "{:?}", skipped.error);
+
+    let token = check_form(&f, &url("/broken"), &cfg).await;
+    assert_eq!(
+        token.error.as_deref(),
+        Some("the form's security token (CSRF) is empty")
+    );
+
+    let missing = check_form(&f, &url("/plain"), &cfg).await;
+    assert_eq!(
+        missing.error.as_deref(),
+        Some("the form is no longer on the page")
+    );
+    assert_eq!(
+        missing.status_code,
+        Some(200),
+        "the page answered: the server is online"
+    );
+
+    let not_found = check_form(&f, &url("/nope"), &cfg).await;
+    assert_eq!(
+        not_found.error.as_deref(),
+        Some("the page answered HTTP 404")
+    );
+
+    let widget = FormConfig {
+        script: Some("/widget/missing.js".into()),
+        ..Default::default()
+    };
+    let w = check_form(&f, &url("/contact"), &widget).await;
+    assert!(
+        w.error
+            .as_deref()
+            .unwrap_or("")
+            .contains("no longer on the page"),
+        "{:?}",
+        w.error
+    );
+}
+
 async fn tls_fixture(days_valid: i64) -> (u16, CertificateDer<'static>) {
     let mut params = rcgen::CertificateParams::new(vec![HOST.to_string()]).expect("params");
     use chrono::Datelike;

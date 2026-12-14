@@ -3,12 +3,13 @@ name = "seo-monitoring"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Website operations checks: HTTP uptime, TLS certificates, DNS changes, robots.txt and sitemap availability"
+description = "Website operations checks: HTTP uptime, TLS certificates, DNS changes, robots.txt and sitemap availability, forms"
 
 [dependencies]
 seo-db.workspace = true
 seo-fetch.workspace = true
 seo-crawler.workspace = true
+scraper.workspace = true
 async-trait.workspace = true
 hickory-resolver.workspace = true
 rustls.workspace = true

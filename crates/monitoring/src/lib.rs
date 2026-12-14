@@ -22,6 +22,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+pub mod form;
+pub use form::{check_form, FormConfig};
+
 fn down(error: impl Into<String>, latency: Option<i32>, details: Value) -> CheckResult {
     CheckResult {
         outcome: "down",

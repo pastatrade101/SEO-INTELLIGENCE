@@ -375,6 +375,7 @@ final class MonthlyReportView
             'Sitemap is down' => 'Sitemap could not be read',
             'Sitemap degraded' => 'Sitemap had problems',
             'Sitemap changed' => 'Sitemap changed',
+            'Form check failed' => 'A form stopped working',
         ];
         foreach ($map as $prefix => $words) {
             if (str_starts_with($title, $prefix)) {
@@ -436,6 +437,8 @@ final class MonthlyReportView
             'robots' => ['robots.txt', 'Checks search engines are allowed in'],
             'sitemap' => ['Sitemap', 'Checks the list of pages search engines read'],
         ];
+        // Forms have their own section on the same page.
+        $watched = array_values(array_filter($this->m['watched'] ?? [], fn ($w) => $w['kind'] !== 'form'));
 
         return array_map(fn ($w) => [
             'what' => $words[$w['kind']][0] ?? $w['name'],
@@ -447,10 +450,80 @@ final class MonthlyReportView
                 'off' => 'Paused',
                 default => 'Not checked yet',
             },
-        ], $this->m['watched'] ?? []);
+        ], $watched);
     }
 
-    /** @return array{name: string, url: string, url_label: string, accent: string} */
+    /**
+     * Form checks for page 3: each form's passed days out of checked days,
+     * and the failed days with their reasons.
+     *
+     * @return list<array{name: string, page: string, result: string, tone: string, failures: list<string>}>
+     */
+    public function formRows(): array
+    {
+        return array_map(function ($f) {
+            $checked = (int) $f['days_checked'];
+            $passed = (int) $f['days_passed'];
+
+            return [
+                'name' => (string) $f['name'],
+                'page' => preg_replace('~^https?://(www\.)?~', '', rtrim((string) $f['page'], '/')) ?: (string) $f['page'],
+                'result' => $checked === 0 ? 'Not checked yet' : "$passed of $checked ".($checked === 1 ? 'day' : 'days').' passed',
+                'tone' => $checked === 0 ? 'none' : ($passed === $checked ? 'good' : ($passed >= $checked - 1 ? 'warn' : 'bad')),
+                'failures' => $this->failureLines($f['failures'] ?? []),
+            ];
+        }, $this->m['forms'] ?? []);
+    }
+
+    /**
+     * True when renewals, form checks and the watched list would not fit on
+     * page 3 together: the form checks then get a page of their own. An
+     * estimate in table lines (a renewal or form row is two lines; a long
+     * failure reason wraps).
+     */
+    public function formsOwnPage(): bool
+    {
+        $forms = $this->formRows();
+        if ($forms === []) {
+            return false;
+        }
+        $lines = 2 * count($this->renewalRows()) + count($this->watchedRows());
+        foreach ($forms as $f) {
+            $wrapped = array_sum(array_map(fn ($l) => max(1, (int) ceil(mb_strlen($l) / 58)), $f['failures']));
+            $lines += max(2, $wrapped);
+        }
+
+        return $lines > 16;
+    }
+
+    /**
+     * The first three failed days with their reasons, then how many more.
+     *
+     * @param  list<array{day: string, note: string|null}>  $failures
+     * @return list<string>
+     */
+    private function failureLines(array $failures): array
+    {
+        $lines = array_map(
+            fn ($x) => $this->date($x['day'], 'j M').': '.($x['note'] ? self::sentence($x['note']) : 'the check failed.'),
+            array_slice($failures, 0, 3),
+        );
+        if (count($failures) > 3) {
+            $more = count($failures) - 3;
+            $lines[] = "And $more more ".($more === 1 ? 'day' : 'days').'.';
+        }
+
+        return $lines;
+    }
+
+    /** "the form is missing a field: phone" → "The form is missing a field: phone." */
+    private static function sentence(string $s): string
+    {
+        $s = Str::ucfirst(trim($s));
+
+        return preg_match('/[.!?]$/', $s) ? $s : "$s.";
+    }
+
     /**
      * The admin's note on how an incident was closed, or null for the engine's
      * own words (it writes "recovered" when the next check passes), which read
@@ -466,6 +539,7 @@ final class MonthlyReportView
         return Str::ucfirst($r);
     }
 
+    /** @return array{name: string, url: string, url_label: string, accent: string} */
     public function brand(): array
     {
         $url = (string) (config('seo.report.brand_url') ?: url('/'));

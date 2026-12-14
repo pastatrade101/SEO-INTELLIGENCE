@@ -364,6 +364,59 @@ class MaintenanceEngine
         }
     }
 
+    /**
+     * Watches a form or booking widget once a day (passive: nothing is
+     * submitted). Two failing days in a row raise a critical incident.
+     *
+     * @param  array{name: string, page: string, selector?: string|null, fields?: list<string>, script?: string|null, skip_action?: bool}  $f
+     * @return array<string, mixed> The engine monitor.
+     */
+    public function addFormMonitor(ClientSite $site, array $f): array
+    {
+        $org = $this->orgId();
+        $config = array_filter([
+            'selector' => $f['selector'] ?? null,
+            'fields' => array_values($f['fields'] ?? []),
+            'script' => $f['script'] ?? null,
+            'skip_action' => (bool) ($f['skip_action'] ?? false),
+        ], fn ($v) => $v !== null && $v !== [] && $v !== false);
+
+        return $this->engine->api('POST', "/orgs/$org/websites/{$site->engine_website_id}/monitors", [
+            'kind' => 'form',
+            'name' => $f['name'],
+            'target' => $f['page'],
+            'config' => (object) $config,
+            'interval_seconds' => 86400,
+            'failure_threshold' => 2,
+            'first_check_at' => self::nextFormCheck()->utc()->toIso8601ZuluString(),
+        ]);
+    }
+
+    /** The next local form-check time (06:00 by default) plus a few random minutes. */
+    public static function nextFormCheck(?CarbonInterface $now = null): Carbon
+    {
+        $now = Carbon::parse($now ?? now())->setTimezone(Renewals::tz());
+        [$h, $m] = array_map('intval', explode(':', (string) config('seo.monitor.form_check_at', '06:00')) + [1 => 0]);
+        $at = $now->copy()->setTime($h, $m)->addSeconds(random_int(0, max(0, (int) config('seo.monitor.form_spread_minutes', 10)) * 60));
+        if ($at->lte($now->copy()->addMinutes(5))) {
+            $at->addDay();
+        }
+
+        return $at;
+    }
+
+    /** Deletes one of the site's monitors (only one that belongs to the site). */
+    public function removeMonitor(ClientSite $site, string $monitorId): bool
+    {
+        $org = $this->orgId();
+        if (! collect($this->monitors($site->engine_website_id))->contains('id', $monitorId)) {
+            return false;
+        }
+        $this->engine->api('DELETE', "/orgs/$org/monitors/$monitorId");
+
+        return true;
+    }
+
     /** Deletes the engine website with its monitors and history. */
     public function removeSite(ClientSite $site): void
     {

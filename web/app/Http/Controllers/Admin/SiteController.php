@@ -96,10 +96,11 @@ class SiteController extends Controller
         }
         MaintenanceEngine::forgetBoard();
 
-        return to_route('admin.sites.show', $site)->with('notice', "Watching {$where['host']}. The first checks run within a few minutes.");
+        // The site page opens the form finder, to offer the forms it finds.
+        return to_route('admin.sites.show', [$site, 'find' => 'forms'])->with('notice', "Watching {$where['host']}. The first checks run within a few minutes.");
     }
 
-    public function show(ClientSite $site): Response
+    public function show(Request $request, ClientSite $site): Response
     {
         $site->load(['client', 'plan']);
         $monitors = [];
@@ -120,6 +121,14 @@ class SiteController extends Controller
                     'latency_ms' => $last['latency_ms'] ?? null,
                     'error' => $last && $last['outcome'] !== 'up' ? ($last['error'] ?? null) : null,
                     'days_remaining' => $last['details']['days_remaining'] ?? null,
+                    'form' => $m['kind'] === 'form' ? [
+                        'fields' => array_values((array) ($m['config']['fields'] ?? [])),
+                        'script' => $m['config']['script'] ?? null,
+                        'skip_action' => (bool) ($m['config']['skip_action'] ?? false),
+                        'failing_days' => (int) ($m['consecutive_failures'] ?? 0),
+                        'threshold' => (int) ($m['failure_threshold'] ?? 2),
+                        'destroy' => route('admin.sites.forms.destroy', [$site, $m['id']]),
+                    ] : null,
                 ];
             }
             $incidents = array_map(fn ($i) => IncidentController::row($i, [$site->engine_website_id => $site]), $this->engine->incidents(null, $site->engine_website_id, 20));
@@ -141,7 +150,10 @@ class SiteController extends Controller
                 'notes' => $site->notes,
                 'update' => route('admin.sites.update', $site),
                 'destroy' => route('admin.sites.destroy', $site),
+                'forms_scan' => route('admin.sites.forms.scan', $site),
+                'forms_store' => route('admin.sites.forms.store', $site),
             ],
+            'find_forms' => $request->query('find') === 'forms' && $site->watched(),
             'monitors' => $monitors,
             'incidents' => $incidents,
             'renewals' => $site->renewals()->with('site.client')->get()

@@ -1,4 +1,4 @@
-//! Uptime/SSL/DNS/robots/sitemap monitors, incidents, notification channels
+//! Uptime/SSL/DNS/robots/sitemap/form monitors, incidents, notification channels
 //! and maintenance windows.
 
 use axum::extract::{Path, Query, State};
@@ -41,7 +41,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_window))
 }
 
-const KINDS: &[&str] = &["http", "ssl", "dns", "robots", "sitemap"];
+const KINDS: &[&str] = &["http", "ssl", "dns", "robots", "sitemap", "form"];
 const ALERT_SEVERITIES: &[&str] = &["info", "warning", "critical"];
 
 // ------------------------------------------------------------------ monitors
@@ -61,6 +61,9 @@ fn monitor_config(v: &mut Validator, kind: &str, config: Option<Value>) -> Value
             .map_err(|e| e.to_string())
             .and_then(|c| c.check()),
         "dns" => serde_json::from_value::<DnsCfg>(config.clone())
+            .map_err(|e| e.to_string())
+            .and_then(|c| c.check()),
+        "form" => serde_json::from_value::<FormCfg>(config.clone())
             .map_err(|e| e.to_string())
             .and_then(|c| c.check()),
         _ => {
@@ -159,6 +162,53 @@ impl DnsCfg {
     }
 }
 
+/// Options of a `form` monitor (a passive check: nothing is submitted).
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FormCfg {
+    /// CSS selector of the form, e.g. `#contact-form` (default: the first
+    /// form that has all the fields).
+    #[serde(default)]
+    selector: Option<String>,
+    /// Names of the fields the form must still have (at most 40).
+    #[serde(default)]
+    fields: Vec<String>,
+    /// Part of a booking widget's script address, e.g. `widget.bokun.io`:
+    /// the script must be on the page and load.
+    #[serde(default)]
+    script: Option<String>,
+    /// Do not visit the address the form sends to.
+    #[serde(default)]
+    #[allow(dead_code)] // read by the worker's check
+    skip_action: bool,
+}
+
+impl FormCfg {
+    fn check(self) -> Result<(), String> {
+        if let Some(sel) = &self.selector {
+            if sel.trim().is_empty() || sel.len() > 300 || scraper::Selector::parse(sel).is_err() {
+                return Err("selector: a valid CSS selector of at most 300 characters".into());
+            }
+        }
+        if self.fields.len() > 40
+            || self
+                .fields
+                .iter()
+                .any(|f| f.trim().is_empty() || f.len() > 200)
+        {
+            return Err("fields: at most 40 names of 1-200 characters".into());
+        }
+        if self
+            .script
+            .as_ref()
+            .is_some_and(|t| t.trim().len() < 3 || t.len() > 500)
+        {
+            return Err("script: 3-500 characters".into());
+        }
+        Ok(())
+    }
+}
+
 /// The monitor's host must belong to the website (its primary domain, a
 /// subdomain of it, or an attached domain), so monitors cannot be pointed at
 /// unrelated third-party hosts.
@@ -202,19 +252,22 @@ fn monitor_target(v: &mut Validator, kind: &str, target: &str) -> Option<(String
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateMonitor {
-    /// `http`, `ssl`, `dns`, `robots` or `sitemap`.
+    /// `http`, `ssl`, `dns`, `robots`, `sitemap` or `form`.
     pub kind: String,
     pub name: String,
-    /// URL for http/robots/sitemap monitors (e.g. `https://example.com/robots.txt`);
+    /// URL for http/robots/sitemap/form monitors (e.g. `https://example.com/robots.txt`);
     /// hostname for ssl/dns monitors. Must belong to the website.
     pub target: String,
-    /// Kind-specific options: see HttpCfg, SslCfg, DnsCfg.
+    /// Kind-specific options: see HttpCfg, SslCfg, DnsCfg, FormCfg.
     #[schema(value_type = Option<Object>)]
     pub config: Option<Value>,
     /// 60-86400 (default 300).
     pub interval_seconds: Option<i32>,
     /// Consecutive failures before the monitor is down, 1-10 (default 2).
     pub failure_threshold: Option<i32>,
+    /// When the first check runs, within the next 8 days (default now).
+    /// Daily form checks keep this time of day.
+    pub first_check_at: Option<DateTime<Utc>>,
 }
 
 #[utoipa::path(post, path = "/api/v1/orgs/{org_id}/websites/{website_id}/monitors", tag = "monitoring",
@@ -244,6 +297,13 @@ async fn create_monitor(
     if !(1..=10).contains(&threshold) {
         v.fail("failure_threshold", "must be 1-10");
     }
+    let now = Utc::now();
+    if req
+        .first_check_at
+        .is_some_and(|t| t < now - ChronoDuration::hours(1) || t > now + ChronoDuration::days(8))
+    {
+        v.fail("first_check_at", "must be within the next 8 days");
+    }
     let mut tx = TenantTx::begin(&s.pool, a.org_id).await?;
     if let Some((_, host)) = &target {
         if !host_belongs(&mut tx, website_id, host).await? {
@@ -265,6 +325,7 @@ async fn create_monitor(
             config: &config,
             interval_seconds: interval,
             failure_threshold: threshold,
+            first_check_at: req.first_check_at,
         },
     )
     .await?;

@@ -229,6 +229,22 @@ class MonthlyReports
             ])
             ->values()->all();
 
+        // Form checks: days passed out of days checked, with the reason for each failed day.
+        $forms = $monitors->where('kind', 'form')->map(function ($m) use ($first, $lastDay) {
+            $days = $first->lte($lastDay)
+                ? MonitorDaily::where('monitor_id', $m['id'])->whereBetween('day', [$first->toDateString(), $lastDay->toDateString()])
+                    ->where('checks', '>', 0)->orderBy('day')->get()
+                : collect();
+
+            return [
+                'name' => (string) $m['name'],
+                'page' => (string) $m['target'],
+                'days_checked' => $days->count(),
+                'days_passed' => $days->where('down', 0)->count(),
+                'failures' => $days->where('down', '>', 0)->map(fn (MonitorDaily $d) => ['day' => $d->day, 'note' => $d->note])->values()->all(),
+            ];
+        })->values()->all();
+
         $order = array_flip(array_keys(Renewal::KINDS));
         $renewals = $site->renewals->where('kind', '!=', 'plan')
             ->sortBy(fn ($x) => $order[$x->kind] ?? 99)
@@ -273,6 +289,7 @@ class MonthlyReports
             'days' => $days,
             'incidents' => $incidents,
             'renewals' => $renewals,
+            'forms' => $forms,
             'watched' => $monitors->map(fn ($m) => [
                 'kind' => $m['kind'],
                 'name' => $m['name'],

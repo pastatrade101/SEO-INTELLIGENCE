@@ -43,7 +43,17 @@ function SslDays({ days }) {
     return <span className={days <= 7 ? 'text-flag-high' : days <= 14 ? 'text-sev-medium' : ''}>{num(days)} days</span>;
 }
 
-const others = (s) => s.monitors.filter((m) => m.kind !== 'http' && m.kind !== 'ssl');
+function Forms({ forms, compact = false }) {
+    if (!forms) return <span className="text-muted-foreground">None</span>;
+    if (forms.state === 'waiting') return <span className="text-muted-foreground">{compact ? 'Waiting' : 'First check tomorrow'}</span>;
+    const when = forms.last_checked_at ? <span className="text-muted-foreground" title={dateTime(forms.last_checked_at)}> · {ago(forms.last_checked_at)}</span> : null;
+    if (forms.state === 'failing') {
+        return <span className="text-flag-high">{forms.count > 1 ? `${forms.failing} of ${forms.count} failing` : 'Failing'}{!compact && when}</span>;
+    }
+    return <span>{forms.count > 1 ? `${forms.count} passed` : 'Passed'}{!compact && when}</span>;
+}
+
+const others = (s) => s.monitors.filter((m) => !['http', 'ssl', 'form'].includes(m.kind));
 const otherVariant = (state) => (state === 'up' ? 'outline' : state === 'down' ? 'high' : state === 'degraded' ? 'medium' : 'default');
 const otherLabel = (m) => `${KIND_LABEL[m.kind] ?? m.name}${m.state === 'down' ? ' failing' : m.state === 'degraded' ? ' warning' : ''}`;
 
@@ -102,10 +112,11 @@ export default function SitesIndex({ sites, counts, error, offline, alerts_to, c
                                                 {s.incidents > 0 && <Badge variant="high" className="shrink-0">{num(s.incidents)} open</Badge>}
                                             </span>
                                             <span className="block truncate text-xs text-muted-foreground">{s.client}{s.plan ? ` · ${s.plan}` : ''}{s.status !== 'active' ? ` · ${SITE_STATUS[s.status]}` : ''}</span>
-                                            <span className="mt-2.5 grid grid-cols-3 gap-2 text-xs">
+                                            <span className="mt-2.5 grid grid-cols-2 gap-x-2 gap-y-2.5 text-xs min-[400px]:grid-cols-4">
                                                 <span><span className="block text-muted-foreground">Home page</span><HomeLine site={s} compact /></span>
                                                 <span><span className="block text-muted-foreground">Uptime, 24 h</span><Uptime uptime={s.uptime} /></span>
                                                 <span><span className="block text-muted-foreground">Certificate</span><SslDays days={s.ssl_days} /></span>
+                                                <span><span className="block text-muted-foreground">Forms</span><Forms forms={s.forms} compact /></span>
                                             </span>
                                             {others(s).some((m) => m.state === 'down' || m.state === 'degraded') && (
                                                 <span className="mt-2 flex flex-wrap gap-1">
@@ -119,13 +130,14 @@ export default function SitesIndex({ sites, counts, error, offline, alerts_to, c
                             ))}
                         </ul>
                         <div className="hidden overflow-x-auto md:block">
-                            <table className="w-full min-w-[760px] text-sm">
+                            <table className="w-full min-w-[860px] text-sm">
                                 <thead className="text-left text-xs text-muted-foreground">
                                     <tr className="border-b border-hairline">
                                         <th scope="col" className="px-4 py-2.5 font-medium">Site</th>
                                         <th scope="col" className="px-3 py-2.5 font-medium">Home page</th>
                                         <th scope="col" className="px-3 py-2.5 text-right font-medium">Uptime, 24 h</th>
                                         <th scope="col" className="px-3 py-2.5 text-right font-medium">Certificate</th>
+                                        <th scope="col" className="px-3 py-2.5 font-medium">Forms</th>
                                         <th scope="col" className="px-3 py-2.5 font-medium">Other checks</th>
                                         <th scope="col" className="px-4 py-2.5 text-right font-medium">Incidents</th>
                                     </tr>
@@ -145,6 +157,7 @@ export default function SitesIndex({ sites, counts, error, offline, alerts_to, c
                                             <td className="px-3 py-3"><HomeLine site={s} /></td>
                                             <td className="px-3 py-3 text-right tabular-nums"><Uptime uptime={s.uptime} /></td>
                                             <td className="px-3 py-3 text-right tabular-nums"><SslDays days={s.ssl_days} /></td>
+                                            <td className="px-3 py-3 whitespace-nowrap"><Forms forms={s.forms} /></td>
                                             <td className="px-3 py-3">
                                                 <div className="flex flex-wrap gap-1">
                                                     {others(s).map((m) => <Badge key={m.kind} variant={otherVariant(m.state)}>{otherLabel(m)}</Badge>)}

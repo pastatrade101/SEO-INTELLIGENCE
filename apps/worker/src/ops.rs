@@ -1,8 +1,8 @@
 //! `ops.dispatch` (every minute): queues due monitor checks and scheduled
 //! crawls and daily Search Console syncs, and sends reminders for unacknowledged critical incidents.
 //! `monitor.check`: runs one monitor and turns state changes into
-//! incidents and recoveries. A failed website (`http`) check is re-run once
-//! after a short wait before it counts, and a confirmed outage is first
+//! incidents and recoveries. A failed website (`http`) or form check is re-run
+//! once after a short wait before it counts, and a confirmed outage is first
 //! checked against well-known control URLs: when none of them answers either,
 //! the checking server itself is offline, so one "monitor offline" incident
 //! is raised instead of one "site down" per website.
@@ -124,7 +124,8 @@ impl JobHandler for MonitorCheck {
         }
         drop(conn);
         let mut result = run_check(&self.deps, &m).await;
-        if m.kind == "http" && result.outcome != "up" && !self.deps.monitor_confirm.is_zero() {
+        let page_kind = matches!(m.kind.as_str(), "http" | "form");
+        if page_kind && result.outcome != "up" && !self.deps.monitor_confirm.is_zero() {
             // One-off blips never count: wait, then let a second check decide.
             tokio::select! {
                 () = tokio::time::sleep(self.deps.monitor_confirm) => {}
@@ -144,7 +145,7 @@ impl JobHandler for MonitorCheck {
         }
         // Only when the site gave no HTTP answer at all: an answer (even a
         // 503) proves this server is online.
-        if m.kind == "http"
+        if page_kind
             && result.outcome == "down"
             && result.status_code.is_none()
             && !self.deps.monitor_control_urls.is_empty()
@@ -206,12 +207,19 @@ impl JobHandler for MonitorCheck {
         if t.current != t.previous {
             match t.current.as_str() {
                 "down" => {
-                    let severity = if matches!(m.kind.as_str(), "http" | "ssl" | "dns") {
+                    let severity = if matches!(m.kind.as_str(), "http" | "ssl" | "dns" | "form") {
                         "critical"
                     } else {
                         "warning"
                     };
-                    let title = format!("{} is down: {}", label(&m.kind), m.name);
+                    let n = m.failure_threshold;
+                    let title = match m.kind.as_str() {
+                        "form" if n > 1 && m.interval_seconds >= 86_400 => {
+                            format!("Form check failed {n} days running: {}", m.name)
+                        }
+                        "form" => format!("Form check failed: {}", m.name),
+                        _ => format!("{} is down: {}", label(&m.kind), m.name),
+                    };
                     let message = result
                         .error
                         .clone()
@@ -306,6 +314,7 @@ fn label(kind: &str) -> &'static str {
         "dns" => "DNS",
         "robots" => "robots.txt",
         "sitemap" => "Sitemap",
+        "form" => "Form",
         _ => "Monitor",
     }
 }
@@ -355,6 +364,10 @@ async fn run_check(deps: &Deps, m: &Monitor) -> seo_db::monitoring::CheckResult 
         },
         "robots" => seo_monitoring::check_robots(&deps.fetcher, &m.target).await,
         "sitemap" => seo_monitoring::check_sitemap(&deps.fetcher, &m.target).await,
+        "form" => match serde_json::from_value(m.config.clone()) {
+            Ok(c) => seo_monitoring::check_form(&deps.fetcher, &m.target, &c).await,
+            Err(e) => bad_config(e),
+        },
         other => seo_db::monitoring::CheckResult {
             outcome: "down",
             latency_ms: None,

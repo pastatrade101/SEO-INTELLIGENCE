@@ -50,14 +50,17 @@ pub struct NewMonitor<'a> {
     pub config: &'a Value,
     pub interval_seconds: i32,
     pub failure_threshold: i32,
+    /// When the first check runs (default now). Daily form checks start at
+    /// a set time of day and keep it.
+    pub first_check_at: Option<DateTime<Utc>>,
 }
 
 pub async fn create_monitor(tx: &mut TenantTx, m: &NewMonitor<'_>) -> DbResult<Monitor> {
     let org = tx.org_id();
     Ok(sqlx::query_as(&format!(
         "INSERT INTO monitors (id, organization_id, website_id, kind, name, target, config, interval_seconds,
-                               failure_threshold)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {MONITOR_COLS}"
+                               failure_threshold, next_check_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, now())) RETURNING {MONITOR_COLS}"
     ))
     .bind(Uuid::now_v7())
     .bind(org)
@@ -68,6 +71,7 @@ pub async fn create_monitor(tx: &mut TenantTx, m: &NewMonitor<'_>) -> DbResult<M
     .bind(m.config)
     .bind(m.interval_seconds)
     .bind(m.failure_threshold)
+    .bind(m.first_check_at)
     .fetch_one(tx.conn())
     .await?)
 }
@@ -171,6 +175,8 @@ pub async fn list_checks(
 
 /// Monitors whose check is due; their next check time is advanced in the
 /// same statement so concurrent dispatchers never pick the same one.
+/// Form checks keep their time of day (the next check is a whole number of
+/// intervals after the one that was due); others run an interval after now.
 pub async fn claim_due(
     conn: &mut PgConnection,
     limit: i64,
@@ -180,7 +186,10 @@ pub async fn claim_due(
              SELECT id FROM monitors WHERE enabled AND next_check_at <= now()
              ORDER BY next_check_at LIMIT $1 FOR UPDATE SKIP LOCKED
          )
-         UPDATE monitors m SET next_check_at = now() + make_interval(secs => m.interval_seconds)
+         UPDATE monitors m SET next_check_at = CASE
+             WHEN m.kind = 'form' THEN m.next_check_at + make_interval(secs => (m.interval_seconds
+                 * (floor(extract(epoch FROM now() - m.next_check_at) / m.interval_seconds) + 1))::float8)
+             ELSE now() + make_interval(secs => m.interval_seconds) END
          FROM due WHERE m.id = due.id
          RETURNING m.id, m.organization_id, m.next_check_at",
     )
