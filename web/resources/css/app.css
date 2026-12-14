@@ -611,3 +611,11 @@
     :root[data-sidebar='collapsed'] .sidebar-label { height: 0; margin: 18px 10px 14px; overflow: hidden; border-top: 1px solid var(--border); font-size: 0; }
 }
 @media (max-width: 767px) { .sidebar-toggle { display: none; } }
+
+/* Admin area (/admin): four counters in a row, two on phones. */
+.overview-stats.admin-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 18px; }
+@media (max-width: 640px) { .overview-stats.admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* Admin overview: the checks table gets the full width; quotes and settings sit side by side below it. */
+.overview-layout.admin-overview { grid-template-columns: minmax(0, 1fr); }
+.admin-overview .overview-aside { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+@media (max-width: 767px) { .admin-overview .overview-aside { grid-template-columns: minmax(0, 1fr); } }

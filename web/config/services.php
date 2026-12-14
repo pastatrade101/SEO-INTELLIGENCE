@@ -22,6 +22,17 @@ return [
         'key' => env('RESEND_API_KEY'),
     ],
 
+    // Admin sign-in (/admin) goes through Supabase Auth on the self-hosted
+    // Supabase: its API address (https://supabase.example.com, or the Kong
+    // container inside Docker) and its publishable key (Studio: Settings →
+    // API Keys, "sb_publishable_…"; older set-ups call it the anon key).
+    // Never the secret key. Only Supabase users marked with
+    // `php artisan admin:grant` may open /admin.
+    'supabase' => [
+        'url' => env('SUPABASE_URL'),
+        'key' => env('SUPABASE_PUBLISHABLE_KEY', env('SUPABASE_ANON_KEY')),
+    ],
+
     'ses' => [
         'key' => env('AWS_ACCESS_KEY_ID'),
         'secret' => env('AWS_SECRET_ACCESS_KEY'),

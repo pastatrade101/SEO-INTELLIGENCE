@@ -9,7 +9,7 @@ use Illuminate\Support\Str;
 Route::get('/', [ScanController::class, 'home'])->name('home');
 Route::post('/scans', [ScanController::class, 'start'])->middleware('throttle:10,1')->name('scans.start');
 
-// Checks are deleted seo.keep_hours after they finish (seo:prune). An old
+// Checks are deleted the keep time after they finish (seo:prune). An old
 // link goes back to the start page, which says why and drops the check from
 // the visitor's recent list.
 $gone = function (Request $request) {

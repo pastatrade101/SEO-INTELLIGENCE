@@ -12,6 +12,10 @@
 # "seo, extensions" (citext is in Supabase's "extensions" schema). Supabase's API roles (anon,
 # authenticated, service_role) have no access to schema seo. The bundled PostgreSQL is left out
 # (profile "bundled-postgres"); its volume is kept as the copy from before the move.
+# The web app (seo-web) keeps its own tables (checks, quote requests, admin users, settings,
+# sessions, cache) in the same database, schema "web", as role seo_web (SEO_WEB_DB_PASSWORD),
+# set up with deployment/postgres/web-schema.sql. It has no access to schema seo, nor the
+# engine roles to schema web.
 # See docs/deployment.md, "Database on the shared Supabase".
 services:
   caddy:
@@ -51,8 +55,17 @@ services:
       supabase: {}
 
   seo-web:
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: ${SEO_SUPABASE_DB_HOST:-supabase-db}
+      DB_PORT: "5432"
+      DB_DATABASE: postgres
+      DB_USERNAME: seo_web
+      DB_PASSWORD: ${SEO_WEB_DB_PASSWORD:?set SEO_WEB_DB_PASSWORD}
+      DB_SEARCH_PATH: web
     networks:
       default: {}
+      supabase: {}
       edge:
         aliases: [seo-intelligence-web]
 

@@ -12,9 +12,9 @@ COPY web/ ./
 RUN npm run build
 
 FROM dunglas/frankenphp:1-php8.4-bookworm
-# opcache for speed, zip for Composer; drop the binary's bind-port capability so it runs
-# under no-new-privileges.
-RUN install-php-extensions opcache zip \
+# opcache for speed, zip for Composer, pdo_pgsql for the Supabase database; drop the binary's
+# bind-port capability so it runs under no-new-privileges.
+RUN install-php-extensions opcache zip pdo_pgsql \
  && setcap -r /usr/local/bin/frankenphp
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /app

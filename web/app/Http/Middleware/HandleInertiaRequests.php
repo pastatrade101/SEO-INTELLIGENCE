@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\AppSettings;
 use App\Services\QuoteMailer;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
@@ -28,8 +29,17 @@ class HandleInertiaRequests extends Middleware
                 'start' => route('scans.start'),
                 'debug' => (bool) config('app.debug'),
                 // Checks are deleted this many hours after they finish (0: kept).
-                'keep_hours' => (int) config('seo.keep_hours'),
+                'keep_hours' => app(AppSettings::class)->keepHours(),
             ],
+            // Only for a signed-in admin: the admin menu and who is signed in.
+            'admin' => fn () => $request->user()?->is_admin ? [
+                'email' => $request->user()->email,
+                'dashboard' => route('admin.dashboard'),
+                'checks' => route('admin.checks.index'),
+                'quotes' => route('admin.quotes.index'),
+                'settings' => route('admin.settings.edit'),
+                'logout' => route('admin.logout'),
+            ] : null,
             'contact' => self::contact(),
             'quote' => [
                 'email_ready' => app(QuoteMailer::class)->configured(),
@@ -38,6 +48,8 @@ class HandleInertiaRequests extends Middleware
             'flash' => [
                 'quote_sent' => fn () => $request->session()->get('quote_sent'),
                 'expired' => fn () => $request->session()->get('expired'),
+                // What an admin action just did, e.g. "Stopped the check of example.com."
+                'notice' => fn () => $request->session()->get('notice'),
             ],
         ];
     }

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\AppSettings;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
@@ -42,10 +43,21 @@ class Scan extends Model
         ];
     }
 
+    /** Counts started and failed checks per day for the admin dashboard; they outlive the checks. */
+    protected static function booted(): void
+    {
+        static::created(fn () => DailyCheckCount::bump('started'));
+        static::updated(function (Scan $scan) {
+            if ($scan->wasChanged('status') && $scan->status === 'failed') {
+                DailyCheckCount::bump('failed');
+            }
+        });
+    }
+
     /** When seo:prune deletes this check, or null when it is not finished or nothing is deleted. */
     public function keptUntil(): ?Carbon
     {
-        $hours = (int) config('seo.keep_hours');
+        $hours = app(AppSettings::class)->keepHours();
 
         return $hours > 0 && $this->finished_at ? $this->finished_at->copy()->addHours($hours) : null;
     }

@@ -1,14 +1,17 @@
 <?php
 
+use App\Http\Middleware\EnsureAdmin;
 use App\Http\Middleware\HandleInertiaRequests;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\SubstituteBindings;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
-        web: __DIR__.'/../routes/web.php',
+        // The public check, then the private admin area.
+        web: [__DIR__.'/../routes/web.php', __DIR__.'/../routes/admin.php'],
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
     )
@@ -20,6 +23,10 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->web(append: [
             HandleInertiaRequests::class,
         ]);
+
+        // Check admin rights before loading a check from the URL, so nobody
+        // else can tell which check ids exist.
+        $middleware->prependToPriorityList(before: SubstituteBindings::class, prepend: EnsureAdmin::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

@@ -39,7 +39,7 @@ class ExampleTest extends TestCase
     {
         Scan::create([
             'url' => 'https://private-client.example/', 'host' => 'private-client.example', 'max_pages' => 100,
-            'website_id' => 'w', 'crawl_id' => 'c', 'status' => 'done', 'verdict' => 'Healthy',
+            'website_id' => '11111111-1111-4111-8111-111111111111', 'crawl_id' => '22222222-2222-4222-8222-222222222222', 'status' => 'done', 'verdict' => 'Healthy',
         ]);
 
         $this->get('/')

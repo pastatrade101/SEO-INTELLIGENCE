@@ -19,6 +19,14 @@ class StartScanTest extends TestCase
     /** A public IP address, so resolving the typed address needs no DNS lookup. */
     private const HOST = '93.184.215.14';
 
+    private const WEBSITE = 'aaaaaaaa-0000-4000-8000-000000000001';
+
+    private const NEW_CRAWL = 'cccccccc-0000-4000-8000-000000000001';
+
+    private const RUNNING_CRAWL = 'cccccccc-0000-4000-8000-000000000002';
+
+    private const OLD_CRAWL = 'cccccccc-0000-4000-8000-000000000003';
+
     private const BUSY = 'Someone else is checking 93.184.215.14 right now. Try again in a few minutes, when that check has finished.';
 
     protected function setUp(): void
@@ -35,16 +43,16 @@ class StartScanTest extends TestCase
     /** The engine knows the site; it starts a new crawl, or answers 409 with the one running. */
     private function fakeEngine(?string $runningCrawlId = null): void
     {
-        $website = ['id' => 'w-1', 'primary_domain' => self::HOST, 'crawl_config' => []];
+        $website = ['id' => self::WEBSITE, 'primary_domain' => self::HOST, 'crawl_config' => []];
         Http::preventStrayRequests();
         Http::fake([
             'engine.test/api/v1/auth/login' => Http::response(['token' => 't']),
             'engine.test/api/v1/orgs/org-1/websites?*' => Http::response(['items' => [$website]]),
-            'engine.test/api/v1/orgs/org-1/websites/w-1' => Http::response($website),
-            'engine.test/api/v1/orgs/org-1/websites/w-1/crawls' => $runningCrawlId === null
-                ? Http::response(['id' => 'c-new', 'status' => 'queued'], 201)
+            'engine.test/api/v1/orgs/org-1/websites/'.self::WEBSITE => Http::response($website),
+            'engine.test/api/v1/orgs/org-1/websites/'.self::WEBSITE.'/crawls' => $runningCrawlId === null
+                ? Http::response(['id' => self::NEW_CRAWL, 'status' => 'queued'], 201)
                 : Http::response(['error' => ['message' => 'A crawl is already running']], 409),
-            'engine.test/api/v1/orgs/org-1/websites/w-1/crawls?*' => Http::response([
+            'engine.test/api/v1/orgs/org-1/websites/'.self::WEBSITE.'/crawls?*' => Http::response([
                 'items' => [['id' => $runningCrawlId, 'status' => 'running']],
             ]),
         ]);
@@ -56,7 +64,7 @@ class StartScanTest extends TestCase
             'url' => 'https://'.self::HOST,
             'host' => self::HOST,
             'max_pages' => 500,
-            'website_id' => 'w-1',
+            'website_id' => self::WEBSITE,
             'crawl_id' => $crawlId,
             'status' => $status,
         ]);
@@ -69,14 +77,14 @@ class StartScanTest extends TestCase
         $response = $this->post('/scans', ['url' => self::HOST, 'max_pages' => 100]);
 
         $scan = Scan::sole();
-        $this->assertSame(['c-new', 100], [$scan->crawl_id, $scan->max_pages]);
+        $this->assertSame([self::NEW_CRAWL, 100], [$scan->crawl_id, $scan->max_pages]);
         $response->assertRedirect(route('scans.show', $scan))
             ->assertSessionHas('started_scans', [$scan->id]);
     }
 
     public function test_a_site_someone_else_is_checking_is_refused_instead_of_opening_their_check(): void
     {
-        $theirs = $this->scan('c-running');
+        $theirs = $this->scan(self::RUNNING_CRAWL);
         $this->fakeEngine($theirs->crawl_id);
 
         $this->from('/')->post('/scans', ['url' => self::HOST, 'max_pages' => 100])
@@ -87,7 +95,7 @@ class StartScanTest extends TestCase
 
     public function test_starting_your_own_running_check_again_goes_back_to_it(): void
     {
-        $mine = $this->scan('c-running');
+        $mine = $this->scan(self::RUNNING_CRAWL);
         $this->fakeEngine($mine->crawl_id);
 
         $this->withSession(['started_scans' => [$mine->id]])
@@ -97,8 +105,8 @@ class StartScanTest extends TestCase
 
     public function test_check_again_is_refused_while_someone_else_checks_the_site(): void
     {
-        $old = $this->scan('c-old', 'done');
-        $theirs = $this->scan('c-running');
+        $old = $this->scan(self::OLD_CRAWL, 'done');
+        $theirs = $this->scan(self::RUNNING_CRAWL);
         $this->fakeEngine($theirs->crawl_id);
 
         $this->from(route('scans.results', $old))->post(route('scans.again', $old))

@@ -3,7 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\Models\Scan;
+use App\Services\AppSettings;
 use App\Services\EngineException;
+use App\Services\ScanTracker;
 use App\Services\SeoEngine;
 use App\Support\ReportView;
 use App\Support\ScanProgress;
@@ -18,20 +20,28 @@ use Symfony\Component\HttpFoundation\Response;
 
 class ScanController extends Controller
 {
-    public function __construct(private readonly SeoEngine $engine) {}
+    public function __construct(
+        private readonly SeoEngine $engine,
+        private readonly ScanTracker $tracker,
+        private readonly AppSettings $settings,
+    ) {}
 
     public function home(): InertiaResponse
     {
         // A public app: no shared list of checks. Each visitor's own recent
         // checks live in their browser (localStorage), never on the server.
         return Inertia::render('Home', [
-            'limits' => config('seo.page_limits'),
+            'limits' => $this->settings->pageLimits(),
+            'paused' => $this->settings->pauseMessage(),
         ]);
     }
 
     public function start(Request $request): RedirectResponse
     {
-        $limits = config('seo.page_limits');
+        if ($paused = $this->settings->pauseMessage()) {
+            return back()->withInput()->withErrors(['url' => $paused]);
+        }
+        $limits = $this->settings->pageLimits();
         $data = $request->validate([
             'url' => ['required', 'string', 'max:2000'],
             'max_pages' => ['nullable', 'integer', 'in:'.implode(',', $limits)],
@@ -92,58 +102,36 @@ class ScanController extends Controller
         }
         $progress['recent'] = $this->recent($scan, $progress['checking_now']);
 
-        if ($progress['state'] !== 'running' && $progress['state'] !== 'paused' && ! $scan->isFinished()) {
-            $this->finish($scan, $progress);
+        if (! ScanTracker::stillRunning($progress) && ! $scan->isFinished()) {
+            $this->tracker->finish($scan, $progress);
         }
         $progress['results_url'] = route('scans.results', $scan);
 
         return response()->json($progress);
     }
 
-    /**
-     * Stop a check. The engine drops pages and link checks in flight and
-     * skips the analysis, so the check ends within about a second whatever
-     * phase it is in; the scan is marked stopped here straight away.
-     */
+    /** Stop a check (see ScanTracker::stop). */
     public function cancel(Scan $scan): RedirectResponse
     {
-        if ($scan->isFinished()) {
-            return redirect()->route('scans.show', $scan);
+        $error = $this->tracker->stop($scan);
+        if ($error !== null) {
+            return back()->withErrors(['cancel' => $error]);
         }
-        try {
-            $this->engine->cancelCrawl($scan->crawl_id);
-        } catch (EngineException $e) {
-            // The engine refuses a check that already ended (finished, failed
-            // or stopped elsewhere): show how it ended instead of an error.
-            try {
-                $progress = ScanProgress::from($this->engine->crawl($scan->crawl_id), [], $scan->host);
-                if ($progress['state'] !== 'running' && $progress['state'] !== 'paused') {
-                    $this->finish($scan, $progress);
-
-                    return redirect()->route('scans.show', $scan);
-                }
-            } catch (EngineException) {
-                // Fall through to the original error.
-            }
-
-            return back()->withErrors(['cancel' => $e->getMessage()]);
-        }
-        $scan->status = 'cancelled';
-        $scan->error = null;
-        $scan->finished_at = now();
-        $scan->save();
 
         return redirect()->route('scans.show', $scan);
     }
 
     public function again(Request $request, Scan $scan): RedirectResponse
     {
+        if ($paused = $this->settings->pauseMessage()) {
+            return back()->withErrors(['again' => $paused]);
+        }
         // An optional bigger page limit, offered when a check stopped at its
         // limit while the sitemap lists more pages.
         $data = $request->validate([
-            'max_pages' => ['nullable', 'integer', 'in:'.implode(',', config('seo.page_limits'))],
+            'max_pages' => ['nullable', 'integer', 'in:'.implode(',', $this->settings->pageLimits())],
         ]);
-        $maxPages = (int) ($data['max_pages'] ?? $scan->max_pages);
+        $maxPages = (int) ($data['max_pages'] ?? min($scan->max_pages, $this->settings->maxPageLimit()));
         try {
             [$website, $crawl] = $this->engine->startCheck($scan->url, $scan->host, $maxPages);
         } catch (EngineException $e) {
@@ -213,7 +201,7 @@ class ScanController extends Controller
             'changes' => $view->changes(),
             'glossary' => ReportView::glossary($glossaryText),
             'newer' => ($report['basis']['crawl']['id'] ?? null) !== $scan->crawl_id,
-            'again_limit' => self::againLimit($report, $scan),
+            'again_limit' => $this->againLimit($report, $scan),
         ]);
     }
 
@@ -222,13 +210,13 @@ class ScanController extends Controller
      * that reaches the engine's suggestion, or the largest, and only when it
      * is bigger than this check's limit.
      */
-    private static function againLimit(array $report, Scan $scan): ?int
+    private function againLimit(array $report, Scan $scan): ?int
     {
         $wanted = (int) ($report['insights']['rerun']['suggested_max_pages'] ?? 0);
         if ($wanted <= 0) {
             return null;
         }
-        $limits = collect(config('seo.page_limits'))->map(fn ($n) => (int) $n)->sort()->values();
+        $limits = collect($this->settings->pageLimits())->sort()->values();
         $pick = $limits->first(fn ($n) => $n >= $wanted) ?? $limits->last();
 
         return $pick > $scan->max_pages ? $pick : null;
@@ -361,25 +349,5 @@ class ScanController extends Controller
         Cache::put($key, $list, now()->addHours(6));
 
         return $list;
-    }
-
-    /** @param array<string, mixed> $progress */
-    private function finish(Scan $scan, array $progress): void
-    {
-        $scan->status = $progress['state'];
-        $scan->error = $progress['error'];
-        $scan->finished_at = now();
-        if ($progress['state'] === 'done') {
-            try {
-                $v = new ReportView($this->engine->report($scan->website_id));
-                $scan->verdict = $v->verdict()['word'];
-                $scan->pages_checked = (int) $v->r['summary']['pages_checked'];
-                $o = $v->r['summary']['open_findings'];
-                $scan->serious_issues = (int) $o['critical'] + (int) $o['high'];
-            } catch (EngineException) {
-                // The results page loads the report again.
-            }
-        }
-        $scan->save();
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * Someone asking for the problems in their report to be fixed.
@@ -25,5 +26,11 @@ class QuoteRequest extends Model
     protected function casts(): array
     {
         return ['issues' => 'array'];
+    }
+
+    /** The check the request came from, until seo:prune deletes it. @return BelongsTo<Scan, $this> */
+    public function scan(): BelongsTo
+    {
+        return $this->belongsTo(Scan::class);
     }
 }

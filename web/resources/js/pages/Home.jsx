@@ -15,7 +15,7 @@ export function ResultTag({ status, verdict }) {
     return <Badge variant={v}>{verdict ?? 'Done'}</Badge>;
 }
 
-export default function Home({ limits }) {
+export default function Home({ limits, paused = null }) {
     const { app, flash } = usePage().props;
     const keep = app.keep_hours > 0 ? `${app.keep_hours} hours` : null;
     // Kept in this browser only; the server stores no list of checks.
@@ -33,6 +33,7 @@ export default function Home({ limits }) {
         <Layout title="Check a website" home>
             <div className="home-dashboard">
                 <section className="home-welcome">
+                    {paused && <div role="status" className="report-notice home-expired">{paused}</div>}
                     {flash?.expired && <div role="status" className="report-notice home-expired">That report has been deleted. We delete every check {keep ?? 'a while'} after it finishes and keep nothing. Start a new check for fresh results.</div>}
                     <span className="home-eyebrow"><span /> Your website, made clearer</span>
                     <h1>Make your website easier to find.</h1>
@@ -41,7 +42,7 @@ export default function Home({ limits }) {
                         <label htmlFor="url">Website address</label>
                         <div className="scan-input-row">
                             <div className="scan-input-wrap"><Globe2 aria-hidden size={20} /><input id="url" type="text" inputMode="url" autoComplete="url" autoCapitalize="off" spellCheck={false} placeholder="yourwebsite.com" value={form.data.url} onChange={(e) => form.setData('url', e.target.value)} aria-invalid={form.errors.url ? true : undefined} aria-describedby={form.errors.url ? 'url-error' : undefined} required /></div>
-                            <button type="submit" disabled={form.processing}>{form.processing ? <><Loader2 className="animate-spin" size={18} /> Looking up…</> : <>Start check <ArrowRight size={18} /></>}</button>
+                            <button type="submit" disabled={form.processing || paused !== null}>{form.processing ? <><Loader2 className="animate-spin" size={18} /> Looking up…</> : <>Start check <ArrowRight size={18} /></>}</button>
                         </div>
                         {form.errors.url && <p id="url-error" role="alert" className="scan-error">{form.errors.url}</p>}
                         <label className="render-option" htmlFor="render_javascript"><input id="render_javascript" type="checkbox" checked={form.data.render_javascript} onChange={(e) => form.setData('render_javascript', e.target.checked)} /> Compare JavaScript on up to 20 pages (slower)</label>

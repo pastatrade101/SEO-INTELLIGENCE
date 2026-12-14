@@ -3,7 +3,9 @@ import { Home, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Sun, X } from 'l
 import { useEffect, useRef, useState } from 'react';
 import BrandMark from '@/components/BrandMark';
 
-export default function Layout({ title, actions, children, home = false, reportNav = [], activeSection, onSectionChange }) {
+// `nav` replaces the public menu (the admin area passes its own); it gets
+// close() for the phone menu and tip() for the folded rail's tooltips.
+export default function Layout({ title, actions, children, home = false, reportNav = [], activeSection, onSectionChange, nav, brandHref, brandNote = 'by Pastory Joseph' }) {
     const { app } = usePage().props;
     const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || 'light');
     const [menuOpen, setMenuOpen] = useState(false);
@@ -42,18 +44,20 @@ export default function Layout({ title, actions, children, home = false, reportN
             <div className="app-shell">
                 {menuOpen && <button className="sidebar-backdrop no-print" onClick={() => setMenuOpen(false)} aria-label="Close menu" />}
                 <aside id="app-navigation" className={`app-sidebar no-print ${menuOpen ? 'is-open' : ''}`}>
-                    <Link href={app?.home ?? '/'} className="site-brand sidebar-brand" onClick={() => setMenuOpen(false)} title={tip('SEO Check home')}>
+                    <Link href={brandHref ?? app?.home ?? '/'} className="site-brand sidebar-brand" onClick={() => setMenuOpen(false)} title={tip('SEO Check home')}>
                         <span className="site-brand-mark"><BrandMark className="brand-mark-icon" /></span>
-                        <span><strong>SEO Check<span className="brand-period">.</span></strong><small>by Pastory Joseph</small></span>
+                        <span><strong>SEO Check<span className="brand-period">.</span></strong><small>{brandNote}</small></span>
                     </Link>
                     <button ref={closeButton} className="sidebar-close" onClick={() => setMenuOpen(false)} aria-label="Close menu"><X size={20} /></button>
                     <nav className="sidebar-nav" aria-label="Main navigation">
+                        {nav ? nav({ close: () => setMenuOpen(false), tip }) : <>
                         <Link href={app?.home ?? '/'} className={`sidebar-item ${home ? 'is-active' : ''}`} onClick={() => setMenuOpen(false)} title={tip('New check')}><Home size={18} /> <span>New check</span></Link>
                         {reportNav.length > 0 && <>
                             <p className="sidebar-label">This report</p>
                             {reportNav.map(({ key, label, icon: Icon }) => <button key={key} type="button" className={`sidebar-item ${activeSection === key ? 'is-active' : ''}`} aria-current={activeSection === key ? 'page' : undefined} title={tip(label)} onClick={() => { onSectionChange(key); setMenuOpen(false); }}><Icon size={18} /><span>{label}</span></button>)}
                         </>}
                         <a className="sidebar-item" href={home ? '#recent' : `${app?.home ?? '/'}#recent`} onClick={() => setMenuOpen(false)} title={tip('Recent checks')}><Plus size={18} /><span>Recent checks</span></a>
+                        </>}
                     </nav>
                     <div className="sidebar-bottom"><a href="https://pastatrade101.com">pastatrade101.com</a><span>Made for better websites</span></div>
                 </aside>

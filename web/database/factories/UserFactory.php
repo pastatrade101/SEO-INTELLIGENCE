@@ -33,6 +33,15 @@ class UserFactory extends Factory
         ];
     }
 
+    /** An admin, linked to a Supabase Auth user. */
+    public function admin(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'supabase_id' => fake()->uuid(),
+            'is_admin' => true,
+        ]);
+    }
+
     /**
      * Indicate that the model's email address should be unverified.
      */

@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Scan;
+use App\Services\AppSettings;
 use App\Services\EngineException;
 use App\Services\SeoEngine;
 use Illuminate\Console\Command;
@@ -11,9 +12,10 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * The app is public and keeps nothing for long: a check, its report and
- * everything the engine stored for the site are deleted seo.keep_hours after
- * the check finished. Runs every hour in the web container (see
- * deployment/docker/web-entrypoint.sh). Prints counts only, never addresses.
+ * everything the engine stored for the site are deleted the keep time after
+ * the check finished (the admin setting, else seo.keep_hours). Runs every
+ * hour in the web container (see deployment/docker/web-entrypoint.sh).
+ * Prints counts only, never addresses.
  */
 class PruneScans extends Command
 {
@@ -21,11 +23,11 @@ class PruneScans extends Command
 
     protected $description = 'Delete checks, and the engine data for their sites, once they are past the keep time';
 
-    public function handle(SeoEngine $engine): int
+    public function handle(SeoEngine $engine, AppSettings $settings): int
     {
-        $hours = (int) config('seo.keep_hours');
+        $hours = $settings->keepHours();
         if ($hours <= 0) {
-            $this->info('Deletion is off (SEO_KEEP_HOURS=0).');
+            $this->info('Deletion is off (the keep time is 0 hours).');
 
             return self::SUCCESS;
         }

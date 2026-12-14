@@ -18,6 +18,18 @@ class PruneScansTest extends TestCase
 
     private const ENGINE = 'engine.test/api/v1/orgs/org-1/websites/';
 
+    /** The engine's website ids (UUIDs) of the test sites. */
+    private const SITES = [
+        'site-a' => 'aaaaaaaa-0000-4000-8000-000000000001',
+        'site-b' => 'bbbbbbbb-0000-4000-8000-000000000002',
+    ];
+
+    private const OLD_SITE = 'dddddddd-0000-4000-8000-000000000001';
+
+    private const NEW_SITE = 'eeeeeeee-0000-4000-8000-000000000001';
+
+    private const NEW_CRAWL = 'cccccccc-0000-4000-8000-000000000001';
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -31,13 +43,13 @@ class PruneScansTest extends TestCase
         ]);
     }
 
-    private function scan(string $website, string $status = 'done', bool $finished = true): Scan
+    private function scan(string $site, string $status = 'done', bool $finished = true): Scan
     {
         return Scan::create([
-            'url' => 'https://'.$website.'.example',
-            'host' => $website.'.example',
+            'url' => 'https://'.$site.'.example',
+            'host' => $site.'.example',
             'max_pages' => 100,
-            'website_id' => $website,
+            'website_id' => self::SITES[$site],
             'crawl_id' => (string) Str::uuid(),
             'status' => $status,
             'finished_at' => $finished ? now() : null,
@@ -55,9 +67,9 @@ class PruneScansTest extends TestCase
         ]);
     }
 
-    private function deletesSentFor(string $website): int
+    private function deletesSentFor(string $site): int
     {
-        return Http::recorded(fn (Request $r) => $r->method() === 'DELETE' && str_ends_with($r->url(), "/websites/$website"))->count();
+        return Http::recorded(fn (Request $r) => $r->method() === 'DELETE' && str_ends_with($r->url(), '/websites/'.self::SITES[$site]))->count();
     }
 
     public function test_checks_past_the_keep_time_are_deleted_with_the_engine_data(): void
@@ -198,17 +210,17 @@ class PruneScansTest extends TestCase
                 $path === '/api/v1/auth/login' => Http::response(['token' => 't']),
                 $method === 'GET' && $path === '/api/v1/orgs/org-1/websites' => Http::response(['items' => $deleted
                     ? []
-                    : [['id' => 'old-site', 'primary_domain' => 'example.com', 'crawl_config' => []]]]),
-                $method === 'PATCH' => Http::response(['id' => 'old-site']),
+                    : [['id' => self::OLD_SITE, 'primary_domain' => 'example.com', 'crawl_config' => []]]]),
+                $method === 'PATCH' => Http::response(['id' => self::OLD_SITE]),
                 // seo:prune deletes the old site between the two calls.
-                $path === '/api/v1/orgs/org-1/websites/old-site/crawls' => (function () use (&$deleted) {
+                $path === '/api/v1/orgs/org-1/websites/'.self::OLD_SITE.'/crawls' => (function () use (&$deleted) {
                     $deleted = true;
 
                     return Http::response(['error' => ['message' => 'not found']], 404);
                 })(),
-                $method === 'POST' && $path === '/api/v1/orgs/org-1/websites' => Http::response(['id' => 'new-site'], 201),
-                $path === '/api/v1/orgs/org-1/websites/new-site/environments' => Http::response(['id' => 'env'], 201),
-                $path === '/api/v1/orgs/org-1/websites/new-site/crawls' => Http::response(['id' => 'crawl-1', 'status' => 'queued'], 202),
+                $method === 'POST' && $path === '/api/v1/orgs/org-1/websites' => Http::response(['id' => self::NEW_SITE], 201),
+                $path === '/api/v1/orgs/org-1/websites/'.self::NEW_SITE.'/environments' => Http::response(['id' => 'env'], 201),
+                $path === '/api/v1/orgs/org-1/websites/'.self::NEW_SITE.'/crawls' => Http::response(['id' => self::NEW_CRAWL, 'status' => 'queued'], 202),
                 default => Http::response(['error' => ['message' => "unexpected $method $path"]], 500),
             };
         });
@@ -217,7 +229,7 @@ class PruneScansTest extends TestCase
             ->assertRedirect()
             ->assertSessionHasNoErrors();
         $scan = Scan::sole();
-        $this->assertSame('new-site', $scan->website_id);
-        $this->assertSame('crawl-1', $scan->crawl_id);
+        $this->assertSame(self::NEW_SITE, $scan->website_id);
+        $this->assertSame(self::NEW_CRAWL, $scan->crawl_id);
     }
 }

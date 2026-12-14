@@ -28,13 +28,15 @@ so the engine itself is never published.
 - **Secrets:** `web/.env` is read by compose as environment variables (`env_file`); it is never copied into an
   image. The compose file overrides it with `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://$SEO_PUBLIC_HOST`,
   `SEO_API_URL=http://seo-intelligence-api:8080` and SQLite at `/app/storage/database.sqlite` (volume `web_storage`).
+  On the Makutano server `docker-compose.shared-caddy.yml` puts the app's database in the Supabase PostgreSQL
+  instead (schema `web`, see "Web app database and admin area" below).
   The engine is reached by its alias `seo-intelligence-api`, never `api`: on a shared network other projects'
   containers are also called `api`.
 - **Engine account:** `SEO_API_EMAIL` / `SEO_API_PASSWORD` must be an engine user (the bootstrap administrator
   works), and that user's organization needs one active project: the app adds every checked website to it.
 - **Start-up:** each start runs `php artisan migrate --force` and `php artisan optimize`, then FrankenPHP.
-- **Nothing kept for long:** the app is public, so it deletes each check `SEO_KEEP_HOURS` after it finished
-  (default 24; `0` keeps everything). A shell loop in the entrypoint runs `php artisan seo:prune` at start and then
+- **Nothing kept for long:** the app is public, so it deletes each check after the keep time: the admin setting
+  (`/admin/settings`), else `SEO_KEEP_HOURS` (default 24; `0` keeps everything). A shell loop in the entrypoint runs `php artisan seo:prune` at start and then
   hourly. It deletes the `scans` rows and, through `DELETE /api/v1/orgs/{org}/websites/{id}`, the engine website
   with its crawls, pages, snapshots and findings, once every check of that site is past the keep time. A site
   with a crawl still running is skipped and tried again the next hour. Quote requests are kept (their link to
@@ -97,6 +99,51 @@ built on them with Supabase tools:
 - **Roll back** (loses anything written to Supabase since the move unless copied back): start the old container,
   `ALTER ROLE seo_owner LOGIN; ALTER ROLE seo_app LOGIN; ALTER ROLE seo_worker LOGIN;` in it, restore the
   previous `docker-compose.shared-caddy.yml` and run the compose command.
+
+## Web app database and admin area (the Makutano server)
+The web app's own tables (checks, quote requests, admin users, settings, daily check counts, sessions, cache) live
+in the same Supabase database as the engine, in their own schema `web`:
+
+- **Where:** container `supabase-db`, database `postgres`, schema `web`, role `seo_web` (password
+  `SEO_WEB_DB_PASSWORD` in `deployment/.env`, `search_path = web`). `deployment/postgres/web-schema.sql` creates the
+  role and schema. `seo_web` has no access to schema `seo`, the engine roles have none to `web`, and Supabase's API
+  roles (`anon`, `authenticated`, `service_role`) are given none. The nightly Supabase backup dumps the whole
+  `postgres` database, so `web` is in it.
+- **Admin sign-in:** `/admin` uses Supabase Auth (GoTrue). Set `SUPABASE_URL` (`https://supabase.pastatrade101.com`)
+  and `SUPABASE_PUBLISHABLE_KEY` (Studio, Settings → API Keys, `sb_publishable_…`; never the secret key) in `web/.env`. Only Supabase users marked here as admin get
+  in: `php artisan admin:grant <uid> --email=<e-mail>` (UID from Studio, Authentication → Users), and
+  `--revoke` to take it away. Passwords are set and reset in Supabase Studio, never in this app. Five wrong tries
+  per e-mail and address lock the form for a minute. Anyone else signed in gets a 404; every `/admin` response is
+  `noindex` and `no-store`.
+- **Admin settings:** default and maximum page limit, keep time, and a switch that pauses new public checks with
+  a message on the home page. Saved in the `settings` table; a setting never saved falls back to `.env`.
+
+**Moving the live app from SQLite to Supabase (one time, about a minute of web downtime):**
+
+```bash
+cd /home/makutano/app/services/seo-intelligence
+# 1. A password for the web app's role, in deployment/.env (mode 600):
+echo "SEO_WEB_DB_PASSWORD=$(openssl rand -hex 24)" >> deployment/.env
+# 2. Role and schema in Supabase:
+set -a; . deployment/.env; set +a
+docker exec -i supabase-db psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 \
+  -v web_password="$SEO_WEB_DB_PASSWORD" < deployment/postgres/web-schema.sql
+# 3. Add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to web/.env.
+# 4. Build, stop the web app, create the tables and copy the old SQLite data, start it again:
+C="docker compose -f deployment/docker-compose.yml -f deployment/docker-compose.shared-caddy.yml --env-file deployment/.env"
+$C build seo-web
+$C stop seo-web
+$C run --rm --no-deps --entrypoint php seo-web artisan migrate --force
+$C run --rm --no-deps --entrypoint php seo-web artisan seo:import-sqlite /app/storage/database.sqlite
+$C up -d seo-web
+# 5. Make the owner's Supabase user an admin:
+$C exec seo-web php artisan admin:grant <supabase-user-uid> --email=<owner-email>   # UID: Studio → Authentication → Users
+```
+
+`seo:import-sqlite` copies checks, quote requests and users with their ids (sessions and cache stay behind, so
+visitors and admins sign in again) and refuses to run into tables that already have rows. It only reads the SQLite
+file, which stays in the `web_storage` volume. **Roll back:** restore the previous `docker-compose.shared-caddy.yml`
+and image; the app reads the untouched SQLite file again (anything written to Supabase since is not copied back).
 
 ## Without Docker
 ```bash
