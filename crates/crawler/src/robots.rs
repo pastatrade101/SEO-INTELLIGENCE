@@ -49,6 +49,12 @@ pub enum RobotsOutcome<'a> {
     Unavailable,
 }
 
+/// The part of a robots.txt file that is parsed: the first
+/// [`MAX_ROBOTS_BYTES`], cut at a character boundary.
+pub fn parsed_part(text: &str) -> &str {
+    &text[..floor_char_boundary(text, MAX_ROBOTS_BYTES)]
+}
+
 impl Robots {
     pub fn parse(text: &str) -> Self {
         let mut robots = Robots::default();
@@ -136,7 +142,113 @@ impl Robots {
     }
 }
 
+/// Which part of a robots.txt applied to a user agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupMatch {
+    /// One or more groups name the agent's product token.
+    Named,
+    /// No group names it: the `*` group applies.
+    Star,
+    /// No group names it and there is no `*` group: nothing is blocked.
+    NoGroup,
+}
+
+impl GroupMatch {
+    pub fn key(self) -> &'static str {
+        match self {
+            GroupMatch::Named => "named_group",
+            GroupMatch::Star => "star_group",
+            GroupMatch::NoGroup => "no_group",
+        }
+    }
+}
+
+/// The product token on a `User-agent:` line, as RFC 9309 and Google's
+/// parser read it: the leading run of letters, `_` and `-`, lower-cased.
+/// `GPTBot/1.1` gives `gptbot`; `*` gives an empty token.
+fn line_token(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic() || *c == '_' || *c == '-')
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+impl Robots {
+    /// Rules for another crawler named by its product token (for example
+    /// `GPTBot`), matched the way RFC 9309 asks: the groups whose
+    /// `User-agent` token equals it, compared case-insensitively, apply
+    /// together; when none does, the `*` group applies. A version after the
+    /// token (`GPTBot/1.1`) is ignored. Unlike [`Robots::policy_for`], part
+    /// of a name never matches: a `Claude` group does not apply to
+    /// `ClaudeBot`. Crawler-specific fallbacks some operators document (such
+    /// as Google's `Googlebot-Image` falling back to `Googlebot`) are not
+    /// applied.
+    pub fn policy_for_agent(&self, product_token: &str) -> (RobotsPolicy, GroupMatch) {
+        let token = line_token(product_token);
+        let named =
+            |g: &&Group| !token.is_empty() && g.agents.iter().any(|a| line_token(a) == token);
+        let star = |g: &&Group| g.agents.iter().any(|a| a.trim() == "*");
+        let (groups, how): (Vec<&Group>, GroupMatch) = if self.groups.iter().any(|g| named(&g)) {
+            (
+                self.groups.iter().filter(named).collect(),
+                GroupMatch::Named,
+            )
+        } else if self.groups.iter().any(|g| star(&g)) {
+            (self.groups.iter().filter(star).collect(), GroupMatch::Star)
+        } else {
+            (vec![], GroupMatch::NoGroup)
+        };
+        let mut policy = RobotsPolicy::default();
+        for g in groups {
+            policy.rules.extend(g.rules.iter().cloned());
+            if policy.crawl_delay.is_none() {
+                policy.crawl_delay = g.crawl_delay;
+            }
+        }
+        (policy, how)
+    }
+}
+
 impl RobotsPolicy {
+    /// Whether `path` may be fetched, and the rule that decided it
+    /// (`Allow: …` or `Disallow: …`). No rule means nothing matched and the
+    /// path is allowed by default.
+    pub fn decision(&self, path: &str) -> (bool, Option<String>) {
+        if self.disallow_all {
+            return (false, Some("(robots.txt unavailable)".into()));
+        }
+        if self.allow_all || path == "/robots.txt" {
+            return (true, None);
+        }
+        let mut best: Option<&Rule> = None;
+        for r in &self.rules {
+            if pattern_matches(&r.pattern, path) {
+                best = match best {
+                    Some(b)
+                        if b.pattern.len() > r.pattern.len()
+                            || (b.pattern.len() == r.pattern.len() && b.allow) =>
+                    {
+                        Some(b)
+                    }
+                    _ => Some(r),
+                };
+            }
+        }
+        match best {
+            Some(r) => (
+                r.allow,
+                Some(format!(
+                    "{}: {}",
+                    if r.allow { "Allow" } else { "Disallow" },
+                    r.pattern
+                )),
+            ),
+            None => (true, None),
+        }
+    }
+
     pub fn from_outcome(outcome: RobotsOutcome<'_>, product_token: &str) -> (Self, Vec<String>) {
         match outcome {
             RobotsOutcome::Fetched(text) => {
@@ -301,6 +413,65 @@ mod tests {
         assert!(pattern_matches("/$", "/"));
         assert!(!pattern_matches("/$", "/a"));
         assert!(pattern_matches("/a*$", "/a/b"));
+    }
+
+    /// A robots.txt in the shape of a travel site that names AI crawlers.
+    const AI_ROBOTS: &str = "User-agent: *\nAllow: /\nDisallow: /admin\n\n\
+        User-agent: OAI-SearchBot\nUser-agent: Claude-SearchBot\nAllow: /\n\n\
+        User-agent: GPTBot/1.1\nUser-agent: CCBot\nDisallow: /\n\n\
+        User-agent: claudebot\nDisallow: /tours/\nAllow: /tours/public\n\n\
+        User-agent: ClaudeBot\nDisallow: /blog\n\n\
+        User-agent: Claude\nDisallow: /\n";
+
+    #[test]
+    fn agents_match_whole_product_tokens_case_insensitively() {
+        let r = Robots::parse(AI_ROBOTS);
+        // Named in a group (several agents on one group, any case).
+        let (p, how) = r.policy_for_agent("oai-searchbot");
+        assert_eq!(how, GroupMatch::Named);
+        assert!(p.allowed("/admin"), "its own group replaces the * group");
+        // A version after the token on the user-agent line is ignored.
+        let (p, how) = r.policy_for_agent("GPTBot");
+        assert_eq!(how, GroupMatch::Named);
+        assert_eq!(p.decision("/tours"), (false, Some("Disallow: /".into())));
+        // Groups naming the same agent are merged; the longest rule wins.
+        let (p, _) = r.policy_for_agent("ClaudeBot");
+        assert!(!p.allowed("/tours/kilimanjaro"));
+        assert!(p.allowed("/tours/public/x"));
+        assert!(!p.allowed("/blog/post"));
+        assert!(p.allowed("/"));
+        // `Claude` is a different token: it does not apply to Claude-User,
+        // which falls back to the * group.
+        let (p, how) = r.policy_for_agent("Claude-User");
+        assert_eq!(how, GroupMatch::Star);
+        assert!(p.allowed("/tours"));
+        assert_eq!(
+            p.decision("/admin/x"),
+            (false, Some("Disallow: /admin".into()))
+        );
+        assert_eq!(p.decision("/x"), (true, Some("Allow: /".into())));
+        // No group at all: nothing applies.
+        let (p, how) =
+            Robots::parse("User-agent: GPTBot\nDisallow: /\n").policy_for_agent("PerplexityBot");
+        assert_eq!(how, GroupMatch::NoGroup);
+        assert_eq!(p.decision("/x"), (true, None));
+    }
+
+    #[test]
+    fn our_own_crawler_keeps_its_matching() {
+        // policy_for still finds the longest agent contained in our token.
+        let r = Robots::parse(
+            "User-agent: SEOIntelligence\nDisallow: /a\n\nUser-agent: *\nDisallow: /\n",
+        );
+        assert!(!r.policy_for(TOKEN).allowed("/a"));
+        assert!(r.policy_for(TOKEN).allowed("/b"));
+    }
+
+    #[test]
+    fn parsed_part_is_capped_at_a_char_boundary() {
+        let big = format!("{}é", "a".repeat(MAX_ROBOTS_BYTES - 1));
+        assert_eq!(parsed_part(&big).len(), MAX_ROBOTS_BYTES - 1);
+        assert_eq!(parsed_part("short"), "short");
     }
 
     #[test]

@@ -357,6 +357,21 @@ pub struct CrawlConfig {
     /// minutes, 1-1440 (default 60).
     #[serde(default = "d_max_minutes")]
     pub max_crawl_minutes: u32,
+    /// Failed pages (server errors 500, 502-504, 520-524, timeouts and
+    /// connection failures) asked for once more after the page phase, one at
+    /// a time, 0-20 (default 5; 0 = off). The crawl's own results are kept;
+    /// the recheck result is reported beside them.
+    #[serde(default = "d_recheck_sample")]
+    pub recheck_failed_sample: u32,
+    /// User-agent product tokens that AI Answer Readiness evaluates against
+    /// the saved robots.txt (for example `GPTBot`). Empty (default) uses the
+    /// built-in list. Up to 40 tokens of letters, `_` and `-`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_user_agents: Vec<String>,
+}
+
+fn d_recheck_sample() -> u32 {
+    5
 }
 
 fn d_max_retries() -> u32 {
@@ -401,6 +416,8 @@ impl Default for CrawlConfig {
             retry_backoff_ms: 2000,
             request_timeout_ms: None,
             max_crawl_minutes: 60,
+            recheck_failed_sample: 5,
+            ai_user_agents: vec![],
         }
     }
 }
@@ -429,6 +446,23 @@ impl CrawlConfig {
         }
         if !(1..=1440).contains(&self.max_crawl_minutes) {
             v.fail("crawl_config.max_crawl_minutes", "must be 1-1440");
+        }
+        if self.recheck_failed_sample > 20 {
+            v.fail("crawl_config.recheck_failed_sample", "must be 0-20");
+        }
+        if self.ai_user_agents.len() > 40
+            || self.ai_user_agents.iter().any(|a| {
+                a.is_empty()
+                    || a.len() > 64
+                    || !a
+                        .chars()
+                        .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-')
+            })
+        {
+            v.fail(
+                "crawl_config.ai_user_agents",
+                "up to 40 product tokens of 1-64 letters, '_' or '-'",
+            );
         }
         if self.min_delay_ms > 60_000 {
             v.fail("crawl_config.min_delay_ms", "must be 0-60000");

@@ -235,6 +235,7 @@ pub async fn load_dataset(conn: &mut PgConnection, crawl: &Crawl) -> Result<Data
                     .observations
                     .and_then(|o| serde_json::from_value(o).ok())
                     .unwrap_or_default(),
+                recheck: r.recheck.and_then(|o| serde_json::from_value(o).ok()),
                 fetched_at: r
                     .fetched_at
                     .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
@@ -336,14 +337,22 @@ pub async fn analyse_crawl(
     if stopped_during_analysis(conn, crawl.id).await? {
         return Ok(cancelled());
     }
+    // The saved robots.txt text, for AI Answer Readiness. Missing text (older
+    // crawls) only makes those checks "not checked".
+    let robots_txt = store::robots_txt(conn, crawl.id).await.unwrap_or_else(|e| {
+        tracing::warn!(crawl_id = %crawl.id, error = %e, "could not read saved robots.txt");
+        None
+    });
+    let facts = ReadinessFacts::from_crawl(crawl);
     // CPU-bound: keep it off the async executor threads.
     let result = tokio::task::spawn_blocking(move || {
         let r = seo_audit::audit(&ds);
-        (ds, r)
+        let readiness = facts.analyse(&ds, &r.issues, robots_txt.as_deref());
+        (ds, r, readiness)
     })
     .await
     .map_err(|e| JobError::Retryable(format!("audit task failed: {e}")))?;
-    let (ds, result) = result;
+    let (ds, result, readiness) = result;
     if stopped_during_analysis(conn, crawl.id).await? {
         return Ok(cancelled());
     }
@@ -431,6 +440,13 @@ pub async fn analyse_crawl(
     .await
     .map_err(db_err)?;
 
+    // AI Answer Readiness is separate and additive: it is stored on its own
+    // and never changes findings or the health score. Failing to store it
+    // must not fail the SEO analysis.
+    if let Err(e) = store::set_answer_readiness(conn, crawl.id, &readiness).await {
+        tracing::warn!(crawl_id = %crawl.id, error = %e, "could not store AI Answer Readiness");
+    }
+
     let mut summary = result.summary.clone();
     summary["findings"] = json!({
         "opened": rec.opened,
@@ -508,6 +524,75 @@ pub async fn analyse_crawl(
 
 /// Whether this crawl read the page well enough to show that a finding on
 /// it is gone. Only a successful HTML response can recheck content findings.
+/// What AI Answer Readiness needs from the crawl row, owned so it can move
+/// into the blocking analysis task.
+struct ReadinessFacts {
+    crawl_id: Uuid,
+    started_at: Option<String>,
+    finished_at: Option<String>,
+    stop_reason: Option<String>,
+    stats: Value,
+    max_pages: Option<u64>,
+    agents: Vec<String>,
+}
+
+impl ReadinessFacts {
+    fn from_crawl(c: &Crawl) -> Self {
+        let time = |t: Option<chrono::DateTime<chrono::Utc>>| {
+            t.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        Self {
+            crawl_id: c.id,
+            started_at: time(c.started_at),
+            finished_at: time(c.finished_at),
+            stop_reason: c.stop_reason.clone(),
+            stats: c.stats.clone(),
+            max_pages: c.config.get("max_pages").and_then(Value::as_u64),
+            agents: c
+                .config
+                .get("ai_user_agents")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    fn analyse(
+        &self,
+        ds: &seo_audit::Dataset,
+        issues: &[seo_audit::Issue],
+        robots_txt: Option<&str>,
+    ) -> Value {
+        use seo_audit::answer_readiness as ar;
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        ar::analyse(&ar::Input {
+            ds,
+            issues,
+            robots: ar::RobotsInput {
+                status: self.stats.get("robots_status").and_then(Value::as_str),
+                body: robots_txt,
+                url: self.stats.get("robots_url").and_then(Value::as_str),
+                fetched_at: self.stats.get("robots_fetched_at").and_then(Value::as_str),
+            },
+            crawl: ar::CrawlFacts {
+                crawl_id: Some(self.crawl_id),
+                started_at: self.started_at.clone(),
+                finished_at: self.finished_at.clone(),
+                stop_reason: self.stop_reason.as_deref(),
+                stats: Some(&self.stats),
+                max_pages: self.max_pages,
+            },
+            agents: &self.agents,
+            now: &now,
+        })
+    }
+}
+
 fn rechecked(p: &seo_audit::PageInput) -> bool {
     p.is_html_ok()
 }

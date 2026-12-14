@@ -1,4 +1,4 @@
-//! Evidence, persistence and root causes on synthetic fixtures. Nothing here
+//! Evidence, persistence and related findings on synthetic fixtures. Nothing here
 //! touches the network.
 
 use std::collections::HashMap;
@@ -183,7 +183,7 @@ fn rate_limits_and_access_refusals_are_not_called_missing_pages() {
 }
 
 #[test]
-fn broken_links_to_server_errors_share_a_root_cause() {
+fn broken_links_to_server_errors_are_related_to_the_failing_page() {
     let home = html_page("/", GOOD);
     let down = failing(
         "/down",
@@ -196,8 +196,10 @@ fn broken_links_to_server_errors_share_a_root_cause() {
     ));
     let f = find(&r.issues, "links.broken_internal", &home.url).expect("broken link finding");
     assert_eq!(f.evidence["depends_on"], "http.server_error");
+    assert_eq!(f.evidence["related"]["confirmed_cause"], false);
     let item = &f.evidence["items"][0];
-    assert_eq!(item["root_cause"], "server_error");
+    assert_eq!(item["destination_failure"], "server_error");
+    assert_eq!(item["related_finding"], "http.server_error");
     assert_eq!(item["anchor"], "read more");
 }
 

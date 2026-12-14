@@ -10,6 +10,23 @@ import { SEVERITY_ORDER, effortLabel, kindLabel, num, plural } from '@/lib/forma
 import { gain } from '@/lib/quote';
 
 /** "Recommended follow-up": the ranked fix list, with the picked fix explained below. */
+/** Plain lines for a later recheck and for related findings, from a finding's evidence. */
+function exampleNotes(ev) {
+    if (!ev) return [];
+    const out = [];
+    const r = ev.recheck;
+    if (r) {
+        const when = r.at ? ` (${new Date(r.at).toUTCString()})` : '';
+        if (r.succeeded) out.push(`Failed during the crawl and succeeded on a later one-at-a-time recheck: ${r.result}${when}. The cause is not known.`);
+        else out.push(`A later one-at-a-time recheck also did not work: ${r.result}${when}.`);
+    }
+    const rel = ev.related;
+    if (rel?.related_links) out.push(`Related: ${num(rel.related_links)} of ${num(rel.of)} broken links here point to pages with their own issue (${(rel.rules ?? []).map((x) => x.rule_name).join(', ')}). Not a confirmed cause.`);
+    else if (rel?.relation === 'same_failing_destination') out.push(`Related: this URL has its own "${rel.rule_name}" issue. Counted once in the score; not a confirmed cause.`);
+    else if (rel?.relation === 'same_placeholder_response') out.push(`Related: possible placeholder page (${num(rel.group_size)} pages with the same template-only text). Not a confirmed cause.`);
+    return out;
+}
+
 export default function FollowUp({ items, quickWins, host, onQuote, selectedRule }) {
     const [picked, setPicked] = useState(items[0]?.rule_id ?? null);
     const grid = useRef(null);
@@ -120,7 +137,7 @@ export default function FollowUp({ items, quickWins, host, onQuote, selectedRule
                         <div>
                             <p className="label-caps text-muted-foreground">Example pages</p>
                             <ul className="mt-1 space-y-1">
-                                {sel.example_urls.map((u) => { const detail = sel.example_evidence?.find((example) => example.url === u); return <li key={u}><SafeLink url={u} host={host} />{detail && <p className="text-xs text-muted-foreground">{detail.observed_latest ? 'Observed in latest check' : 'Not rechecked'}{detail.last_observed_at && ` · last observed ${new Date(detail.last_observed_at).toUTCString()}`}{detail.latest_http_status && ` · latest HTTP ${detail.latest_http_status}`}{detail.cached_http_status && ` · reused cached HTTP ${detail.cached_http_status} content`}</p>}</li>; })}
+                                {sel.example_urls.map((u) => { const detail = sel.example_evidence?.find((example) => example.url === u); return <li key={u}><SafeLink url={u} host={host} />{detail && <p className="text-xs text-muted-foreground">{detail.observed_latest ? 'Observed in latest check' : 'Not rechecked'}{detail.last_observed_at && ` · last observed ${new Date(detail.last_observed_at).toUTCString()}`}{detail.latest_http_status && ` · latest HTTP ${detail.latest_http_status}`}{detail.cached_http_status && ` · reused cached HTTP ${detail.cached_http_status} content`}</p>}{exampleNotes(detail?.evidence).map((n) => <p key={n} className="text-xs text-muted-foreground">{n}</p>)}</li>; })}
                             </ul>
                         </div>
                     )}

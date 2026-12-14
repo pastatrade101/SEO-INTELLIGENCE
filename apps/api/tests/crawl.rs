@@ -1773,3 +1773,232 @@ async fn running_stats_save_skips_a_crawl_row_held_by_a_page() {
     assert_eq!(stats["retries"], 2);
     assert_eq!(pages, 1, "the page's own count is kept");
 }
+
+// ---- Recheck fixture: one page fails while the crawl asks for it and works
+// afterwards; another always fails (test fixture content).
+
+#[derive(Default)]
+struct RecheckSite {
+    flaky_hits: std::sync::atomic::AtomicUsize,
+    down_hits: std::sync::atomic::AtomicUsize,
+}
+
+/// Requests to /flaky that answer 503 before it starts answering 200: the
+/// crawl's first try plus its two retries.
+const FLAKY_FAILURES: usize = 3;
+
+async fn start_recheck_site(s: Arc<RecheckSite>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let home_html = html(
+        "Coastal trips | Fixture",
+        "Day trips along the coast, one page per trip.",
+        "Coastal trips",
+        &format!(
+            "{FILLER}<a href=\"/flaky\">Dhow trip</a> <a href=\"/down\">Reef trip</a> \
+             <a href=\"/about-us\">About us</a> <a href=\"/contact\">Contact</a>"
+        ),
+    );
+    let app = Router::new()
+        .route("/", get(move || async move { page(home_html) }))
+        .route(
+            "/flaky",
+            get(|State(s): State<Arc<RecheckSite>>| async move {
+                if s.flaky_hits.fetch_add(1, Ordering::SeqCst) < FLAKY_FAILURES {
+                    return (StatusCode::SERVICE_UNAVAILABLE, "").into_response();
+                }
+                page(html(
+                    "Dhow trip | Fixture",
+                    "A dhow trip.",
+                    "Dhow trip",
+                    FILLER,
+                ))
+            }),
+        )
+        .route(
+            "/down",
+            get(|State(s): State<Arc<RecheckSite>>| async move {
+                s.down_hits.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::SERVICE_UNAVAILABLE, "").into_response()
+            }),
+        )
+        .route(
+            "/about-us",
+            get(|| async {
+                page(html(
+                    "About | Fixture",
+                    "Who runs the trips.",
+                    "About us",
+                    FILLER,
+                ))
+            }),
+        )
+        .route(
+            "/contact",
+            get(|| async {
+                page(html(
+                    "Contact | Fixture",
+                    "How to reach us.",
+                    "Contact",
+                    FILLER,
+                ))
+            }),
+        )
+        .route(
+            "/robots.txt",
+            get(|| async {
+                "User-agent: *\nAllow: /\n\nUser-agent: GPTBot\nUser-agent: CCBot\nDisallow: /\n\n\
+                 User-agent: OAI-SearchBot\nAllow: /\n"
+            }),
+        )
+        .with_state(s);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+#[tokio::test]
+async fn failed_pages_are_rechecked_one_at_a_time_and_readiness_is_stored_apart() {
+    let app = TestApp::new().await;
+    let site = Arc::new(RecheckSite::default());
+    let addr = start_recheck_site(site.clone()).await;
+    let org = app.org("recheck-org").await;
+    let website = fixture_site(&app, org, addr.port()).await;
+    let patch = |cfg: Value| {
+        let app = &app;
+        async move {
+            app.call(
+                "PATCH",
+                &format!("/api/v1/orgs/{org}/websites/{website}"),
+                Some(&app.admin_token),
+                Some(json!({"crawl_config": cfg})),
+            )
+            .await
+        }
+    };
+    // The new settings are validated, not clamped.
+    let (s, b) = patch(json!({"recheck_failed_sample": 21})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    let (s, b) = patch(json!({"ai_user_agents": ["GPT Bot"]})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    let (s, b) = patch(json!({
+        "min_delay_ms": 0, "concurrency_per_host": 4, "check_external_links": false,
+        "max_retries": 2, "retry_backoff_ms": 100, "request_timeout_ms": 5000,
+        "recheck_failed_sample": 5
+    }))
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    let w = worker(&app);
+    let c = crawl(&app, &w, org, website).await;
+    let crawl_id: Uuid = c["id"].as_str().unwrap().parse().unwrap();
+
+    // The recheck asked once more for each failed page, one at a time.
+    let r = &c["stats"]["recheck"];
+    assert_eq!(r["status"], "done", "{c}");
+    assert_eq!(r["candidates"], 2, "{r}");
+    assert_eq!(r["sampled"], 2, "{r}");
+    assert_eq!(r["succeeded"], 1, "{r}");
+    assert_eq!(r["still_failing"], 1, "{r}");
+    assert_eq!(site.flaky_hits.load(Ordering::SeqCst), FLAKY_FAILURES + 1);
+    assert_eq!(site.down_hits.load(Ordering::SeqCst), 3 + 1);
+    for res in r["results"].as_array().unwrap() {
+        assert_eq!(res["crawl_status"], 503, "{res}");
+        assert!(res["recheck"]["gap_ms"].as_u64().unwrap() >= 2000, "{res}");
+    }
+
+    // The crawl's own answers are preserved; the recheck sits beside them.
+    let row: (Option<i32>, Value, Option<Value>) = sqlx::query_as(
+        "SELECT status_code, observations, recheck FROM crawl_pages WHERE crawl_id = $1 AND url LIKE '%/flaky'",
+    )
+    .bind(crawl_id)
+    .fetch_one(&app.db.worker)
+    .await
+    .unwrap();
+    assert_eq!(row.0, Some(503));
+    let attempts = row.1.as_array().unwrap();
+    assert_eq!(attempts.len(), FLAKY_FAILURES);
+    assert!(attempts.iter().all(|o| o["status"] == 503));
+    assert_eq!(row.2.as_ref().unwrap()["status"], 200);
+
+    // The finding says exactly what happened, and no more.
+    let open = findings(&app, org, website, "open").await;
+    let flaky = open
+        .iter()
+        .find(|f| {
+            f["rule_id"] == "http.server_error" && f["url"].as_str().unwrap().ends_with("/flaky")
+        })
+        .unwrap_or_else(|| panic!("{:#?}", rules(&open)));
+    let title = flaky["title"].as_str().unwrap();
+    assert!(
+        title.contains("during the crawl") && title.contains("succeeded on a later recheck"),
+        "{title}"
+    );
+    assert_eq!(flaky["evidence"]["cause"], "unknown");
+    let down = open
+        .iter()
+        .find(|f| {
+            f["rule_id"] == "http.server_error" && f["url"].as_str().unwrap().ends_with("/down")
+        })
+        .unwrap();
+    assert!(
+        down["title"].as_str().unwrap().contains("also failed"),
+        "{down}"
+    );
+    // The broken links to both point at the pages' own findings.
+    let links = open
+        .iter()
+        .find(|f| f["rule_id"] == "links.broken_internal")
+        .unwrap();
+    assert_eq!(links["evidence"]["related"]["related_links"], 2, "{links}");
+    assert_eq!(links["evidence"]["depends_on"], "http.server_error");
+
+    // robots.txt text and AI Answer Readiness are stored on their own.
+    let (robots, readiness): (Option<String>, Option<Value>) =
+        sqlx::query_as("SELECT robots_txt, answer_readiness FROM crawls WHERE id = $1")
+            .bind(crawl_id)
+            .fetch_one(&app.db.worker)
+            .await
+            .unwrap();
+    assert!(robots.unwrap().contains("User-agent: GPTBot"));
+    let ar = readiness.expect("answer readiness stored");
+    assert_eq!(ar["version"], 1);
+    assert_eq!(ar["scored"], false);
+    let agent = |t: &str| {
+        ar["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["token"] == t)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(agent("GPTBot")["robots"]["status"], "blocked");
+    assert_eq!(agent("OAI-SearchBot")["robots"]["status"], "allowed");
+    assert_eq!(agent("Claude-User")["robots"]["group_match"], "star_group");
+    let about = ar["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "about_contact")
+        .unwrap();
+    assert_eq!(about["status"], "passed", "{about}");
+
+    // The report carries it apart from the findings and the health score.
+    let (s, report) = app
+        .call(
+            "GET",
+            &format!("/api/v1/orgs/{org}/websites/{website}/report/full"),
+            Some(&app.admin_token),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{report}");
+    assert_eq!(report["answer_readiness"]["version"], 1);
+    assert!(
+        report["health"]["score"].is_number(),
+        "{}",
+        report["health"]
+    );
+    let issues = report["findings"].to_string();
+    assert!(!issues.contains("AI Answer Readiness"));
+}

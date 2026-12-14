@@ -413,11 +413,22 @@ pub struct ActionItem {
     pub observed_once: i64,
     /// Occurrences reported by 2 or more consecutive crawls.
     pub persistent: i64,
-    /// Rule that this group depends on (shared root cause), when most of its
-    /// occurrences point at pages failing for that rule.
+    /// The other rule most of this group's occurrences are related to (the
+    /// same failing destination, or the same placeholder response), shown
+    /// only when it covers most of the group. A shared URL, not a confirmed
+    /// cause.
     pub depends_on: Option<String>,
-    /// Occurrences that carry the `depends_on` root cause.
+    /// Occurrences related to another rule's findings.
     pub dependent: i64,
+    /// The rule most occurrences in the latest crawl are related to, however
+    /// few they are. The health score charges those occurrences once, with
+    /// that rule.
+    #[sqlx(default)]
+    pub related_rule: Option<String>,
+    /// Occurrences observed in the latest crawl that are related to another
+    /// rule's findings.
+    #[sqlx(default)]
+    pub related_latest: i64,
     /// 1 = availability and indexing blockers, 2 = crawl and index
     /// correctness, 3 = on-page content, 4 = enhancements, heuristics,
     /// security hardening and accessibility. See [`priority_tier`].
@@ -571,7 +582,7 @@ pub fn rank_actions(items: &mut [ActionItem]) {
         let mut reason = why.join(" · ");
         if let Some(dep) = &i.depends_on {
             reason.push_str(&format!(
-                ". {} of {} occurrence(s) share a root cause with the {dep} findings: fix those first",
+                ". {} of {} occurrence(s) are related to the {dep} findings (same URL or same response): fixing those may clear them",
                 i.dependent, i.affected
             ));
         }
@@ -625,8 +636,10 @@ pub async fn action_plan(
                 count(*) FILTER (WHERE evidence->>'persistence' = 'reproduced') AS reproduced,
                 count(*) FILTER (WHERE evidence->>'persistence' = 'observed_once') AS observed_once,
                 count(*) FILTER (WHERE times_seen >= 2) AS persistent,
-                (array_agg(evidence->>'depends_on') FILTER (WHERE evidence->>'depends_on' IS NOT NULL))[1] AS depends_on,
+                mode() WITHIN GROUP (ORDER BY evidence->>'depends_on') FILTER (WHERE evidence->>'depends_on' IS NOT NULL) AS depends_on,
                 count(*) FILTER (WHERE evidence->>'depends_on' IS NOT NULL) AS dependent,
+                mode() WITHIN GROUP (ORDER BY evidence->>'depends_on') FILTER (WHERE evidence->>'depends_on' IS NOT NULL AND last_crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)) AS related_rule,
+                count(*) FILTER (WHERE evidence->>'depends_on' IS NOT NULL AND last_crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)) AS related_latest,
                 COALESCE(jsonb_path_query_array(
                     jsonb_agg(jsonb_build_object('url', url, 'evidence', CASE WHEN report_rule_id IN ('title.duplicate','meta_description.duplicate') THEN evidence || COALESCE((SELECT jsonb_strip_nulls(jsonb_build_object('language', s.lang, 'canonical', s.canonical, 'hreflang', s.data->'page'->'hreflang')) FROM crawl_pages cp JOIN page_snapshots s ON s.id=cp.snapshot_id WHERE cp.page_id=findings.page_id AND cp.crawl_id=findings.last_crawl_id LIMIT 1),'{}'::jsonb) ELSE evidence END, 'last_observed_at', COALESCE(evidence->>'checked_at', (SELECT cp.fetched_at::text FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = findings.last_crawl_id)), 'last_processed_at', last_seen_at, 'observed_latest', last_crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1), 'latest_crawl_status', (SELECT cp.state FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)), 'latest_http_status', (SELECT COALESCE((cp.observations->-1->>'status')::int, CASE WHEN cp.not_modified THEN 304 ELSE cp.status_code END) FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1)), 'cached_http_status', (SELECT CASE WHEN cp.not_modified THEN cp.status_code END FROM crawl_pages cp WHERE cp.page_id = findings.page_id AND cp.crawl_id = (SELECT id FROM crawls WHERE website_id = $1 AND analysis IS NOT NULL ORDER BY id DESC LIMIT 1))) ORDER BY id),
                     '$[0 to 4]'), '[]'::jsonb) AS example_evidence
@@ -865,6 +878,8 @@ mod tests {
             persistent: 0,
             depends_on: None,
             dependent: 0,
+            related_rule: None,
+            related_latest: 0,
             priority_tier: 0,
             priority_label: String::new(),
             priority_reason: String::new(),
@@ -926,14 +941,18 @@ mod tests {
     }
 
     #[test]
-    fn shared_root_cause_is_explained() {
+    fn related_findings_are_explained_without_claiming_a_cause() {
         let mut i = item("links.broken_internal", "medium", 1.0, 104, "low");
         i.depends_on = Some("http.server_error".into());
         i.dependent = 90;
         let mut plan = vec![i];
         rank_actions(&mut plan);
-        assert!(plan[0].priority_reason.contains(
-            "90 of 104 occurrence(s) share a root cause with the http.server_error findings"
-        ));
+        let reason = &plan[0].priority_reason;
+        assert!(
+            reason
+                .contains("90 of 104 occurrence(s) are related to the http.server_error findings"),
+            "{reason}"
+        );
+        assert!(!reason.contains("root cause"), "{reason}");
     }
 }

@@ -1,5 +1,5 @@
 //! Technical SEO Health: bands, weights, determinism, current versus older
-//! findings, shared root causes, partial crawls and missing data.
+//! findings, related findings counted once, partial crawls and missing data.
 #![allow(clippy::unwrap_used)]
 
 use chrono::{DateTime, Utc};
@@ -67,6 +67,8 @@ fn group(rule: &str, cat: &str, sev: &str, class: &str, observed: i64) -> Action
         persistent: 0,
         depends_on: None,
         dependent: 0,
+        related_rule: None,
+        related_latest: 0,
         priority_tier: 0,
         priority_label: String::new(),
         priority_reason: String::new(),
@@ -184,32 +186,50 @@ fn older_findings_not_rechecked_do_not_count_but_are_reported() {
 }
 
 #[test]
-fn a_shared_root_cause_is_not_charged_twice() {
+fn related_findings_are_charged_once() {
     let c = crawl("completed", None);
     let outage = group("http.server_error", "availability", "high", "error", 8);
     let links = group("links.broken_internal", "links", "high", "error", 40);
-    let mut caused = links.clone();
-    caused.depends_on = Some("http.server_error".into());
-    caused.dependent = 40;
-    let independent = score_of(&c, &[outage.clone(), links]);
-    let shared = score_of(&c, &[outage.clone(), caused.clone()]);
+    let mut related = links.clone();
+    related.depends_on = Some("http.server_error".into());
+    related.dependent = 40;
+    related.related_rule = Some("http.server_error".into());
+    related.related_latest = 40;
+    let independent = score_of(&c, &[outage.clone(), links.clone()]);
+    let shared = score_of(&c, &[outage.clone(), related.clone()]);
+    let outage_only = score_of(&c, std::slice::from_ref(&outage));
     assert!(
         shared.score > independent.score,
         "{:?} {:?}",
         shared.score,
         independent.score
     );
-    let f = shared
+    // Every broken link points at the failing page: the failure is charged
+    // once, with the server error, and the links take nothing more.
+    assert_eq!(shared.score, outage_only.score);
+    assert!(!shared
+        .factors
+        .iter()
+        .any(|f| f.rule_id == "links.broken_internal"));
+
+    // Only some related: the rest still count, and the factor says so.
+    let mut partly = links.clone();
+    partly.related_rule = Some("http.server_error".into());
+    partly.related_latest = 10;
+    let some = score_of(&c, &[outage.clone(), partly]);
+    assert!(some.score > independent.score && some.score < shared.score);
+    let f = some
         .factors
         .iter()
         .find(|f| f.rule_id == "links.broken_internal")
         .unwrap();
     assert!(f.shares_root_cause);
-    // When the root cause is no longer current, the links count fully again.
+
+    // When the related finding is no longer current, the links count fully.
     let mut gone = outage;
     gone.observed_latest = 0;
     gone.not_rechecked = 8;
-    let alone = score_of(&c, &[gone, caused]);
+    let alone = score_of(&c, &[gone, related]);
     let independent_links = score_of(
         &c,
         &[group("links.broken_internal", "links", "high", "error", 40)],

@@ -137,6 +137,17 @@ pub async fn latest_analysed_crawl(
     .await?)
 }
 
+/// The AI Answer Readiness analysis of a crawl, when one was stored.
+pub async fn answer_readiness(conn: &mut PgConnection, crawl_id: Uuid) -> DbResult<Option<Value>> {
+    Ok(
+        sqlx::query_scalar::<_, Option<Value>>("SELECT answer_readiness FROM crawls WHERE id = $1")
+            .bind(crawl_id)
+            .fetch_optional(conn)
+            .await?
+            .flatten(),
+    )
+}
+
 pub enum ControlOutcome {
     Updated(Box<Crawl>),
     /// The crawl is not in a state that allows this action.
@@ -285,6 +296,100 @@ pub async fn set_analysis(conn: &mut PgConnection, id: Uuid, analysis: &Value) -
     sqlx::query("UPDATE crawls SET analysis = $2, cancel_requested = false WHERE id = $1")
         .bind(id)
         .bind(analysis)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Saves the robots.txt body the crawl fetched (see the `robots_txt` column).
+pub async fn set_robots_txt(conn: &mut PgConnection, id: Uuid, body: Option<&str>) -> DbResult<()> {
+    sqlx::query("UPDATE crawls SET robots_txt = $2 WHERE id = $1")
+        .bind(id)
+        .bind(body)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// The robots.txt body saved by the crawl, if any.
+pub async fn robots_txt(conn: &mut PgConnection, id: Uuid) -> DbResult<Option<String>> {
+    Ok(
+        sqlx::query_scalar::<_, Option<String>>("SELECT robots_txt FROM crawls WHERE id = $1")
+            .bind(id)
+            .fetch_optional(conn)
+            .await?
+            .flatten(),
+    )
+}
+
+/// Saves the separate AI Answer Readiness analysis of a crawl.
+pub async fn set_answer_readiness(
+    conn: &mut PgConnection,
+    id: Uuid,
+    analysis: &Value,
+) -> DbResult<()> {
+    sqlx::query("UPDATE crawls SET answer_readiness = $2 WHERE id = $1")
+        .bind(id)
+        .bind(analysis)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// A failed page that the end-of-crawl recheck may ask for again.
+#[derive(Debug, Clone, FromRow)]
+pub struct RecheckCandidate {
+    pub id: Uuid,
+    pub url: String,
+    pub status_code: Option<i32>,
+    pub error_kind: Option<String>,
+    /// `Retry-After` (seconds) of the last answer, when the server sent one.
+    pub retry_after_s: Option<i64>,
+}
+
+/// Pages of the crawl that ended with a server error (500, 502-504,
+/// 520-524) or a transient network failure (timeout, connect, DNS, request),
+/// shallowest first. Returns the first `limit` and the total number.
+pub async fn recheck_candidates(
+    conn: &mut PgConnection,
+    crawl_id: Uuid,
+    limit: i64,
+) -> DbResult<(Vec<RecheckCandidate>, i64)> {
+    const FILTER: &str = "crawl_id = $1
+          AND ((status_code IN (500, 502, 503, 504) OR status_code BETWEEN 520 AND 524)
+               OR (status_code IS NULL AND state = 'failed'
+                   AND error_kind IN ('timeout', 'connect', 'dns', 'request')))";
+    let total: i64 =
+        sqlx::query_scalar(&format!("SELECT count(*) FROM crawl_pages WHERE {FILTER}"))
+            .bind(crawl_id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let rows = sqlx::query_as::<_, RecheckCandidate>(&format!(
+        "SELECT id, url, status_code, error_kind,
+                (observations->-1->>'retry_after_s')::bigint AS retry_after_s
+         FROM crawl_pages WHERE {FILTER}
+         ORDER BY depth, url LIMIT $2"
+    ))
+    .bind(crawl_id)
+    .bind(limit)
+    .fetch_all(conn)
+    .await?;
+    Ok((rows, total))
+}
+
+/// Saves the result of the end-of-crawl sequential recheck of a failed page
+/// in its own column. The page's crawl observations, recorded status, error
+/// and content stay exactly as the crawl saw them.
+pub async fn set_recheck(
+    conn: &mut PgConnection,
+    crawl_id: Uuid,
+    crawl_page_id: Uuid,
+    recheck: &Value,
+) -> DbResult<()> {
+    sqlx::query("UPDATE crawl_pages SET recheck = $3 WHERE crawl_id = $1 AND id = $2")
+        .bind(crawl_id)
+        .bind(crawl_page_id)
+        .bind(recheck)
         .execute(conn)
         .await?;
     Ok(())
@@ -858,6 +963,8 @@ pub struct AnalysisPage {
     pub text_content: Option<String>,
     pub sitemap_url: Option<String>,
     pub observations: Option<Value>,
+    /// End-of-crawl sequential recheck of a failed page, when one was made.
+    pub recheck: Option<Value>,
     pub fetched_at: Option<DateTime<Utc>>,
     pub response_ms: Option<i32>,
     pub snapshot_crawl_id: Option<Uuid>,
@@ -872,7 +979,7 @@ pub async fn analysis_pages(
                 cp.status_code, cp.error_kind,
                 s.final_url, s.redirect_chain, s.content_type, s.headers, s.title, s.meta_description,
                 s.canonical, s.meta_robots, s.x_robots_tag, s.lang, s.word_count, s.content_hash, s.simhash,
-                s.data, s.text_content, cp.sitemap_url, cp.observations, cp.fetched_at, cp.response_ms,
+                s.data, s.text_content, cp.sitemap_url, cp.observations, cp.recheck, cp.fetched_at, cp.response_ms,
                 s.crawl_id AS snapshot_crawl_id
          FROM crawl_pages cp LEFT JOIN page_snapshots s ON s.id = cp.snapshot_id
          WHERE cp.crawl_id = $1

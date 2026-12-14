@@ -44,6 +44,45 @@ impl Observation {
     }
 }
 
+/// The end-of-crawl sequential recheck of a page that failed during the
+/// crawl: one request, made after every page was fetched, with at least the
+/// crawl's page spacing (and any `Retry-After`) since the request before it.
+/// It shows only what that one later request returned; it does not show why
+/// the crawl's requests failed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Recheck {
+    /// RFC 3339 time the request started (UTC).
+    #[serde(default)]
+    pub at: Option<String>,
+    #[serde(default)]
+    pub status: Option<u16>,
+    /// Error class when no HTTP answer came back (timeout, connect, dns…).
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub ms: Option<u64>,
+    /// Time waited since the previous request to the site, ms.
+    #[serde(default)]
+    pub gap_ms: Option<u64>,
+}
+
+impl Recheck {
+    /// The later request got a normal answer (2xx, or 3xx when redirects
+    /// were not followed to the end).
+    pub fn succeeded(&self) -> bool {
+        matches!(self.status, Some(s) if s < 400)
+    }
+
+    /// Short description of the exact result, for titles and evidence.
+    pub fn result_text(&self) -> String {
+        match (self.status, self.error.as_deref()) {
+            (Some(s), _) => format!("HTTP {s}"),
+            (None, Some(e)) => format!("no answer ({e})"),
+            _ => "no result recorded".into(),
+        }
+    }
+}
+
 /// How often an error was seen within one crawl. Whether it persists
 /// across crawls is a separate question answered from the findings history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +163,10 @@ pub struct PageInput {
     pub sitemap_url: Option<String>,
     /// Requests made for the URL in this crawl, oldest first.
     pub observations: Vec<Observation>,
+    /// One later request made after the page phase, one page at a time, for
+    /// a page that failed during the crawl (see [`Recheck`]). Kept apart from
+    /// `observations`: it never changes the crawl's own result.
+    pub recheck: Option<Recheck>,
     /// When the URL was last fetched in this crawl (RFC 3339, UTC).
     pub fetched_at: Option<String>,
     /// Server response time of the final fetch, when measured.

@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::graph::Graph;
-use crate::model::{Dataset, Issue, PageInput, Persistence};
+use crate::model::{Dataset, Issue, PageInput, Persistence, Recheck};
+use crate::placeholder;
 
 /// Click depth above which a page counts as hard to reach.
 pub const MAX_CLICK_DEPTH: u32 = 3;
@@ -68,8 +69,8 @@ rule!(HTTP_5XX, "http.server_error", "availability", "high", 0.95, "error", "med
     "Visitors and search engines that request this page get an error. Search engines usually retry brief errors; errors that persist reduce crawling and can lead to the page being dropped from results.",
     "Look in the server or application logs at the times listed in the evidence (request ids help find the entries) and fix the cause. Keep the URL in the sitemap while you fix it: removing a page that should work only hides the symptom.");
 rule!(HTTP_INTERMITTENT, "http.intermittent_error", "availability", "low", 0.8, "heuristic", "medium",
-    "The page failed on a first request and worked on a retry a few seconds later. Occasional errors are common; frequent ones point to capacity or stability problems.",
-    "Check server logs around the times listed for errors or resource limits. If this keeps appearing across crawls, add uptime monitoring for the URL.");
+    "The page failed on a first request and worked on a retry a few seconds later. Occasional errors are common. These requests alone do not show the cause.",
+    "Check server or application logs around the times listed. If this keeps appearing across crawls, add uptime monitoring for the URL.");
 rule!(HTTP_RATE_LIMITED, "http.rate_limited", "crawl_access", "medium", 0.7, "heuristic", "low",
     "The server answered 429 (too many requests) even after waiting. This crawler was slowed down; search engine crawlers may be rate-limited by the same rules.",
     "Check rate-limit or bot-protection rules at the server or CDN so verified search engine crawlers are not limited. For this tool, lower the crawl speed (concurrency or delay) and crawl again.");
@@ -78,7 +79,7 @@ rule!(RATE_LIMIT_RECOVERED, "http.rate_limit_recovered", "crawl_access", "low", 
     "Reduce crawl concurrency or increase the delay; recheck a small sample and compare server logs before drawing conclusions.");
 rule!(FETCH_FAILED, "http.fetch_failed", "availability", "medium", 0.6, "heuristic", "medium",
     "The page could not be fetched at all (timeout or connection failure), even after retrying; it may be unavailable to visitors too.",
-    "Open the URL yourself. If it is slow or unreachable, check hosting capacity, firewalls or bot protection that may block legitimate crawlers.");
+    "Open the URL yourself. If it is slow or unreachable, check the hosting, firewalls or bot protection that may block legitimate crawlers.");
 rule!(
     BROKEN_INTERNAL,
     "links.broken_internal",
@@ -88,7 +89,7 @@ rule!(
     "error",
     "low",
     "Links on this page lead visitors to error pages.",
-    "Edit the links listed in the evidence so they point to working pages. Where the target returns a server error (root cause in the evidence), fix that page first: the links will work again once it does."
+    "Edit the links listed in the evidence so they point to working pages. Where the target returns a server error (shown in the evidence), fix that page first: the links will work again once it does."
 );
 rule!(BROKEN_EXTERNAL, "links.broken_external", "links", "low", 0.8, "heuristic", "low",
     "Links to dead external pages hurt user trust. Some sites block or time out automated checks, so a failure here is not proof the page is gone.",
@@ -285,6 +286,9 @@ rule!(
 rule!(THIN_CONTENT, "content.thin", "content", "info", 0.4, "heuristic", "medium",
     "The page has little visible text in its HTML. Word count alone does not make a page thin: contact, booking and gallery pages are short by design.",
     "Check whether the page answers what a visitor comes for. Only if it should rank and lacks substance, add specific, useful information.");
+rule!(PLACEHOLDER, "content.possible_placeholder", "content", "medium", 0.6, "heuristic", "low",
+    "The page answered normally (HTTP 200) but its HTML shows only the site's shared template: no H1, no heading of its own, and the same text as other such pages. Visitors and search engines may be getting an empty page. Duplicate titles, descriptions and content on these pages are likely the same symptom.",
+    "Open the URLs listed in the evidence in a browser, more than once. If they show real content now, check the server or application logs at the times listed for what was served instead. If they are empty, fix the route or template that serves them. These rules can be wrong: a page that is meant to be short is never flagged unless several pages share its exact text, but check before changing anything.");
 rule!(
     SOFT_404,
     "content.soft_404",
@@ -544,6 +548,13 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Changes the severity of the last finding.
+    fn page_sev_last(&mut self, severity: &'static str) {
+        if let Some(last) = self.issues.last_mut() {
+            last.severity = severity;
+        }
+    }
+
     /// Lowers (or raises) the confidence and classification of the last
     /// issue, for rules whose certainty depends on the evidence.
     fn tune(&mut self, confidence: f32, classification: &'static str) {
@@ -601,6 +612,7 @@ pub fn run(ds: &Dataset, graph: &Graph) -> Vec<Issue> {
         graph,
         issues: Vec::new(),
     };
+    let placeholders = placeholder::detect(ds);
     availability(&mut cx);
     links(&mut cx);
     redirects(&mut cx);
@@ -612,7 +624,116 @@ pub fn run(ds: &Dataset, graph: &Graph) -> Vec<Issue> {
     page_level(&mut cx);
     site_level(&mut cx);
     regressions(&mut cx);
+    placeholder_pages(&mut cx, &placeholders);
     cx.issues
+}
+
+/// Findings that a placeholder response explains on the same page.
+pub const PLACEHOLDER_SYMPTOMS: [&str; 8] = [
+    "title.duplicate",
+    "title.missing",
+    "meta_description.duplicate",
+    "meta_description.missing",
+    "content.duplicate",
+    "content.near_duplicate",
+    "content.thin",
+    "headings.h1_missing",
+];
+
+/// Said with every finding grouped under a possible placeholder.
+pub const PLACEHOLDER_RELATED_NOTE: &str = "This page looks like a possible empty or placeholder response (see that finding). This finding is likely the same symptom: it stays listed with its own evidence, and the health score counts the group once. It is not a confirmed cause.";
+
+/// One finding per possible placeholder page (see [`placeholder`]), then the
+/// symptom findings on the same pages are marked as related to it.
+fn placeholder_pages(cx: &mut Ctx<'_>, d: &placeholder::Detection) {
+    let mut flagged: Vec<(&Uuid, &placeholder::Flagged)> = d.flagged.iter().collect();
+    flagged.sort_by_key(|(id, _)| **id);
+    let template: Vec<Value> = d
+        .template_headings
+        .iter()
+        .take(EXAMPLES)
+        .map(|(t, share)| json!({"heading": t, "share_of_pages": (share * 100.0).round() / 100.0}))
+        .collect();
+    for (id, f) in flagged {
+        let Some(p) = cx.by_id.get(id).copied() else {
+            continue;
+        };
+        let h = p.html.as_ref();
+        let urls: Vec<&str> = f
+            .group
+            .iter()
+            .filter_map(|g| cx.by_id.get(g))
+            .take(GROUP_URLS)
+            .map(|o| o.url.as_str())
+            .collect();
+        let others = f.group.len() - 1;
+        let mut ev = json!({
+            "verdict": f.verdict.key(),
+            "group_id": f.group_id,
+            "group_size": f.group.len(),
+            "urls": urls,
+            "match": f.match_kind,
+            "title": h.and_then(|h| h.title.as_deref()),
+            "word_count": h.map(|h| h.word_count),
+            "headings": f.headings,
+            "h1_count": 0,
+            "template_headings": template,
+            "readable_pages": d.readable_pages,
+            "status": p.status,
+            "response_ms": p.response_ms,
+            "checked_at": p.fetched_at,
+            "source": "raw_html",
+            "js_dependent": p.js_dependent(),
+            "rendered_checked": p.rendered_html.is_some(),
+            "rendered_also_empty": f.rendered_also_empty,
+            "cause": "unknown",
+            "rules": [
+                "Answered HTTP 200 with readable HTML; canonical does not point elsewhere",
+                format!("At least {} readable HTML pages in the crawl", placeholder::MIN_READABLE_PAGES),
+                format!("No H1, and every heading also appears on {:.0}% or more of readable pages (template)", placeholder::TEMPLATE_SHARE * 100.0),
+                format!("Same or nearly the same text (SimHash within {} bits) as {others} other such page(s)", placeholder::NEAR_BITS),
+            ],
+        });
+        let title = match f.verdict {
+            placeholder::Verdict::PossiblePlaceholder => format!(
+                "Possible empty or placeholder page: only the site template, same text as {others} other page(s)"
+            ),
+            placeholder::Verdict::NeedsReviewJavaScript => {
+                ev["note"] = json!(JS_NOTE);
+                format!(
+                    "Possible empty page, or content built by JavaScript (not rendered in this check); same text as {others} other page(s)"
+                )
+            }
+        };
+        cx.page(&PLACEHOLDER, p, title, ev);
+        if f.verdict == placeholder::Verdict::NeedsReviewJavaScript {
+            cx.page_sev_last("low");
+            cx.tune(0.3, "heuristic");
+        }
+    }
+    if d.flagged.is_empty() {
+        return;
+    }
+    for i in cx.issues.iter_mut() {
+        if !PLACEHOLDER_SYMPTOMS.contains(&i.rule_id) {
+            continue;
+        }
+        let Some(f) = i.page_id.and_then(|p| d.flagged.get(&p)) else {
+            continue;
+        };
+        i.evidence["related"] = json!({
+            "relation": "same_placeholder_response",
+            "rule": PLACEHOLDER.id,
+            "rule_name": rule_name(PLACEHOLDER.id),
+            "group_id": f.group_id,
+            "group_size": f.group.len(),
+            "confirmed_cause": false,
+            "note": PLACEHOLDER_RELATED_NOTE,
+        });
+        if i.evidence.get("depends_on").is_none() {
+            i.evidence["depends_on"] = json!(PLACEHOLDER.id);
+        }
+    }
 }
 
 fn attempts_evidence(p: &PageInput) -> Value {
@@ -622,6 +743,36 @@ fn attempts_evidence(p: &PageInput) -> Value {
         "persistence": pers.key(),
         "persistence_label": pers.label(p.observations.len().max(1)),
     })
+}
+
+/// Said with every page that failed during the crawl and answered normally
+/// on the later sequential recheck.
+pub const RECHECK_RECOVERED_NOTE: &str = "It failed during the crawl and succeeded on a later recheck. The recheck was one request made after the crawl, one page at a time. The cause of the failures is not known: these requests alone cannot show whether it was load, rate limiting, a deployment or something else.";
+
+/// Evidence for the end-of-crawl recheck of a failed page, when one was made.
+fn recheck_evidence(p: &PageInput) -> Option<Value> {
+    let r = p.recheck.as_ref()?;
+    Some(json!({
+        "mode": "sequential",
+        "at": r.at,
+        "status": r.status,
+        "error": r.error,
+        "ms": r.ms,
+        "gap_ms": r.gap_ms,
+        "result": r.result_text(),
+        "succeeded": r.succeeded(),
+    }))
+}
+
+/// Title ending for a page that failed during the crawl and was rechecked.
+fn recheck_suffix(r: &Recheck) -> String {
+    if r.succeeded() {
+        format!(" and succeeded on a later recheck ({})", r.result_text())
+    } else if r.status.is_some_and(|s| s < 500) {
+        format!("; a later recheck returned {}", r.result_text())
+    } else {
+        format!("; a later recheck also failed ({})", r.result_text())
+    }
 }
 
 fn merge(mut a: Value, b: Value) -> Value {
@@ -670,32 +821,63 @@ fn availability(cx: &mut Ctx<'_>) {
             }
             (Some(s), _) if s >= 500 => {
                 let reproduced = pers == Persistence::Reproduced;
-                let sev = match (cx.is_start(p), reproduced) {
+                let recovered = p.recheck.as_ref().is_some_and(Recheck::succeeded);
+                let sev = match (cx.is_start(p), reproduced && !recovered) {
                     (true, true) => "critical",
                     (true, false) | (false, true) => "high",
                     (false, false) => "medium",
                 };
-                let title = if reproduced {
-                    format!("Page returns HTTP {s} (failed on all {attempts} attempts)")
-                } else {
-                    format!("Page returned HTTP {s} (seen once, not retried)")
+                let mut title = match (&p.recheck, reproduced) {
+                    (Some(_), true) => {
+                        format!("Page returned HTTP {s} during the crawl (all {attempts} attempts)")
+                    }
+                    (Some(_), false) => format!("Page returned HTTP {s} during the crawl"),
+                    (None, true) => {
+                        format!("Page returns HTTP {s} (failed on all {attempts} attempts)")
+                    }
+                    (None, false) => format!("Page returned HTTP {s} (seen once, not retried)"),
                 };
-                let ev = merge(common, json!({"status": s}));
+                let mut ev = merge(common, json!({"status": s}));
+                if let Some(r) = &p.recheck {
+                    title.push_str(&recheck_suffix(r));
+                    ev["recheck"] = recheck_evidence(p).unwrap_or(Value::Null);
+                    ev["cause"] = json!("unknown");
+                    if recovered {
+                        ev["persistence"] = json!("recovered_on_recheck");
+                        ev["persistence_label"] =
+                            json!("Failed during the crawl, succeeded on a later recheck");
+                        ev["note"] = json!(RECHECK_RECOVERED_NOTE);
+                    }
+                }
                 cx.page_sev(&HTTP_5XX, sev, p, title, ev);
-                if !reproduced {
+                if !reproduced || recovered {
                     cx.tune(0.6, "error");
                 }
             }
             (None, Some(kind))
                 if kind != "redirect_loop" && kind != "too_many_redirects" && kind != "blocked" =>
             {
-                let ev = merge(common, json!({"error": kind}));
-                cx.page(
-                    &FETCH_FAILED,
-                    p,
-                    format!("Page could not be fetched ({kind}, {attempts} attempt(s))"),
-                    ev,
-                );
+                let mut ev = merge(common, json!({"error": kind}));
+                let mut title =
+                    format!("Page could not be fetched ({kind}, {attempts} attempt(s))");
+                if let Some(r) = &p.recheck {
+                    title = format!(
+                        "Page could not be fetched during the crawl ({kind}, {attempts} attempt(s))"
+                    );
+                    title.push_str(&recheck_suffix(r));
+                    ev["recheck"] = recheck_evidence(p).unwrap_or(Value::Null);
+                    ev["cause"] = json!("unknown");
+                    if r.succeeded() {
+                        ev["persistence"] = json!("recovered_on_recheck");
+                        ev["persistence_label"] =
+                            json!("Failed during the crawl, succeeded on a later recheck");
+                        ev["note"] = json!(RECHECK_RECOVERED_NOTE);
+                    }
+                }
+                cx.page(&FETCH_FAILED, p, title, ev);
+                if p.recheck.as_ref().is_some_and(Recheck::succeeded) {
+                    cx.tune(0.5, "heuristic");
+                }
             }
             _ => {}
         }
@@ -764,6 +946,9 @@ fn is_broken(status: Option<u16>, error_kind: Option<&str>) -> bool {
 }
 
 fn links(cx: &mut Ctx<'_>) {
+    // Availability findings already recorded: a broken link whose target has
+    // one is related to that same failing destination.
+    let failed = failed_destinations(cx);
     // Broken internal targets per source page.
     let mut broken_internal: HashMap<Uuid, Vec<Value>> = HashMap::new();
     let mut to_redirects: HashMap<Uuid, Vec<Value>> = HashMap::new();
@@ -817,7 +1002,12 @@ fn links(cx: &mut Ctx<'_>) {
                 broken_internal
                     .entry(l.from)
                     .or_default()
-                    .push(broken_target(t, t, l.anchor.as_deref()));
+                    .push(broken_target(
+                        t,
+                        t,
+                        l.anchor.as_deref(),
+                        failed.get(&t.page_id),
+                    ));
             } else if !t.redirects.is_empty() {
                 // Follow the redirect to its destination, crawled as its own URL.
                 let dest = t
@@ -831,7 +1021,12 @@ fn links(cx: &mut Ctx<'_>) {
                         broken_internal
                             .entry(l.from)
                             .or_default()
-                            .push(broken_target(t, d, l.anchor.as_deref()));
+                            .push(broken_target(
+                                t,
+                                d,
+                                l.anchor.as_deref(),
+                                failed.get(&d.page_id),
+                            ));
                     }
                     _ => to_redirects
                         .entry(l.from)
@@ -863,18 +1058,24 @@ fn links(cx: &mut Ctx<'_>) {
             let n = list.len();
             let server_errors = list
                 .iter()
-                .filter(|i| i["root_cause"] == "server_error")
+                .filter(|i| i["destination_failure"] == "server_error")
                 .count();
+            let mut related: HashMap<&str, usize> = HashMap::new();
+            for i in &list {
+                if let Some(r) = i["related_finding"].as_str() {
+                    *related.entry(r).or_default() += 1;
+                }
+            }
+            let related: Vec<(String, usize)> = related
+                .into_iter()
+                .map(|(r, c)| (r.to_string(), c))
+                .collect();
             list.truncate(25);
             let mut ev = json!({"count": n, "items": list, "source_page": p.url});
             if server_errors > 0 {
                 ev["server_error_targets"] = json!(server_errors);
-                if server_errors == n {
-                    // Every broken target fails with a 5xx: fixing those pages
-                    // fixes these links.
-                    ev["depends_on"] = json!("http.server_error");
-                }
             }
+            relate_links(&mut ev, &related, n);
             if let Some(note) = note {
                 ev["check_note"] = json!(note);
             }
@@ -919,9 +1120,15 @@ fn links(cx: &mut Ctx<'_>) {
 }
 
 /// Evidence for one broken internal link: `linked` is the URL in the link,
-/// `dest` the page that failed (the same, or the end of its redirects).
-fn broken_target(linked: &PageInput, dest: &PageInput, anchor: Option<&str>) -> Value {
-    let root_cause = match (dest.status, dest.error_kind.as_deref()) {
+/// `dest` the page that failed (the same, or the end of its redirects), and
+/// `related` the availability finding recorded for `dest`, if any.
+fn broken_target(
+    linked: &PageInput,
+    dest: &PageInput,
+    anchor: Option<&str>,
+    related: Option<&&'static str>,
+) -> Value {
+    let failure = match (dest.status, dest.error_kind.as_deref()) {
         (Some(s), _) if s >= 500 => Some("server_error"),
         (Some(_), _) => None,
         (None, Some(_)) => Some("fetch_failed"),
@@ -946,11 +1153,74 @@ fn broken_target(linked: &PageInput, dest: &PageInput, anchor: Option<&str>) -> 
         v["redirect_chain"] = json!(chain);
         v["final_url"] = json!(dest.url);
     }
-    if let Some(rc) = root_cause {
-        v["root_cause"] = json!(rc);
+    if let Some(f) = failure {
+        v["destination_failure"] = json!(f);
         v["persistence"] = json!(dest.persistence().key());
     }
+    if let Some(r) = recheck_evidence(dest) {
+        v["recheck"] = r;
+    }
+    if let Some(rule) = related {
+        v["related_finding"] = json!(rule);
+    }
     v
+}
+
+/// Availability findings so far, by page: the page itself failed.
+fn failed_destinations(cx: &Ctx<'_>) -> HashMap<Uuid, &'static str> {
+    cx.issues
+        .iter()
+        .filter(|i| DESTINATION_RULES.contains(&i.rule_id))
+        .filter_map(|i| i.page_id.map(|p| (p, i.rule_id)))
+        .collect()
+}
+
+/// Findings on a page that record that the page itself failed.
+pub const DESTINATION_RULES: [&str; 3] = [
+    "http.server_error",
+    "http.client_error",
+    "http.fetch_failed",
+];
+
+/// Said with every finding related to a failing destination.
+pub const RELATED_NOTE: &str = "Related to the same failing destination: that URL also has its own finding. They share a URL; this does not confirm a cause. Each finding stays listed, and the health score charges the failure once, with the destination's finding.";
+
+/// Marks a finding as related to the failing destination's own finding:
+/// `related` evidence for people, and `depends_on`, which the health score
+/// uses to charge the failure once.
+fn relate_to(ev: &mut Value, rule: &str, url: &str) {
+    ev["related"] = json!({
+        "relation": "same_failing_destination",
+        "rule": rule,
+        "rule_name": rule_name(rule),
+        "url": url,
+        "confirmed_cause": false,
+        "note": RELATED_NOTE,
+    });
+    ev["depends_on"] = json!(rule);
+}
+
+/// Link findings: `related` lists which destination findings the broken
+/// links share. `depends_on` (charged once) only when every broken link on
+/// the page points at a destination with its own finding.
+fn relate_links(ev: &mut Value, related: &[(String, usize)], total: usize) {
+    let linked: usize = related.iter().map(|(_, c)| c).sum();
+    if linked == 0 {
+        return;
+    }
+    let mut rules: Vec<&(String, usize)> = related.iter().collect();
+    rules.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ev["related"] = json!({
+        "relation": "same_failing_destination",
+        "rules": rules.iter().map(|(r, c)| json!({"rule": r, "rule_name": rule_name(r), "links": c})).collect::<Vec<_>>(),
+        "related_links": linked,
+        "of": total,
+        "confirmed_cause": false,
+        "note": RELATED_NOTE,
+    });
+    if linked == total {
+        ev["depends_on"] = json!(rules[0].0);
+    }
 }
 
 fn redirects(cx: &mut Ctx<'_>) {
@@ -1360,6 +1630,7 @@ fn duplicates(cx: &mut Ctx<'_>) {
 }
 
 fn indexability(cx: &mut Ctx<'_>) {
+    let failed = failed_destinations(cx);
     let pages: Vec<&PageInput> = cx.ds.pages.iter().collect();
     let mut robots_blocked: Vec<Value> = Vec::new();
     for p in pages {
@@ -1418,11 +1689,14 @@ fn indexability(cx: &mut Ctx<'_>) {
                     "noindex": p.noindex(),
                 });
                 if let Some(rc) = root {
-                    ev["root_cause"] = json!(rc);
+                    ev["destination_failure"] = json!(rc);
                     ev["persistence"] = json!(p.persistence().key());
-                    if rc == "server_error" {
-                        ev["depends_on"] = json!("http.server_error");
-                    }
+                }
+                if let Some(r) = recheck_evidence(p) {
+                    ev["recheck"] = r;
+                }
+                if let Some(rule) = failed.get(&p.page_id) {
+                    relate_to(&mut ev, rule, &p.url);
                 }
                 cx.page(
                     &SITEMAP_NON_INDEXABLE,
@@ -1471,7 +1745,7 @@ fn indexability(cx: &mut Ctx<'_>) {
     }
 }
 
-/// Why a sitemap URL is not indexable, and the root cause when it is a
+/// Why a sitemap URL is not indexable, and the kind of failure when it is a
 /// failure of the page itself.
 fn sitemap_reason(p: &PageInput) -> Option<(String, Option<&'static str>)> {
     if p.state == "skipped" {
@@ -1890,6 +2164,7 @@ fn site_level(cx: &mut Ctx<'_>) {
 }
 
 fn regressions(cx: &mut Ctx<'_>) {
+    let failed = failed_destinations(cx);
     let pages: Vec<&PageInput> = cx.ds.pages.iter().collect();
     for p in pages {
         let Some(prev) = &p.previous else { continue };
@@ -1902,11 +2177,18 @@ fn regressions(cx: &mut Ctx<'_>) {
             );
         }
         if prev.status == Some(200) && p.status.map(|s| s >= 400).unwrap_or(false) {
+            let mut ev = json!({"previous_status": 200, "status": p.status});
+            if let Some(r) = recheck_evidence(p) {
+                ev["recheck"] = r;
+            }
+            if let Some(rule) = failed.get(&p.page_id) {
+                relate_to(&mut ev, rule, &p.url);
+            }
             cx.page(
                 &REGRESSION_STATUS,
                 p,
                 format!("Page now returns {}", p.status.unwrap_or(0)),
-                json!({"previous_status": 200, "status": p.status}),
+                ev,
             );
         }
         if p.is_html_ok() && prev.canonical.is_some() && prev.canonical != p.canonical_abs {
@@ -1963,6 +2245,10 @@ pub const RULE_NAMES: &[(&str, &str)] = &[
         "Canonical points to a URL that is not indexable",
     ),
     ("content.duplicate", "Duplicate page content"),
+    (
+        "content.possible_placeholder",
+        "Possible empty or placeholder page",
+    ),
     ("content.near_duplicate", "Near-duplicate page content"),
     (
         "content.soft_404",

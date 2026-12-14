@@ -18,10 +18,11 @@
 //!
 //! ```text
 //! weight     = area points × severity factor × certainty factor
-//! prevalence = 1                                     for a site-wide rule
-//!            = clamp(√(pages observed ÷ pages checked), 0.1, 1)  per page rule
-//! shared     = 1 − dependent share × (1 − DEPENDENT_FACTOR)
-//! penalty    = weight × prevalence × shared
+//! counted    = findings observed − related × (1 − DEPENDENT_FACTOR)
+//! prevalence = counted ÷ findings observed             for a site-wide rule
+//!            = clamp(√(counted ÷ pages checked), 0.1, 1)  per page rule
+//!              (0 when nothing is left to count)
+//! penalty    = weight × prevalence
 //! ```
 //!
 //! * Severity factors ([`severity_factor`]): critical 1, high 0.7, medium
@@ -34,10 +35,13 @@
 //! * The square root makes a problem on a few pages count, without letting a
 //!   minor issue on every page dominate; the 0.1 floor keeps one confirmed
 //!   problem on a large site visible.
-//! * Shared root cause: when most findings of a rule are caused by another
-//!   rule that also has current findings (for example broken links pointing
-//!   at a page that answers 503), the dependent share counts at
-//!   [`DEPENDENT_FACTOR`] instead of fully.
+//! * Related findings are charged once: a finding whose evidence relates it
+//!   to another rule's current finding (a broken link, sitemap entry or
+//!   regression on a URL that has its own availability finding, or a
+//!   duplicate title on a possible placeholder page) counts at
+//!   [`DEPENDENT_FACTOR`] (0), because the other finding already carries the
+//!   cost. It stays listed. A shared URL or response is not claimed to be
+//!   the cause.
 //!
 //! Penalties within one area combine like independent chances, so several
 //! problems add up with diminishing returns and never pass the area's cap:
@@ -73,8 +77,10 @@ pub const AREAS: [(Area, f64); 5] = [
     (Area::Other, 5.0),
 ];
 
-/// Share of a rule's findings caused by another current rule counts this much.
-pub const DEPENDENT_FACTOR: f64 = 0.25;
+/// Weight of a finding related to another current rule's finding (the
+/// same failing URL or the same placeholder response): 0, so the shared
+/// failure is charged once, with that rule.
+pub const DEPENDENT_FACTOR: f64 = 0.0;
 /// Smallest prevalence of a page rule with at least one current finding.
 pub const MIN_PREVALENCE: f64 = 0.1;
 /// Rules that can only be judged on the whole site.
@@ -208,7 +214,8 @@ pub struct HealthFactor {
     pub points: f64,
     /// Findings of the rule observed in the latest crawl.
     pub observed: i64,
-    /// Part of it is caused by another rule (counted at a lower weight).
+    /// Some of its findings are related to another rule's findings and are
+    /// charged with that rule instead (they stay listed).
     pub shares_root_cause: bool,
 }
 
@@ -490,26 +497,30 @@ pub fn compute(input: &HealthInput) -> Health {
         if weight <= 0.0 {
             continue;
         }
-        let prevalence = if g.affected_pages > 0 {
-            (g.observed_latest as f64 / pages)
-                .min(1.0)
-                .sqrt()
-                .clamp(MIN_PREVALENCE, 1.0)
-        } else {
-            1.0
-        };
-        let shared_root = g
-            .depends_on
+        // Findings related to another current rule's findings (the same
+        // failing URL, or the same placeholder response) are charged with
+        // that rule, so they count DEPENDENT_FACTOR each here.
+        let related = g
+            .related_rule
             .as_deref()
-            .is_some_and(|root| root != g.rule_id && is_current(root))
-            && g.dependent > 0;
-        let shared = if shared_root {
-            let share = (g.dependent as f64 / g.affected.max(1) as f64).min(1.0);
-            1.0 - share * (1.0 - DEPENDENT_FACTOR)
+            .is_some_and(|other| other != g.rule_id && is_current(other))
+            && g.related_latest > 0;
+        let related_n = if related {
+            g.related_latest.min(g.observed_latest)
         } else {
-            1.0
+            0
         };
-        penalties.push((g, area, weight * prevalence * shared, shared_root));
+        let counted = (g.observed_latest - related_n) as f64 + related_n as f64 * DEPENDENT_FACTOR;
+        let prevalence = if g.affected_pages > 0 {
+            if counted <= 0.0 {
+                0.0
+            } else {
+                (counted / pages).min(1.0).sqrt().clamp(MIN_PREVALENCE, 1.0)
+            }
+        } else {
+            counted / g.observed_latest.max(1) as f64
+        };
+        penalties.push((g, area, weight * prevalence, related));
     }
 
     let mut areas = Vec::new();

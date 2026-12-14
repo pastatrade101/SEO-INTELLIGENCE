@@ -2,9 +2,11 @@
 //! opportunities. No I/O: the crawler loads a [`model::Dataset`] and stores
 //! the [`model::AuditResult`].
 
+pub mod answer_readiness;
 pub mod graph;
 pub mod model;
 pub mod opportunities;
+pub mod placeholder;
 pub mod rules;
 
 use std::collections::BTreeMap;

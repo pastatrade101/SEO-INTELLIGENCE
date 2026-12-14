@@ -84,6 +84,12 @@ pub struct SiteReport {
     /// renderings when the caller passes one (http or https only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details_url: Option<String>,
+    /// AI Answer Readiness of the latest analysed crawl (see
+    /// `seo_audit::answer_readiness`): a separate analysis with its own
+    /// checks and counts and no score. It never changes the findings or the
+    /// health score above. Absent for crawls analysed before it existed.
+    #[schema(value_type = Option<Object>)]
+    pub answer_readiness: Option<Value>,
 }
 
 /// Drop development, private and malformed report links.
@@ -304,6 +310,11 @@ pub struct CrawlActivity {
     pub throttled_responses: Option<i64>,
     /// URLs that failed first and then answered on a retry.
     pub recovered_after_retry: Option<i64>,
+    /// Failed pages asked for once more after the crawl, one at a time
+    /// (sequential recheck). `None` when the crawl made no recheck.
+    pub rechecked: Option<i64>,
+    /// Of those, pages that answered normally on the recheck.
+    pub recheck_succeeded: Option<i64>,
     /// How many times each failing URL could be retried.
     pub max_retries: Option<i64>,
     /// `raw_html`: pages were analysed as served, without running scripts.
@@ -494,6 +505,10 @@ pub async fn generate(
 ) -> DbResult<SiteReport> {
     let website = seo_db::hierarchy::get_website(tx, website_id).await?;
     let crawl = crawls::latest_analysed_crawl(tx.conn(), website_id).await?;
+    let answer_readiness = match &crawl {
+        Some(c) => crawls::answer_readiness(tx.conn(), c.id).await?,
+        None => None,
+    };
     let plan = findings::action_plan(tx, website_id, 500).await?;
     let by_category = q::open_by_category(tx, website_id).await?;
     let by_classification = q::open_by_classification(tx, website_id).await?;
@@ -539,7 +554,7 @@ pub async fn generate(
         None => (None, vec![], ChangeCounts::default(), 0, 0, 0, vec![]),
     };
 
-    Ok(assemble(Parts {
+    let mut report = assemble(Parts {
         now,
         website: WebsiteInfo {
             id: website.id,
@@ -564,7 +579,9 @@ pub async fn generate(
         any_issue_pages,
         top_pages,
         search,
-    }))
+    });
+    report.answer_readiness = answer_readiness;
+    Ok(report)
 }
 
 /// Everything loaded from the database; [`assemble`] is pure.
@@ -784,6 +801,7 @@ pub fn assemble(mut p: Parts) -> SiteReport {
         generated_at: p.now,
         timezone: DisplayZone::default(),
         details_url: None,
+        answer_readiness: None,
         tool_configuration: tool_configuration(p.crawl.as_ref(), p.search.is_some()),
         basis: Basis {
             statement: basis_statement(p.crawl.as_ref()),
@@ -870,6 +888,14 @@ impl CrawlActivity {
             ),
             ("Retries made", opt(self.retries)),
             ("Recovered on retry", opt(self.recovered_after_retry)),
+            (
+                "Failed pages rechecked one at a time after the crawl",
+                opt(self.rechecked),
+            ),
+            (
+                "Succeeded on that later recheck",
+                opt(self.recheck_succeeded),
+            ),
             (
                 "Slow-down answers (429, or 503 with Retry-After)",
                 opt(self.throttled_responses),
@@ -1000,6 +1026,8 @@ pub fn evidence_lines(rule_id: &str, ev: &Value) -> Vec<String> {
     let mut used: Vec<&str> = vec![
         "depends_on",
         "root_cause",
+        "destination_failure",
+        "cause",
         "persistence",
         "source",
         "rendered_checked",
@@ -1124,6 +1152,106 @@ pub fn evidence_lines(rule_id: &str, ev: &Value) -> Vec<String> {
             out.push(capitalise(&l));
         }
         used.push("persistence_label");
+    }
+    // The later sequential recheck of a page that failed during the crawl.
+    if let Some(r) = o.get("recheck").filter(|r| r.is_object()) {
+        let mut t = format!("Later sequential recheck: {}", answer(r));
+        if let Some(at) = r.get("at").and_then(Value::as_str) {
+            t.push_str(&format!(" at {at}"));
+        }
+        if let Some(g) = r.get("gap_ms").and_then(Value::as_u64) {
+            t.push_str(&format!(
+                ", {:.1} s after the previous request",
+                g as f64 / 1000.0
+            ));
+        }
+        if r.get("succeeded").and_then(Value::as_bool) == Some(true) {
+            t.push_str(". It failed during the crawl and succeeded on this later recheck; the cause is not known.");
+        } else {
+            t.push_str(". The cause is not known.");
+        }
+        out.push(t);
+        used.push("recheck");
+    }
+    // Findings related to another finding (same URL or same response).
+    if let Some(r) = o.get("related").filter(|r| r.is_object()) {
+        let name = |v: &Value| {
+            v.get("rule_name")
+                .and_then(ev_str)
+                .or_else(|| v.get("rule").and_then(ev_str))
+                .unwrap_or_default()
+        };
+        let line = match r.get("relation").and_then(Value::as_str) {
+            Some("same_placeholder_response") => format!(
+                "Related: this page is one of {} possible empty or placeholder pages (\"{}\"). Counted once in the health score; not a confirmed cause.",
+                r.get("group_size").and_then(Value::as_u64).unwrap_or(0),
+                name(r)
+            ),
+            _ if r.get("rules").is_some() => {
+                let names: Vec<String> = r["rules"]
+                    .as_array()
+                    .map(|a| a.iter().map(|x| format!("\"{}\"", name(x))).collect())
+                    .unwrap_or_default();
+                format!(
+                    "Related: {} of {} broken links point at URLs that have their own finding ({}). Counted once in the health score; not a confirmed cause.",
+                    r.get("related_links").and_then(Value::as_u64).unwrap_or(0),
+                    r.get("of").and_then(Value::as_u64).unwrap_or(0),
+                    names.join(", ")
+                )
+            }
+            _ => format!(
+                "Related: the same URL also has the \"{}\" finding. Counted once in the health score; not a confirmed cause.",
+                name(r)
+            ),
+        };
+        out.push(line);
+        used.push("related");
+    }
+    if rule_id == "content.possible_placeholder" {
+        let headings: Vec<String> = o
+            .get("headings")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(ev_str).take(6).collect())
+            .unwrap_or_default();
+        out.push(if headings.is_empty() {
+            "No headings and no H1 on the page".into()
+        } else {
+            format!(
+                "No H1; every heading is part of the site template: {}",
+                headings.join(", ")
+            )
+        });
+        if let Some(urls) = o.get("urls").and_then(Value::as_array) {
+            let n = o.get("group_size").and_then(Value::as_u64).unwrap_or(0);
+            let list: Vec<String> = urls.iter().filter_map(ev_str).take(3).collect();
+            out.push(format!(
+                "Same text on {n} pages, for example {}",
+                list.join(", ")
+            ));
+        }
+        if o.get("verdict").and_then(Value::as_str) == Some("needs_review_javascript") {
+            out.push("The page may build its content with JavaScript; it was not rendered in this check.".into());
+        } else if o.get("rendered_also_empty").and_then(Value::as_bool) == Some(true) {
+            out.push("The rendered page (after JavaScript) was also empty.".into());
+        }
+        used.extend([
+            "verdict",
+            "group_id",
+            "group_size",
+            "urls",
+            "match",
+            "headings",
+            "h1_count",
+            "template_headings",
+            "readable_pages",
+            "rules",
+            "rendered_also_empty",
+            "js_dependent",
+            "word_count",
+            "response_ms",
+            "checked_at",
+            "status",
+        ]);
     }
     // Broken links on a page: where each one points and what it answered.
     if let Some(items) = o.get("items").and_then(Value::as_array) {
@@ -1413,16 +1541,23 @@ pub fn scope_text(i: &ActionItem) -> String {
     s
 }
 
-/// The shared root cause sentence, when most of an issue's findings point
-/// at URLs that fail with another issue.
+/// The "related findings" sentence, when most of an issue's findings are
+/// related to another issue's findings (same failing URL, or the same
+/// placeholder response). It never claims a confirmed cause.
 pub fn root_cause_text(i: &ActionItem) -> Option<String> {
     let dep = i.depends_on.as_deref()?;
-    Some(format!(
-        "{} of {} findings point at URLs that fail with \"{}\". Fix that first; many of these may clear with it.",
-        i.dependent,
-        i.affected,
-        seo_audit::rules::rule_name(dep).unwrap_or(dep)
-    ))
+    let name = seo_audit::rules::rule_name(dep).unwrap_or(dep);
+    Some(if dep == "content.possible_placeholder" {
+        format!(
+            "{} of {} findings are on possible empty or placeholder pages. They are likely the same symptom: check those pages first. Counted once in the health score; not a confirmed cause.",
+            i.dependent, i.affected
+        )
+    } else {
+        format!(
+            "{} of {} findings involve URLs that also have their own \"{name}\" finding (the same failing destination). Fixing that may clear many of these. Counted once in the health score; not a confirmed cause.",
+            i.dependent, i.affected
+        )
+    })
 }
 
 fn plural(n: i64, one: &str, many: &str) -> String {
@@ -1575,6 +1710,9 @@ pub fn limitations(crawl: Option<&Crawl>) -> Vec<String> {
          crawl. One crawl cannot show whether a problem is persistent; the same error in two or more crawls can."
             .into(),
     );
+    if let Some(r) = crawl.and_then(|c| recheck_sentence(&c.stats)) {
+        l.push(r);
+    }
     l.push(
         "Response times are measured by the crawler for the raw HTML only. They are not Core Web Vitals and \
          not real-user (field) data, which this report does not have."
@@ -1591,6 +1729,38 @@ fn stat(stats: &Value, key: &str) -> Option<i64> {
     stats.get(key).and_then(Value::as_i64)
 }
 
+/// A counter of the sequential recheck, only when it asked for any page.
+fn recheck_stat(stats: &Value, key: &str) -> Option<i64> {
+    let r = stats.get("recheck")?;
+    if r.get("sampled").and_then(Value::as_i64).unwrap_or(0) == 0 {
+        return None;
+    }
+    r.get(key).and_then(Value::as_i64)
+}
+
+/// One sentence on the sequential recheck, when it asked for any page.
+pub fn recheck_sentence(stats: &Value) -> Option<String> {
+    let sampled = recheck_stat(stats, "sampled")?;
+    let ok = recheck_stat(stats, "succeeded").unwrap_or(0);
+    let candidates = stats
+        .get("recheck")
+        .and_then(|r| r.get("candidates"))
+        .and_then(Value::as_i64)
+        .unwrap_or(sampled);
+    let mut s = format!(
+        "After the crawl, {sampled} of the {candidates} failed page(s) were asked for once more, one at a time: \
+         {ok} answered normally and {} still failed.",
+        sampled - ok
+    );
+    if ok > 0 {
+        s.push_str(
+            " A page that answered normally failed during the crawl and succeeded on this later recheck.",
+        );
+    }
+    s.push_str(" The cause of the failures is not known.");
+    Some(s)
+}
+
 pub fn crawl_activity(c: &Crawl, html_ok: Option<i64>) -> CrawlActivity {
     let crawled = i64::from(c.pages_crawled);
     let failed = i64::from(c.pages_failed);
@@ -1604,6 +1774,8 @@ pub fn crawl_activity(c: &Crawl, html_ok: Option<i64>) -> CrawlActivity {
         retries: stat(&c.stats, "retries"),
         throttled_responses: stat(&c.stats, "throttled_responses"),
         recovered_after_retry: stat(&c.stats, "recovered_after_retry"),
+        rechecked: recheck_stat(&c.stats, "sampled"),
+        recheck_succeeded: recheck_stat(&c.stats, "succeeded"),
         max_retries: stat(&c.stats, "max_retries"),
         rendering: if c.stats.get("rendering").and_then(Value::as_str)
             == Some("raw_html_with_rendered_sample")
@@ -1648,14 +1820,17 @@ pub fn tool_configuration(crawl: Option<&Crawl>, search_connected: bool) -> Vec<
     let struggling = stat(&c.stats, "retries_reduced_hosts").unwrap_or(0) > 0;
     if throttled > 0 || struggling {
         t.push(format!(
-            "{} This can be caused by the crawl itself (several requests at once) and does not prove the site \
-             is down for visitors. Recheck a few of the affected URLs at a lower speed (fewer parallel requests, \
-             longer delay) and compare with the server's own logs before treating them as outages.",
+            "{} This does not prove the site is down for visitors, and it does not show the cause.{} Recheck \
+             some of the affected URLs yourself and compare with the server's own logs before treating them as \
+             outages; a lower speed (fewer parallel requests, longer delay) can show whether the speed matters.",
             if throttled > 0 {
                 "The site asked the crawler to slow down (HTTP 429, or 503 with Retry-After)."
             } else {
                 "Many pages failed in a row, so the crawler slowed down and retried less."
-            }
+            },
+            recheck_sentence(&c.stats)
+                .map(|r| format!(" {r}"))
+                .unwrap_or_default()
         ));
     }
     if !search_connected {

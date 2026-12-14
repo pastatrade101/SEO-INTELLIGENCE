@@ -1399,7 +1399,7 @@ fn action_card(n: usize, i: &ActionItem, examples: usize, evidence_lines: usize)
         BODY.size(8.5).color(MUTED),
     ));
     if let Some(t) = root_cause_text(i) {
-        lines.extend(labelled("Shared root cause:", &t, BODY.size(8.5)));
+        lines.extend(labelled("Related findings:", &t, BODY.size(8.5)));
     }
     lines.extend(labelled(
         "Why this position:",

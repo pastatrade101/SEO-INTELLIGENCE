@@ -320,7 +320,7 @@ pub fn render(r: &SiteReport) -> String {
                 if let Some(t) = crate::root_cause_text(i) {
                     let _ = write!(
                         h,
-                        "<p class=\"rec small\"><b>Shared root cause:</b> {}</p>",
+                        "<p class=\"rec small\"><b>Related findings:</b> {}</p>",
                         escape(&t)
                     );
                 }

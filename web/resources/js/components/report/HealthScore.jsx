@@ -62,7 +62,7 @@ export function HealthCard({ health, onFactor }) {
                         {health.factors.slice(0, 3).map((factor) => (
                             <li key={factor.rule_id}>
                                 <button type="button" onClick={() => onFactor?.(factor.rule_id)}>
-                                    <span><strong>{factor.title}</strong><small>{factor.area_label} · {num(factor.observed)} in this check{factor.shares_root_cause ? ' · partly caused by another issue' : ''}</small></span>
+                                    <span><strong>{factor.title}</strong><small>{factor.area_label} · {num(factor.observed)} in this check{factor.shares_root_cause ? ' · some counted once with a related issue' : ''}</small></span>
                                     <em>−{factor.points.toFixed(1)}</em>
                                     <ArrowRight size={15} aria-hidden />
                                 </button>

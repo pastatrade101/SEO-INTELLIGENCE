@@ -66,6 +66,15 @@ pub struct CrawlSettings {
     /// crawl ends as partial (`stop_reason = "time_budget"`).
     #[serde(default = "d_max_minutes")]
     pub max_crawl_minutes: u32,
+    /// Failed pages asked for once more after the page phase, one at a time
+    /// (see [`Run::recheck_failed`]). 0 turns the recheck off; at most
+    /// [`MAX_RECHECK_SAMPLE`].
+    #[serde(default = "d_recheck_sample")]
+    pub recheck_failed_sample: u32,
+    /// Product tokens AI Answer Readiness evaluates against robots.txt.
+    /// Empty uses the built-in list. Not used by the crawler itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_user_agents: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -82,6 +91,9 @@ fn d_retry_backoff() -> u32 {
 }
 fn d_max_minutes() -> u32 {
     60
+}
+fn d_recheck_sample() -> u32 {
+    5
 }
 
 /// Shared by every crawl in a worker process.
@@ -162,6 +174,15 @@ const RESOURCE_PAGE: i64 = 500;
 const RESOURCE_DELAY: Duration = Duration::from_millis(100);
 /// How often a running crawl reads its pause/cancel flags.
 const CONTROL_INTERVAL: Duration = Duration::from_secs(1);
+/// Most failed pages one crawl rechecks, whatever the configuration says.
+pub const MAX_RECHECK_SAMPLE: u32 = 20;
+/// Shortest quiet time before each recheck request (the crawl's own page
+/// spacing and a robots.txt crawl-delay apply when they are longer).
+const RECHECK_MIN_GAP: Duration = Duration::from_secs(2);
+/// A page whose last answer asked for a longer `Retry-After` is not
+/// rechecked: the crawl does not wait that long, and asking sooner would
+/// ignore the server's request.
+const RECHECK_MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// How the outbound link and image checks ended.
 enum ResourceEnd {
@@ -172,6 +193,16 @@ enum ResourceEnd {
     /// A person pressed Stop.
     Cancelled,
 }
+/// How the sequential recheck of failed pages ended.
+#[derive(Debug, PartialEq, Eq)]
+enum RecheckEnd {
+    /// It ran, was off, had nothing to do, or stopped early (the reason is
+    /// in the crawl's stats).
+    Done,
+    /// A person pressed Stop.
+    Cancelled,
+}
+
 /// How often a running crawl saves its stats for the progress view.
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -432,6 +463,13 @@ pub async fn run_crawl(
             store::finish(&mut conn, crawl_id, "cancelled", Some("cancelled"), None).await?;
             return Ok(RunOutcome::Cancelled);
         }
+    }
+
+    if run.recheck_failed(cancel, deadline, &mut stats).await? == RecheckEnd::Cancelled {
+        run.save_stats(&mut stats).await?;
+        let mut conn = run.conn().await?;
+        store::finish(&mut conn, crawl_id, "cancelled", Some("cancelled"), None).await?;
+        return Ok(RunOutcome::Cancelled);
     }
 
     let mut conn = run.conn().await?;
@@ -894,10 +932,13 @@ impl Run {
             ..Default::default()
         };
         let token = seo_fetch::ROBOTS_TOKEN;
+        let fetched_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mut body: Option<String> = None;
         let (policy, sitemaps, status) = match self.fetch(&robots_url, &opts).await {
             Ok(f) if f.response.status == 200 => {
                 let text = String::from_utf8_lossy(&f.response.body).to_string();
                 let (p, s) = RobotsPolicy::from_outcome(RobotsOutcome::Fetched(&text), token);
+                body = Some(crate::robots::parsed_part(&text).to_string());
                 (p, s, "fetched")
             }
             Ok(f) if (400..500).contains(&f.response.status) => {
@@ -909,6 +950,20 @@ impl Run {
                 (p, s, "unavailable")
             }
         };
+        // Kept so other user agents can be evaluated against the same rules
+        // (AI Answer Readiness). Failing to save it never stops the crawl.
+        match self.conn().await {
+            Ok(mut conn) => {
+                if let Err(e) =
+                    store::set_robots_txt(&mut conn, self.crawl.id, body.as_deref()).await
+                {
+                    tracing::warn!(error = %e, "could not save robots.txt text");
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "could not save robots.txt text"),
+        }
+        stats["robots_fetched_at"] = json!(fetched_at);
+        stats["robots_url"] = json!(robots_url.as_str());
         if let Some(cd) = policy.crawl_delay {
             let cd = Duration::from_secs_f64(cd).min(MAX_CRAWL_DELAY);
             self.robots_delay = cd;
@@ -1522,6 +1577,190 @@ impl Run {
         (links, discovered, resources)
     }
 
+    /// After the page phase, asks once more for a small sample of pages that
+    /// failed during the crawl: server errors 500, 502-504 and 520-524, and
+    /// timeouts or connection failures. 429 answers are not rechecked: the
+    /// site asked the crawler to slow down.
+    ///
+    /// The requests go one at a time, never in parallel, each after at least
+    /// [`RECHECK_MIN_GAP`] (or the crawl's page spacing, a robots.txt
+    /// crawl-delay or the page's `Retry-After`, when longer) since the
+    /// previous request ended. Robots.txt is checked again, the page timeout
+    /// applies, nothing starts after the crawl's time budget, and Stop ends it
+    /// at once. A page whose `Retry-After` asks for more than
+    /// [`RECHECK_MAX_RETRY_AFTER`] is skipped.
+    ///
+    /// Each result is saved in the page's `recheck` column; the crawl's own
+    /// observations, status and error are kept unchanged. A summary goes to
+    /// `stats.recheck`. The recheck records what one later request returned.
+    /// It does not explain why the crawl's requests failed.
+    async fn recheck_failed(
+        &self,
+        cancel: &CancellationToken,
+        deadline: Instant,
+        stats: &mut Value,
+    ) -> Result<RecheckEnd, CrawlError> {
+        let limit = self.settings.recheck_failed_sample.min(MAX_RECHECK_SAMPLE);
+        let now = || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mut summary = json!({
+            "limit": limit,
+            "candidates": 0,
+            "sampled": 0,
+            "succeeded": 0,
+            "still_failing": 0,
+            "skipped": [],
+            "results": [],
+            "min_gap_ms": RECHECK_MIN_GAP.as_millis() as u64,
+            "started_at": now(),
+        });
+        let done = |summary: &mut Value, status: &str, reason: Option<&str>| {
+            summary["status"] = json!(status);
+            if let Some(r) = reason {
+                summary["stopped_because"] = json!(r);
+            }
+            summary["finished_at"] = json!(now());
+        };
+        if limit == 0 {
+            done(&mut summary, "off", None);
+            stats["recheck"] = summary;
+            return Ok(RecheckEnd::Done);
+        }
+        let mut conn = self.conn().await?;
+        let (candidates, total) =
+            store::recheck_candidates(&mut conn, self.crawl.id, i64::from(limit)).await?;
+        drop(conn);
+        summary["candidates"] = json!(total);
+        if candidates.is_empty() {
+            done(&mut summary, "nothing_to_recheck", None);
+            stats["recheck"] = summary;
+            return Ok(RecheckEnd::Done);
+        }
+        if self.time_hit.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            done(&mut summary, "skipped", Some("time_budget"));
+            stats["recheck"] = summary;
+            return Ok(RecheckEnd::Done);
+        }
+        let opts = RequestOptions {
+            accept: Some("text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"),
+            timeout: self.page_options(),
+            ..Default::default()
+        };
+        let timeout = self.page_options().unwrap_or(DEFAULT_PAGE_TIMEOUT);
+        let mut skipped: Vec<Value> = Vec::new();
+        let mut results: Vec<Value> = Vec::new();
+        let (mut succeeded, mut still_failing) = (0u64, 0u64);
+        let mut stopped: Option<&str> = None;
+        let mut last_end = Instant::now();
+        for c in candidates {
+            if cancel.is_cancelled() {
+                stopped = Some("worker_shutdown");
+                break;
+            }
+            let mut conn = self.conn().await?;
+            let flags = store::control_flags(&mut conn, self.crawl.id).await?;
+            drop(conn);
+            if flags.cancel {
+                return Ok(RecheckEnd::Cancelled);
+            }
+            if flags.pause {
+                stopped = Some("pause_requested");
+                break;
+            }
+            let Ok(url) = Url::parse(&c.url) else {
+                skipped.push(json!({"url": c.url, "reason": "invalid_url"}));
+                continue;
+            };
+            if !self.robots.allowed(&urls::robots_path(&url)) {
+                skipped.push(json!({"url": c.url, "reason": "robots"}));
+                continue;
+            }
+            let hint = c
+                .retry_after_s
+                .and_then(|s| u64::try_from(s).ok())
+                .map(Duration::from_secs);
+            if hint.is_some_and(|h| h > RECHECK_MAX_RETRY_AFTER) {
+                skipped.push(json!({
+                    "url": c.url,
+                    "reason": "retry_after_too_long",
+                    "retry_after_s": c.retry_after_s,
+                }));
+                continue;
+            }
+            let host = url.host_str().unwrap_or_default().to_string();
+            let gap = self
+                .page_spacing()
+                .max(RECHECK_MIN_GAP)
+                .max(hint.unwrap_or_default())
+                + self.penalty(&host);
+            let wait = gap.saturating_sub(last_end.elapsed());
+            if Instant::now() + wait + timeout > deadline {
+                stopped = Some("time_budget");
+                break;
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    stopped = Some("worker_shutdown");
+                    break;
+                }
+                _ = tokio::time::sleep(wait) => {}
+            }
+            let gap_ms = last_end.elapsed().as_millis() as u64;
+            let at = now();
+            let r = self.fetch_paced(&url, &opts, gap).await;
+            last_end = Instant::now();
+            let mut obs = json!({"at": at, "gap_ms": gap_ms});
+            match &r {
+                Ok(f) => {
+                    obs["status"] = json!(f.response.status);
+                    obs["ms"] = json!(f.response.elapsed.as_millis() as u64);
+                    if let Some(ra) = retry_after(&f.response) {
+                        obs["retry_after_s"] = json!(ra.as_secs());
+                    }
+                    if !f.redirects.is_empty() {
+                        obs["final_url"] = json!(f.response.url.as_str());
+                    }
+                    if f.response.status < 400 {
+                        succeeded += 1;
+                    } else {
+                        still_failing += 1;
+                    }
+                }
+                Err(e) => {
+                    obs["error"] = json!(e.kind());
+                    still_failing += 1;
+                }
+            }
+            let mut conn = self.conn().await?;
+            store::set_recheck(&mut conn, self.crawl.id, c.id, &obs).await?;
+            drop(conn);
+            results.push(json!({
+                "url": c.url,
+                "crawl_status": c.status_code,
+                "crawl_error": c.error_kind,
+                "recheck": obs,
+            }));
+        }
+        summary["sampled"] = json!(results.len());
+        summary["succeeded"] = json!(succeeded);
+        summary["still_failing"] = json!(still_failing);
+        summary["skipped"] = json!(skipped);
+        summary["results"] = json!(results);
+        done(
+            &mut summary,
+            if stopped.is_some() { "stopped" } else { "done" },
+            stopped,
+        );
+        tracing::info!(
+            crawl_id = %self.crawl.id,
+            sampled = results.len(),
+            succeeded,
+            still_failing,
+            "sequential recheck of failed pages finished"
+        );
+        stats["recheck"] = summary;
+        Ok(RecheckEnd::Done)
+    }
+
     async fn record_error(
         &self,
         item: &FrontierItem,
@@ -2010,6 +2249,29 @@ pub fn settings_for(t: &seo_db::crawls::CrawlTarget) -> Result<CrawlSettings, St
             .and_then(Value::as_u64)
             .map(|v| v.clamp(1_000, 60_000) as u32),
         max_crawl_minutes: get_u32("max_crawl_minutes", d_max_minutes(), 1, 1440),
+        recheck_failed_sample: get_u32(
+            "recheck_failed_sample",
+            d_recheck_sample(),
+            0,
+            MAX_RECHECK_SAMPLE,
+        ),
+        ai_user_agents: c
+            .get("ai_user_agents")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|t| {
+                        !t.is_empty()
+                            && t.len() <= 64
+                            && t.chars()
+                                .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-')
+                    })
+                    .take(40)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 

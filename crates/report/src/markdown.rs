@@ -175,7 +175,7 @@ pub fn render(r: &SiteReport) -> String {
                     escape(&i.impact)
                 );
                 if let Some(t) = crate::root_cause_text(i) {
-                    let _ = writeln!(m, "   - Shared root cause: {}", escape(&t));
+                    let _ = writeln!(m, "   - Related findings: {}", escape(&t));
                 }
                 let _ = writeln!(m, "   - Why this position: {}", escape(&i.priority_reason));
                 if !i.example_urls.is_empty() {

@@ -78,6 +78,8 @@ fn item(
         persistent: 0,
         depends_on: None,
         dependent: 0,
+        related_rule: None,
+        related_latest: 0,
         priority_tier: 0,
         priority_label: String::new(),
         priority_reason: String::new(),
@@ -395,7 +397,7 @@ fn realistic_report_puts_outages_first_and_explains_counts() {
     let text = String::from_utf8_lossy(&pdf);
     assert!(text.contains("UTC+03:00"));
     assert!(text.contains("baseline"));
-    assert!(text.contains("Shared root cause:"));
+    assert!(text.contains("Related findings:"));
     assert!(text.contains("/URI (https://www.adventures.example/safari/0/)"));
 }
 
@@ -511,7 +513,8 @@ fn html_and_markdown_share_the_ranking_counts_and_zone() {
     for text in [&html, &md] {
         assert!(text.contains("UTC+03:00"));
         assert!(text.contains("baseline"));
-        assert!(text.contains("Shared root cause"));
+        assert!(text.contains("Related findings"));
+        assert!(!text.contains("root cause"));
         assert!(text.contains("Why this position"));
         assert!(
             text.contains("pages with serious issues")

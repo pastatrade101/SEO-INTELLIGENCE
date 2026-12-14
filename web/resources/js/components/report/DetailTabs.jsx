@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import AnswerReadiness from '@/components/report/AnswerReadiness';
 import DataGrid from '@/components/DataGrid';
 import EChart from '@/components/EChart';
 import SafeLink from '@/components/SafeLink';
@@ -366,6 +367,7 @@ export default function DetailTabs({ report, changes, facts, glossary, host }) {
         ['crawl', 'Crawl', <Crawl coverage={report.coverage} facts={facts} crawl={report.basis?.crawl} />],
         ['links', 'Links', <Links links={report.link_structure ?? {}} host={host} />],
         report.search && ['search', 'Search', <Search search={report.search} host={host} />],
+        ['ai', 'AI Answer Readiness', <AnswerReadiness data={report.answer_readiness} host={host} />],
         ['alerts', report.summary.active_incidents > 0 ? `Alerts (${report.summary.active_incidents})` : 'Alerts', <Alerts monitoring={report.monitoring} />],
         ['about', 'About', <About basis={report.basis} glossary={glossary} />],
     ].filter(Boolean);
