@@ -1,10 +1,14 @@
 <?php
 
 use App\Http\Controllers\Admin\CheckController;
+use App\Http\Controllers\Admin\ClientController;
 use App\Http\Controllers\Admin\DashboardController;
+use App\Http\Controllers\Admin\IncidentController;
+use App\Http\Controllers\Admin\PlanController;
 use App\Http\Controllers\Admin\QuoteRequestController;
 use App\Http\Controllers\Admin\SessionController;
 use App\Http\Controllers\Admin\SettingsController;
+use App\Http\Controllers\Admin\SiteController;
 use App\Http\Middleware\AdminArea;
 use App\Http\Middleware\EnsureAdmin;
 use Illuminate\Support\Facades\Route;
@@ -14,9 +18,9 @@ use Illuminate\Support\Facades\Route;
  * Admins sign in with their Supabase Auth account; EnsureAdmin keeps every
  * other page here away from anyone else.
  *
- * Planned next (Client Site Monitor spec, section 9), not built yet:
- * /admin/sites (status board), /admin/clients, /admin/incidents,
- * /admin/renewals, /admin/reports (monthly client reports), /admin/plans.
+ * Client Site Monitor (spec section 9): /admin/sites (status board),
+ * /admin/clients, /admin/incidents and /admin/plans. Planned next:
+ * /admin/renewals and /admin/reports (monthly client reports).
  */
 Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(function () {
     Route::get('/login', [SessionController::class, 'create'])->name('login');
@@ -34,5 +38,21 @@ Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(func
 
         Route::get('/settings', [SettingsController::class, 'edit'])->name('settings.edit');
         Route::put('/settings', [SettingsController::class, 'update'])->name('settings.update');
+
+        Route::get('/sites', [SiteController::class, 'index'])->name('sites.index');
+        Route::post('/sites', [SiteController::class, 'store'])->name('sites.store');
+        Route::get('/sites/{site}', [SiteController::class, 'show'])->name('sites.show');
+        Route::put('/sites/{site}', [SiteController::class, 'update'])->name('sites.update');
+        Route::delete('/sites/{site}', [SiteController::class, 'destroy'])->name('sites.destroy');
+
+        Route::get('/clients', [ClientController::class, 'index'])->name('clients.index');
+        Route::put('/clients/{client}', [ClientController::class, 'update'])->name('clients.update');
+
+        Route::get('/incidents', [IncidentController::class, 'index'])->name('incidents.index');
+        Route::post('/incidents/{incident}/acknowledge', [IncidentController::class, 'acknowledge'])->whereUuid('incident')->name('incidents.acknowledge');
+        Route::post('/incidents/{incident}/resolve', [IncidentController::class, 'resolve'])->whereUuid('incident')->name('incidents.resolve');
+
+        Route::get('/plans', [PlanController::class, 'index'])->name('plans.index');
+        Route::put('/plans/{plan}', [PlanController::class, 'update'])->name('plans.update');
     });
 });

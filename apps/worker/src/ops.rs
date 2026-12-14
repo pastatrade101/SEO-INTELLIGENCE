@@ -1,9 +1,14 @@
 //! `ops.dispatch` (every minute): queues due monitor checks and scheduled
 //! crawls and daily Search Console syncs, and sends reminders for unacknowledged critical incidents.
 //! `monitor.check`: runs one monitor and turns state changes into
-//! incidents and recoveries.
+//! incidents and recoveries. A failed website (`http`) check is re-run once
+//! after a short wait before it counts, and a confirmed outage is first
+//! checked against well-known control URLs: when none of them answers either,
+//! the checking server itself is offline, so one "monitor offline" incident
+//! is raised instead of one "site down" per website.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use seo_db::incidents::Raise;
@@ -16,6 +21,10 @@ use crate::{alerts, db_err, Deps};
 
 pub const DISPATCH: &str = "ops.dispatch";
 pub const MONITOR_CHECK: &str = "monitor.check";
+/// Incident key for "the checking server cannot reach the internet".
+pub const MONITOR_OFFLINE_KEY: &str = "monitor-offline";
+/// Time allowed for each control URL.
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Dispatch {
     pub deps: Arc<Deps>,
@@ -114,7 +123,60 @@ impl JobHandler for MonitorCheck {
             return Ok(json!({"skipped": "disabled"}));
         }
         drop(conn);
-        let result = run_check(&self.deps, &m).await;
+        let mut result = run_check(&self.deps, &m).await;
+        if m.kind == "http" && result.outcome != "up" && !self.deps.monitor_confirm.is_zero() {
+            // One-off blips never count: wait, then let a second check decide.
+            tokio::select! {
+                () = tokio::time::sleep(self.deps.monitor_confirm) => {}
+                () = ctx.cancel.cancelled() => {
+                    return Err(JobError::Retryable("cancelled while confirming a failed check".into()));
+                }
+            }
+            let first = (result.outcome, result.error.clone());
+            result = run_check(&self.deps, &m).await;
+            if let Some(d) = result.details.as_object_mut() {
+                d.insert(
+                    "recheck".into(),
+                    json!({"after_seconds": self.deps.monitor_confirm.as_secs(),
+                           "first_outcome": first.0, "first_error": first.1}),
+                );
+            }
+        }
+        // Only when the site gave no HTTP answer at all: an answer (even a
+        // 503) proves this server is online.
+        if m.kind == "http"
+            && result.outcome == "down"
+            && result.status_code.is_none()
+            && !self.deps.monitor_control_urls.is_empty()
+            && !control_reachable(&self.deps).await
+        {
+            // "Is it them or us?": nothing answers, so this server is
+            // offline. The check is not recorded, so no site changes state.
+            let mut conn = ctx
+                .pool
+                .acquire()
+                .await
+                .map_err(|e| JobError::Retryable(e.to_string()))?;
+            alerts::raise(
+                &mut conn,
+                &self.deps,
+                &Raise {
+                    org_id: m.organization_id,
+                    website_id: None,
+                    dedup_key: MONITOR_OFFLINE_KEY,
+                    source: "monitor",
+                    title: "Monitor offline: the checking server cannot reach the internet",
+                    severity: "critical",
+                    event_kind: "down",
+                    message: "Website checks are paused until the control URLs answer again",
+                    details: &json!({"monitor_id": m.id, "target": m.target, "error": result.error,
+                                     "control_urls": self.deps.monitor_control_urls}),
+                },
+            )
+            .await?;
+            metrics::counter!("monitor_checks_total", "kind" => m.kind.clone(), "outcome" => "offline").increment(1);
+            return Ok(json!({"skipped": "monitor offline"}));
+        }
         let mut conn = ctx
             .pool
             .acquire()
@@ -124,6 +186,20 @@ impl JobHandler for MonitorCheck {
             .await
             .map_err(db_err)?;
         metrics::counter!("monitor_checks_total", "kind" => m.kind.clone(), "outcome" => result.outcome).increment(1);
+
+        if m.kind == "http" && result.outcome == "up" {
+            // A site answered, so this server is online: close a
+            // "monitor offline" incident if one is open (no-op otherwise).
+            alerts::recover(
+                &mut conn,
+                &self.deps,
+                m.organization_id,
+                MONITOR_OFFLINE_KEY,
+                "The checking server reaches the internet again",
+                &json!({"monitor_id": m.id}),
+            )
+            .await?;
+        }
 
         let key = format!("monitor:{}", m.id);
         let details = json!({"monitor_id": m.id, "kind": m.kind, "target": m.target, "error": result.error, "check": result.details});
@@ -232,6 +308,25 @@ fn label(kind: &str) -> &'static str {
         "sitemap" => "Sitemap",
         _ => "Monitor",
     }
+}
+
+/// True when at least one control URL gives any HTTP answer (the status does
+/// not matter: an answer proves this server is online).
+async fn control_reachable(deps: &Deps) -> bool {
+    let opts = seo_fetch::RequestOptions {
+        max_body_bytes: Some(4096),
+        timeout: Some(CONTROL_TIMEOUT),
+        ..Default::default()
+    };
+    for u in &deps.monitor_control_urls {
+        let Ok(url) = url::Url::parse(u) else {
+            continue;
+        };
+        if deps.fetcher.get(&url, &opts).await.is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 async fn run_check(deps: &Deps, m: &Monitor) -> seo_db::monitoring::CheckResult {

@@ -1,0 +1,335 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Client;
+use App\Models\ClientSite;
+use App\Models\MaintenancePlan;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\UriInterface;
+
+/**
+ * The Client Site Monitor's side of the SEO engine. Client sites live in
+ * their own organization ("Maintenance clients"), apart from the public
+ * check, so seo:prune and public checks of the same domain never touch them.
+ */
+class MaintenanceEngine
+{
+    private const ORG_KEY = 'monitor-engine.org';
+
+    private const WORKSPACE_KEY = 'monitor-engine.workspace';
+
+    // DNS answers watched for changes. TXT is left out: verification tokens
+    // and SPF edits would raise a change every time.
+    private const DNS_RECORDS = ['A', 'AAAA', 'NS', 'MX'];
+
+    public function __construct(private SeoEngine $engine) {}
+
+    /** The maintenance organization's id, created on first use. */
+    public function orgId(): string
+    {
+        return Cache::rememberForever(self::ORG_KEY, function () {
+            $slug = (string) config('seo.monitor.org_slug');
+            $orgs = $this->engine->api('GET', '/orgs');
+            foreach ($orgs['items'] ?? $orgs as $org) {
+                if (($org['slug'] ?? null) === $slug) {
+                    return (string) $org['id'];
+                }
+            }
+            $org = $this->engine->api('POST', '/orgs', [
+                'name' => (string) config('seo.monitor.org_name'),
+                'slug' => $slug,
+            ]);
+
+            return (string) $org['id'];
+        });
+    }
+
+    private function workspaceId(): string
+    {
+        return Cache::rememberForever(self::WORKSPACE_KEY, function () {
+            $org = $this->orgId();
+            $found = $this->engine->api('GET', "/orgs/$org/workspaces", null, ['limit' => 1]);
+            $first = $found['items'][0]['id'] ?? null;
+
+            return (string) ($first ?? $this->engine->api('POST', "/orgs/$org/workspaces", ['name' => 'Clients'])['id']);
+        });
+    }
+
+    /** The client's engine client and project, created on first use. */
+    public function ensureClient(Client $client): string
+    {
+        if ($client->engine_project_id) {
+            return $client->engine_project_id;
+        }
+        $org = $this->orgId();
+        $workspace = $this->workspaceId();
+        $engineClient = $client->engine_client_id
+            ?? (string) $this->engine->api('POST', "/orgs/$org/clients", ['workspace_id' => $workspace, 'name' => $client->name])['id'];
+        $project = $this->engine->api('POST', "/orgs/$org/projects", [
+            'workspace_id' => $workspace,
+            'client_id' => $engineClient,
+            'name' => $client->name,
+        ]);
+        $client->forceFill(['engine_client_id' => $engineClient, 'engine_project_id' => (string) $project['id']])->save();
+
+        return $client->engine_project_id;
+    }
+
+    /**
+     * Where a typed address really answers: follows redirects (public hosts
+     * only) and returns the final origin, e.g. https://www.example.com.
+     *
+     * @return array{origin: string, host: string, domain: string}
+     */
+    public function locate(string $typed): array
+    {
+        $typed = trim($typed);
+        if (! preg_match('~^https?://~i', $typed)) {
+            $typed = 'https://'.$typed;
+        }
+        $parts = parse_url($typed);
+        $host = strtolower(rtrim((string) ($parts['host'] ?? ''), '.'));
+        if (! self::publicHost($host)) {
+            throw new MonitorException('Enter a public website address, like example.com.');
+        }
+        $origin = ($parts['scheme'] ?? 'https').'://'.$host;
+
+        try {
+            $final = null;
+            Http::timeout(15)->connectTimeout(8)
+                ->withHeaders(['User-Agent' => 'SEOIntelligenceMonitor/1.0 (+https://seo.pastatrade101.com)'])
+                ->withOptions([
+                    'allow_redirects' => [
+                        'max' => 5,
+                        'protocols' => ['http', 'https'],
+                        'on_redirect' => function (RequestInterface $req, $res, UriInterface $uri) {
+                            if (! self::publicHost($uri->getHost())) {
+                                throw new MonitorException('The site redirects to an address that is not public.');
+                            }
+                        },
+                        'track_redirects' => true,
+                    ],
+                    'on_stats' => function ($stats) use (&$final) {
+                        $final = (string) $stats->getEffectiveUri();
+                    },
+                ])
+                ->get($origin.'/');
+            if ($final) {
+                $p = parse_url($final);
+                if (! empty($p['host']) && self::publicHost($p['host'])) {
+                    $host = strtolower($p['host']);
+                    $origin = ($p['scheme'] ?? 'https').'://'.$host.(isset($p['port']) ? ':'.$p['port'] : '');
+                }
+            }
+        } catch (ConnectionException) {
+            // Not answering right now: watch the address as typed; the monitor will say it is down.
+        }
+
+        return ['origin' => $origin, 'host' => $host, 'domain' => preg_replace('/^www\./', '', $host)];
+    }
+
+    /** A host name that resolves only to public addresses. */
+    public static function publicHost(string $host): bool
+    {
+        $host = strtolower(rtrim($host, '.'));
+        if ($host === '' || ! str_contains($host, '.') || filter_var($host, FILTER_VALIDATE_IP)
+            || ! preg_match('/^[a-z0-9.-]+$/', $host) || Str::endsWith($host, ['.local', '.localhost', '.internal', '.test'])) {
+            return false;
+        }
+        $ips = gethostbynamel($host) ?: [];
+        foreach ($ips as $ip) {
+            if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** The sitemap named in robots.txt on the same site, or /sitemap.xml. */
+    private function sitemapUrl(string $origin, string $domain): string
+    {
+        try {
+            $robots = Http::timeout(10)->connectTimeout(5)->withOptions(['allow_redirects' => false])->get($origin.'/robots.txt');
+            if ($robots->successful() && preg_match_all('/^\s*sitemap:\s*(\S+)/mi', $robots->body(), $m)) {
+                foreach ($m[1] as $url) {
+                    $h = strtolower((string) parse_url($url, PHP_URL_HOST));
+                    if ($h === $domain || Str::endsWith($h, '.'.$domain)) {
+                        return $url;
+                    }
+                }
+            }
+        } catch (ConnectionException) {
+        }
+
+        return $origin.'/sitemap.xml';
+    }
+
+    /**
+     * Adds a client site: the engine website in the maintenance
+     * organization and its monitors (home page, certificate, DNS, robots.txt,
+     * sitemap).
+     *
+     * @param  array{origin: string, host: string, domain: string}  $where
+     * @return string The engine website id.
+     */
+    public function addSite(Client $client, ?MaintenancePlan $plan, array $where): string
+    {
+        $org = $this->orgId();
+        $project = $this->ensureClient($client);
+        ['origin' => $origin, 'host' => $host, 'domain' => $domain] = $where;
+
+        $website = $this->engine->api('POST', "/orgs/$org/websites", [
+            'project_id' => $project,
+            'name' => $client->name.' · '.$domain,
+            'primary_domain' => $domain,
+            'industry' => 'other',
+        ]);
+        $id = (string) $website['id'];
+        $this->engine->api('POST', "/orgs/$org/websites/$id/environments", [
+            'name' => 'Production',
+            'kind' => 'production',
+            'base_url' => $origin,
+        ]);
+
+        $every = (array) config('seo.monitor.intervals');
+        $monitors = [
+            ['kind' => 'http', 'name' => 'Home page', 'target' => $origin.'/', 'interval_seconds' => $plan?->http_interval_seconds ?? 300, 'config' => ['slow_ms' => 5000]],
+            ['kind' => 'ssl', 'name' => 'Certificate', 'target' => $host, 'interval_seconds' => (int) $every['ssl']],
+            ['kind' => 'dns', 'name' => 'DNS', 'target' => $domain, 'interval_seconds' => (int) $every['dns'], 'config' => ['record_types' => self::DNS_RECORDS]],
+            ['kind' => 'robots', 'name' => 'robots.txt', 'target' => $origin.'/robots.txt', 'interval_seconds' => (int) $every['robots']],
+            ['kind' => 'sitemap', 'name' => 'Sitemap', 'target' => $this->sitemapUrl($origin, $domain), 'interval_seconds' => (int) $every['sitemap']],
+        ];
+        foreach ($monitors as $m) {
+            $this->engine->api('POST', "/orgs/$org/websites/$id/monitors", $m + ['failure_threshold' => 2]);
+        }
+
+        return $id;
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function monitors(string $websiteId): array
+    {
+        $org = $this->orgId();
+
+        return array_values($this->engine->api('GET', "/orgs/$org/websites/$websiteId/monitors"));
+    }
+
+    /** @return list<array<string, mixed>> The newest checks first. */
+    public function checks(string $monitorId, int $limit = 50): array
+    {
+        $org = $this->orgId();
+
+        return $this->engine->api('GET', "/orgs/$org/monitors/$monitorId/checks", null, ['limit' => $limit])['items'] ?? [];
+    }
+
+    /**
+     * @param  'open'|'acknowledged'|'resolved'|null  $status
+     * @return list<array<string, mixed>>
+     */
+    public function incidents(?string $status = null, ?string $websiteId = null, int $limit = 100): array
+    {
+        $org = $this->orgId();
+
+        return $this->engine->api('GET', "/orgs/$org/incidents", null, array_filter([
+            'status' => $status,
+            'website_id' => $websiteId,
+            'limit' => $limit,
+        ]))['items'] ?? [];
+    }
+
+    public function acknowledge(string $incidentId): void
+    {
+        $org = $this->orgId();
+        $this->engine->api('POST', "/orgs/$org/incidents/$incidentId/acknowledge");
+    }
+
+    public function resolveIncident(string $incidentId, string $note): void
+    {
+        $org = $this->orgId();
+        $this->engine->api('POST', "/orgs/$org/incidents/$incidentId/resolve", ['note' => $note]);
+    }
+
+    /** Switches every monitor of a site on or off (paused and cancelled sites). */
+    public function setWatching(ClientSite $site, bool $on): void
+    {
+        $org = $this->orgId();
+        foreach ($this->monitors($site->engine_website_id) as $m) {
+            if ((bool) $m['enabled'] !== $on) {
+                $this->engine->api('PATCH', "/orgs/$org/monitors/{$m['id']}", ['enabled' => $on]);
+            }
+        }
+    }
+
+    /** Applies a plan's home page interval to the site's http monitors. */
+    public function applyPlan(ClientSite $site, ?MaintenancePlan $plan): void
+    {
+        $org = $this->orgId();
+        $seconds = $plan?->http_interval_seconds ?? 300;
+        foreach ($this->monitors($site->engine_website_id) as $m) {
+            if ($m['kind'] === 'http' && (int) $m['interval_seconds'] !== $seconds) {
+                $this->engine->api('PATCH', "/orgs/$org/monitors/{$m['id']}", ['interval_seconds' => $seconds]);
+            }
+        }
+    }
+
+    /** Deletes the engine website with its monitors and history. */
+    public function removeSite(ClientSite $site): void
+    {
+        $org = $this->orgId();
+        try {
+            $this->engine->api('DELETE', "/orgs/$org/websites/{$site->engine_website_id}");
+        } catch (EngineException $e) {
+            if ($e->getCode() !== 404) {
+                throw $e;
+            }
+        }
+    }
+
+    /**
+     * The e-mail channel that sends alerts to the admin, created when
+     * missing. Returns null when no alert address is set.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function ensureAlertChannel(): ?array
+    {
+        $to = strtolower(trim((string) config('seo.monitor.alert_email')));
+        if ($to === '') {
+            return null;
+        }
+        $org = $this->orgId();
+        foreach ($this->engine->api('GET', "/orgs/$org/notification-channels") as $c) {
+            if (($c['kind'] ?? null) === 'email' && in_array($to, array_map('strtolower', (array) ($c['config']['recipients'] ?? [])), true)) {
+                return $c;
+            }
+        }
+
+        return $this->engine->api('POST', "/orgs/$org/notification-channels", [
+            'name' => 'Admin e-mail',
+            'kind' => 'email',
+            'recipients' => [$to],
+            'min_severity' => 'warning',
+            'remind_after_minutes' => 60,
+        ]);
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function alertChannels(): array
+    {
+        $org = $this->orgId();
+
+        return array_values($this->engine->api('GET', "/orgs/$org/notification-channels"));
+    }
+
+    /** Forgets cached engine answers after a change, so the board shows it at once. */
+    public static function forgetBoard(): void
+    {
+        Cache::forget('monitor-board');
+    }
+}

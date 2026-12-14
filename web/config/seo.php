@@ -69,4 +69,24 @@ return [
         // Shown after sending and in the copy, e.g. "within 24 hours". Empty = no promise.
         'reply_time' => env('SEO_QUOTE_REPLY_TIME', ''),
     ],
+
+    // Client Site Monitor (/admin/sites). Client sites live in their own
+    // engine organization, so the public check and seo:prune never touch
+    // them. Alerts go to the admin only, by e-mail through the engine's SMTP
+    // (SEO_SMTP_URL on the engine).
+    'monitor' => [
+        'org_slug' => env('SEO_MONITOR_ORG_SLUG', 'maintenance-clients'),
+        'org_name' => env('SEO_MONITOR_ORG_NAME', 'Maintenance clients'),
+        'alert_email' => env('SEO_MONITOR_ALERT_EMAIL', ''),
+        // Seconds between checks for the other monitors of a site; the home
+        // page interval comes from the site's plan.
+        'intervals' => [
+            'ssl' => 43200,
+            'dns' => 3600,
+            'robots' => 21600,
+            'sitemap' => 86400,
+        ],
+        // Seconds the status board keeps engine answers.
+        'board_cache_seconds' => 60,
+    ],
 ];

@@ -273,8 +273,19 @@ pub struct WorkerConfig {
     /// Completed crawls per website whose link data is kept.
     pub crawl_history_keep: i64,
     pub monitor_check_retention_days: i64,
+    /// Wait before re-running a failed website (`http`) check, so one-off
+    /// blips never count; zero turns the re-check off.
+    pub monitor_confirm: Duration,
+    /// Well-known URLs probed when a website check fails, to tell a site
+    /// outage from this server losing its own connection. Empty turns the
+    /// guard off.
+    pub monitor_control_urls: Vec<String>,
     pub google: Option<GoogleOAuthConfig>,
 }
+
+/// Default control URLs for the "is it them or us?" guard.
+pub const DEFAULT_MONITOR_CONTROL_URLS: &str =
+    "https://www.google.com/generate_204,https://www.cloudflare.com/cdn-cgi/trace";
 
 impl WorkerConfig {
     pub fn load(src: &dyn Source) -> Result<Self, ConfigError> {
@@ -290,6 +301,29 @@ impl WorkerConfig {
             return Err(ConfigError::Invalid(
                 "SEO_WORKER_LEASE_SECS",
                 "must be at least 15".into(),
+            ));
+        }
+        let confirm = parsed(src, "SEO_MONITOR_CONFIRM_SECONDS", 30u64)?;
+        if confirm > 120 {
+            return Err(ConfigError::Invalid(
+                "SEO_MONITOR_CONFIRM_SECONDS",
+                "must be 0-120".into(),
+            ));
+        }
+        let control_urls: Vec<String> = src
+            .get("SEO_MONITOR_CONTROL_URLS")
+            .unwrap_or_else(|| DEFAULT_MONITOR_CONTROL_URLS.into())
+            .split(',')
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .collect();
+        if control_urls
+            .iter()
+            .any(|u| !(u.starts_with("https://") || u.starts_with("http://")))
+        {
+            return Err(ConfigError::Invalid(
+                "SEO_MONITOR_CONTROL_URLS",
+                "list http(s) URLs, comma-separated".into(),
             ));
         }
         let default_id = format!(
@@ -320,6 +354,8 @@ impl WorkerConfig {
             crawl_history_keep: parsed(src, "SEO_CRAWL_HISTORY_KEEP", 10i64)?.max(1),
             monitor_check_retention_days: parsed(src, "SEO_MONITOR_CHECK_RETENTION_DAYS", 90i64)?
                 .max(1),
+            monitor_confirm: Duration::from_secs(confirm),
+            monitor_control_urls: control_urls,
             google: GoogleOAuthConfig::load(src)?,
         })
     }
@@ -389,6 +425,36 @@ mod tests {
         let mut m = base();
         m.insert("SEO_WORKER_LEASE_SECS".into(), "5".into());
         assert!(WorkerConfig::load(&m).is_err());
+    }
+
+    #[test]
+    fn worker_monitor_guard_settings() {
+        let cfg = WorkerConfig::load(&base()).expect("valid config");
+        assert_eq!(cfg.monitor_confirm, Duration::from_secs(30));
+        assert_eq!(cfg.monitor_control_urls.len(), 2);
+
+        let mut m = base();
+        m.insert("SEO_MONITOR_CONFIRM_SECONDS".into(), "0".into());
+        m.insert("SEO_MONITOR_CONTROL_URLS".into(), " ".into());
+        let cfg = WorkerConfig::load(&m).expect("valid config");
+        assert!(cfg.monitor_confirm.is_zero());
+        assert!(
+            cfg.monitor_control_urls.is_empty(),
+            "blank turns the guard off"
+        );
+
+        let mut m = base();
+        m.insert("SEO_MONITOR_CONFIRM_SECONDS".into(), "600".into());
+        assert!(matches!(
+            WorkerConfig::load(&m),
+            Err(ConfigError::Invalid("SEO_MONITOR_CONFIRM_SECONDS", _))
+        ));
+        let mut m = base();
+        m.insert("SEO_MONITOR_CONTROL_URLS".into(), "example.com".into());
+        assert!(matches!(
+            WorkerConfig::load(&m),
+            Err(ConfigError::Invalid("SEO_MONITOR_CONTROL_URLS", _))
+        ));
     }
 
     #[test]

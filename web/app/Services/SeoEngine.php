@@ -99,6 +99,20 @@ class SeoEngine
         throw new EngineException('The SEO engine answered '.$res->status().': '.$message, $res->status());
     }
 
+    /**
+     * One engine API call for other services (the client site monitor);
+     * answers the decoded JSON or throws EngineException.
+     *
+     * @param  array<string, mixed>|null  $body
+     * @param  array<string, mixed>  $query
+     * @return array<string, mixed>
+     */
+    public function api(string $method, string $path, ?array $body = null, array $query = []): array
+    {
+        return $this->ok($this->call($method, $path, $body, $query));
+    }
+
+    /** The public check's organization: the first one that is not the client-site monitor's. */
     public function orgId(): string
     {
         if (filled($this->config['org_id'])) {
@@ -107,7 +121,9 @@ class SeoEngine
 
         return Cache::rememberForever('seo-engine.org', function () {
             $orgs = $this->ok($this->call('GET', '/orgs'));
-            $first = $orgs['items'][0]['id'] ?? $orgs[0]['id'] ?? null;
+            $monitorSlug = (string) config('seo.monitor.org_slug');
+            $first = collect($orgs['items'] ?? $orgs)
+                ->first(fn ($o) => ($o['slug'] ?? null) !== $monitorSlug)['id'] ?? null;
             if (! $first) {
                 throw new EngineException('The service account is not a member of any organization on the SEO engine.');
             }

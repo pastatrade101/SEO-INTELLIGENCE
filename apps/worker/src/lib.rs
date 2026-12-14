@@ -29,6 +29,11 @@ pub struct Deps {
     pub app_url: Option<String>,
     pub crawl_history_keep: i64,
     pub monitor_check_retention_days: i64,
+    /// Wait before re-running a failed website check (zero: no re-check).
+    pub monitor_confirm: Duration,
+    /// URLs probed when a website check fails; when none answers, the
+    /// checking server itself is offline (empty: guard off).
+    pub monitor_control_urls: Vec<String>,
     /// Google OAuth / Search Console client, when configured.
     pub google: Option<Arc<seo_google::GoogleClient>>,
 }
@@ -80,13 +85,16 @@ impl Deps {
             app_url: cfg.app_url.clone(),
             crawl_history_keep: cfg.crawl_history_keep,
             monitor_check_retention_days: cfg.monitor_check_retention_days,
+            monitor_confirm: cfg.monitor_confirm,
+            monitor_control_urls: cfg.monitor_control_urls.clone(),
         })
     }
 }
 
 impl Deps {
     /// Dependencies built from parts, for tests and embedding: no SMTP
-    /// unless a mailer is given, default TLS roots.
+    /// unless a mailer is given, default TLS roots, no re-check delay and no
+    /// control-URL guard (see [`Deps::with_monitor_guard`]).
     pub fn from_parts(
         fetcher: seo_fetch::Fetcher,
         dns: Arc<dyn seo_monitoring::DnsLookup>,
@@ -103,8 +111,17 @@ impl Deps {
             app_url: None,
             crawl_history_keep: 10,
             monitor_check_retention_days: 90,
+            monitor_confirm: Duration::ZERO,
+            monitor_control_urls: Vec::new(),
             google: None,
         }
+    }
+
+    /// Sets the failed-check re-check delay and the control URLs.
+    pub fn with_monitor_guard(mut self, confirm: Duration, control_urls: Vec<String>) -> Self {
+        self.monitor_confirm = confirm;
+        self.monitor_control_urls = control_urls;
+        self
     }
 
     /// Uses this Google client (tests point it at a local mock).
