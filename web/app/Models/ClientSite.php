@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 
 /**
@@ -46,6 +47,24 @@ class ClientSite extends Model
     public function plan(): BelongsTo
     {
         return $this->belongsTo(MaintenancePlan::class, 'plan_id');
+    }
+
+    /** @return HasMany<Renewal, $this> */
+    public function renewals(): HasMany
+    {
+        return $this->hasMany(Renewal::class);
+    }
+
+    /** @return HasMany<MonthlyReport, $this> */
+    public function reports(): HasMany
+    {
+        return $this->hasMany(MonthlyReport::class);
+    }
+
+    /** The bare domain: host without www. */
+    public function domain(): string
+    {
+        return (string) preg_replace('/^www\./', '', $this->host);
     }
 
     /** Whether its monitors should run (paused and cancelled sites are switched off). */

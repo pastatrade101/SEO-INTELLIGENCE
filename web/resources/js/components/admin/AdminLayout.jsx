@@ -1,10 +1,9 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { Activity, BadgeDollarSign, Building2, ExternalLink, Inbox, LayoutDashboard, ListChecks, LogOut, Settings, Siren } from 'lucide-react';
+import { Activity, BadgeDollarSign, Building2, CalendarClock, ExternalLink, FileText, Inbox, LayoutDashboard, ListChecks, LogOut, Settings, Siren } from 'lucide-react';
 import Layout from '@/components/Layout';
 
 // The private admin area: the app's own shell with an admin menu: the
-// public check, then the Client Site Monitor. Renewals and monthly reports
-// join the second group later.
+// public check, then the Client Site Monitor.
 const ITEMS = [
     { key: 'dashboard', label: 'Overview', icon: LayoutDashboard },
     { key: 'checks', label: 'Checks', icon: ListChecks },
@@ -14,6 +13,8 @@ const ITEMS = [
 const MONITOR = [
     { key: 'sites', label: 'Status board', icon: Activity },
     { key: 'incidents', label: 'Incidents', icon: Siren },
+    { key: 'renewals', label: 'Renewals', icon: CalendarClock },
+    { key: 'reports', label: 'Monthly reports', icon: FileText },
     { key: 'clients', label: 'Clients', icon: Building2 },
     { key: 'plans', label: 'Plans', icon: BadgeDollarSign },
 ];
@@ -46,7 +47,7 @@ export default function AdminLayout({ title, active, actions, children }) {
         <Layout title={title} nav={nav} brandHref={admin.dashboard} brandNote="Admin" actions={actions}>
             <Head><meta name="robots" content="noindex, nofollow" /></Head>
             {flash?.notice && <div role="status" className="report-notice border-primary/30 bg-accent text-accent-foreground">{flash.notice}</div>}
-            {(errors?.check || errors?.site) && <div role="alert" className="report-notice border-flag-high/30 bg-flag-high-bg text-flag-high">{errors.check || errors.site}</div>}
+            {(errors?.check || errors?.site || errors?.renewal || errors?.report) && <div role="alert" className="report-notice border-flag-high/30 bg-flag-high-bg text-flag-high">{errors.check || errors.site || errors.renewal || errors.report}</div>}
             {children}
         </Layout>
     );

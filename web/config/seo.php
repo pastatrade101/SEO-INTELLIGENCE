@@ -88,5 +88,19 @@ return [
         ],
         // Seconds the status board keeps engine answers.
         'board_cache_seconds' => 60,
+        // Where the checking server is, for the report's small print ("in Germany"). Empty: not said.
+        'location' => env('SEO_MONITOR_LOCATION', ''),
+        // Days, renewal reminders, report periods and send times follow this zone.
+        'timezone' => env('SEO_MONITOR_TIMEZONE', 'Africa/Dar_es_Salaam'),
+        // Renewal reminders go out from this local hour (monitor:run runs hourly).
+        'reminder_hour' => 8,
+        // On the 1st, monthly reports start from this local hour.
+        'report_hour' => 2,
+        // Pages crawled for each client site's monthly SEO Health score.
+        'report_max_pages' => (int) env('SEO_MONITOR_REPORT_MAX_PAGES', 500),
+        // A crawl that ended this many days before is reused instead of a new one.
+        'report_reuse_crawl_days' => 3,
+        // Hours a report waits for its crawl before it is built without a fresh score.
+        'report_crawl_wait_hours' => 8,
     ],
 ];

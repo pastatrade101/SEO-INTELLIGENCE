@@ -1,5 +1,5 @@
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { ArrowLeft, ExternalLink, Pencil, Trash2 } from 'lucide-react';
+import { ArrowLeft, ChevronRight, ExternalLink, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import AdminLayout from '@/components/admin/AdminLayout';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
@@ -7,6 +7,8 @@ import { Field, PlanCards, Segmented } from '@/components/admin/FormBits';
 import IncidentList from '@/components/admin/IncidentList';
 import Modal from '@/components/admin/Modal';
 import { every, MonitorState, SITE_STATUS } from '@/components/admin/MonitorBits';
+import { day as dayLabel, EditRenewalDialog, RenewalActions, RenewedDialog, Source, Standing } from '@/components/admin/RenewalBits';
+import { ReportStatus } from '@/pages/Admin/Reports/Index';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -19,11 +21,13 @@ const day = (d) => new Date(`${d}T00:00:00`).toLocaleDateString('en-GB', { day: 
 
 // One client site: its checks with their last result, its incidents, and
 // its plan and status (edited in a popup; pausing switches every check off).
-export default function SiteShow({ site, monitors, incidents, error, plans, statuses }) {
+export default function SiteShow({ site, monitors, incidents, error, plans, statuses, renewals = [], reports = [], renewals_link }) {
     const { admin } = usePage().props;
     const [editing, setEditing] = useState(false);
     const [removing, setRemoving] = useState(false);
     const [busy, setBusy] = useState(false);
+    const [editingRenewal, setEditingRenewal] = useState(null);
+    const [renewing, setRenewing] = useState(null);
     const form = useForm({ plan_id: site.plan_id ?? '', status: site.status, renews_on: site.renews_on ?? '', notes: site.notes ?? '' });
 
     const closeEdit = () => {
@@ -105,6 +109,46 @@ export default function SiteShow({ site, monitors, incidents, error, plans, stat
                 </Card>
 
                 <Card>
+                    <div className="overview-priorities-heading">
+                        <div><h3>Renewals</h3><p>Domain and certificate dates update by themselves. You get an e-mail before each date.</p></div>
+                        <Button asChild size="sm" variant="outline"><Link href={renewals_link}>All renewals</Link></Button>
+                    </div>
+                    {renewals.length === 0 ? (
+                        <p className="border-t border-hairline px-[18px] py-4 text-sm text-muted-foreground">No dates yet. The domain and certificate dates appear within the hour.</p>
+                    ) : (
+                        <ul className="border-t border-hairline">
+                            {renewals.map((r) => (
+                                <li key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-hairline px-[18px] py-3 last:border-0">
+                                    <div className="min-w-0 flex-1">
+                                        <div className="font-medium">{r.kind_label}{r.provider && <span className="font-normal text-muted-foreground"> · {r.provider}</span>}</div>
+                                        <div className="text-xs text-muted-foreground">{dayLabel(r.expires_on)} · <Source row={r} /></div>
+                                    </div>
+                                    <Standing row={r} />
+                                    <RenewalActions row={r} onRenewed={setRenewing} onEdit={setEditingRenewal} />
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                </Card>
+
+                {reports.length > 0 && (
+                    <Card>
+                        <div className="overview-priorities-heading"><div><h3>Monthly reports</h3><p>The latest reports for this site.</p></div></div>
+                        <ul className="border-t border-hairline">
+                            {reports.map((r) => (
+                                <li key={r.id} className="border-b border-hairline last:border-0">
+                                    <Link href={r.link} className="flex items-center gap-3 px-[18px] py-3 hover:bg-muted/40">
+                                        <span className="min-w-0 flex-1"><span className="font-medium">{r.month_label}</span>{r.uptime && <span className="block text-xs text-muted-foreground">Uptime {r.uptime}{r.score != null && ` · SEO ${r.score}/100`}</span>}</span>
+                                        <ReportStatus status={r.status} />
+                                        <ChevronRight size={16} aria-hidden className="text-muted-foreground" />
+                                    </Link>
+                                </li>
+                            ))}
+                        </ul>
+                    </Card>
+                )}
+
+                <Card>
                     <div className="overview-priorities-heading"><div><h3>Incidents</h3><p>Problems found on this site, newest first.</p></div></div>
                     <IncidentList incidents={incidents} showSite={false} empty="No incidents for this site." />
                 </Card>
@@ -150,6 +194,9 @@ export default function SiteShow({ site, monitors, incidents, error, plans, stat
                     <Textarea id="notes" rows={3} value={form.data.notes} onChange={(e) => form.setData('notes', e.target.value)} />
                 </Field>
             </Modal>
+
+            {editingRenewal && <EditRenewalDialog row={editingRenewal} onClose={() => setEditingRenewal(null)} />}
+            {renewing && <RenewedDialog row={renewing} onClose={() => setRenewing(null)} />}
 
             <ConfirmDialog
                 open={removing}

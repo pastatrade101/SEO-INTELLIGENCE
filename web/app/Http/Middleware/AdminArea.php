@@ -6,7 +6,11 @@ use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
-/** Every /admin response, the sign-in page included: never indexed, cached or framed. */
+/**
+ * Every /admin response, the sign-in page included: never indexed or cached,
+ * and never framed, except a page that allows its own site to frame it
+ * (the monthly report preview, shown inside its admin page).
+ */
 class AdminArea
 {
     public function handle(Request $request, Closure $next): Response
@@ -14,7 +18,9 @@ class AdminArea
         $response = $next($request);
         $response->headers->set('X-Robots-Tag', 'noindex, nofollow');
         $response->headers->set('Cache-Control', 'no-store, private');
-        $response->headers->set('X-Frame-Options', 'DENY');
+        if ($response->headers->get('X-Frame-Options') !== 'SAMEORIGIN') {
+            $response->headers->set('X-Frame-Options', 'DENY');
+        }
 
         return $response;
     }

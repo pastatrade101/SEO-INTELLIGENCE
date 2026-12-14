@@ -109,7 +109,7 @@
             <td class="px" style="padding:28px 36px 0;font-family:{{ $font }};">
                 <p style="margin:0 0 10px;font-size:12px;line-height:16px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#6b6e74;">Their note</p>
                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-                    <tr><td style="padding:14px 18px;border-left:3px solid {{ $brand['accent'] }};background:#faf8f4;font-size:14px;line-height:22px;color:#2b2e33;">{!! nl2br(e($q->message)) !!}</td></tr>
+                    <tr><td style="padding:14px 18px;border-radius:10px;background:#f6f3ee;font-size:14px;line-height:22px;color:#2b2e33;">{!! nl2br(e($q->message)) !!}</td></tr>
                 </table>
             </td>
         </tr>

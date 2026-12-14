@@ -6,6 +6,8 @@ use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\IncidentController;
 use App\Http\Controllers\Admin\PlanController;
 use App\Http\Controllers\Admin\QuoteRequestController;
+use App\Http\Controllers\Admin\RenewalController;
+use App\Http\Controllers\Admin\ReportController;
 use App\Http\Controllers\Admin\SessionController;
 use App\Http\Controllers\Admin\SettingsController;
 use App\Http\Controllers\Admin\SiteController;
@@ -19,8 +21,8 @@ use Illuminate\Support\Facades\Route;
  * other page here away from anyone else.
  *
  * Client Site Monitor (spec section 9): /admin/sites (status board),
- * /admin/clients, /admin/incidents and /admin/plans. Planned next:
- * /admin/renewals and /admin/reports (monthly client reports).
+ * /admin/clients, /admin/incidents, /admin/plans, /admin/renewals and
+ * /admin/reports (monthly client reports).
  */
 Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(function () {
     Route::get('/login', [SessionController::class, 'create'])->name('login');
@@ -54,5 +56,20 @@ Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(func
 
         Route::get('/plans', [PlanController::class, 'index'])->name('plans.index');
         Route::put('/plans/{plan}', [PlanController::class, 'update'])->name('plans.update');
+        Route::get('/renewals', [RenewalController::class, 'index'])->name('renewals.index');
+        Route::post('/renewals', [RenewalController::class, 'store'])->name('renewals.store');
+        Route::post('/renewals/refresh', [RenewalController::class, 'refresh'])->middleware('throttle:6,1')->name('renewals.refresh');
+        Route::put('/renewals/{renewal}', [RenewalController::class, 'update'])->name('renewals.update');
+        Route::post('/renewals/{renewal}/renewed', [RenewalController::class, 'renewed'])->name('renewals.renewed');
+        Route::delete('/renewals/{renewal}', [RenewalController::class, 'destroy'])->name('renewals.destroy');
+        Route::get('/reports', [ReportController::class, 'index'])->name('reports.index');
+        Route::post('/reports', [ReportController::class, 'store'])->name('reports.store');
+        Route::get('/reports/{report}', [ReportController::class, 'show'])->name('reports.show');
+        Route::get('/reports/{report}/preview', [ReportController::class, 'preview'])->name('reports.preview');
+        Route::get('/reports/{report}/pdf', [ReportController::class, 'pdf'])->name('reports.pdf');
+        Route::put('/reports/{report}', [ReportController::class, 'update'])->name('reports.update');
+        Route::post('/reports/{report}/rebuild', [ReportController::class, 'rebuild'])->name('reports.rebuild');
+        Route::post('/reports/{report}/send', [ReportController::class, 'send'])->middleware('throttle:10,1')->name('reports.send');
+        Route::delete('/reports/{report}', [ReportController::class, 'destroy'])->name('reports.destroy');
     });
 });

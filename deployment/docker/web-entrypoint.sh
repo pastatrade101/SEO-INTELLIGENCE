@@ -13,12 +13,15 @@ fi
 php artisan migrate --force --no-interaction
 php artisan optimize
 
-# Delete checks past the keep time (admin setting, else SEO_KEEP_HOURS, default 24),
-# with the engine data for their sites, at start and then hourly. A sleeping shell costs almost nothing;
-# PHP runs only for the seconds the cleanup takes. Output has counts only.
+# Hourly, from start: delete checks past the keep time (admin setting, else SEO_KEEP_HOURS,
+# default 24) with the engine data for their sites, then the client site monitor's work
+# (daily roll-ups, renewal reminders, monthly reports; each catches up on missed hours).
+# A sleeping shell costs almost nothing; PHP runs only for the seconds the work takes.
+# Output has counts only.
 (
   while :; do
     php artisan seo:prune --no-interaction || true
+    php artisan monitor:run --no-interaction || true
     sleep 3600
   done
 ) &

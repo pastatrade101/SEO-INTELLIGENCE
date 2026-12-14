@@ -5,7 +5,9 @@ namespace App\Services;
 use App\Models\Client;
 use App\Models\ClientSite;
 use App\Models\MaintenancePlan;
+use Carbon\CarbonInterface;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -226,6 +228,90 @@ class MaintenanceEngine
         $org = $this->orgId();
 
         return $this->engine->api('GET', "/orgs/$org/monitors/$monitorId/checks", null, ['limit' => $limit])['items'] ?? [];
+    }
+
+    /**
+     * A monitor's checks from $since until now, newest first, page by page
+     * (at most $maxPages pages of 200).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function checksSince(string $monitorId, CarbonInterface $since, int $maxPages = 60): array
+    {
+        $org = $this->orgId();
+        $out = [];
+        $cursor = null;
+        for ($page = 0; $page < $maxPages; $page++) {
+            $res = $this->engine->api('GET', "/orgs/$org/monitors/$monitorId/checks", null, array_filter(['limit' => 200, 'cursor' => $cursor]));
+            foreach ($res['items'] ?? [] as $c) {
+                if (Carbon::parse($c['checked_at'])->lt($since)) {
+                    return $out;
+                }
+                $out[] = $c;
+            }
+            $cursor = $res['next_cursor'] ?? null;
+            if (! $cursor) {
+                break;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Starts a crawl of a client site with at most $maxPages pages, or
+     * returns the one already running.
+     *
+     * @return array<string, mixed>
+     */
+    public function startCrawl(string $websiteId, int $maxPages): array
+    {
+        $org = $this->orgId();
+        $website = $this->engine->api('GET', "/orgs/$org/websites/$websiteId");
+        // The engine replaces crawl_config as a whole: keep the stored values.
+        $config = ['max_pages' => $maxPages] + (array) ($website['crawl_config'] ?? []);
+        if ((int) ($website['crawl_config']['max_pages'] ?? 0) !== $maxPages) {
+            $this->engine->api('PATCH', "/orgs/$org/websites/$websiteId", ['crawl_config' => $config]);
+        }
+        try {
+            return $this->engine->api('POST', "/orgs/$org/websites/$websiteId/crawls");
+        } catch (EngineException $e) {
+            if ($e->getCode() !== 409) {
+                throw $e;
+            }
+            foreach ($this->crawls($websiteId) as $c) {
+                if (in_array($c['status'], ['queued', 'running', 'paused'], true)) {
+                    return $c;
+                }
+            }
+            throw $e;
+        }
+    }
+
+    /** @return list<array<string, mixed>> The newest first. */
+    public function crawls(string $websiteId): array
+    {
+        $org = $this->orgId();
+        $items = $this->engine->api('GET', "/orgs/$org/websites/$websiteId/crawls", null, ['limit' => 200])['items'] ?? [];
+        usort($items, fn ($a, $b) => strcmp((string) ($b['created_at'] ?? ''), (string) ($a['created_at'] ?? '')));
+
+        return $items;
+    }
+
+    /** @return array<string, mixed> */
+    public function crawl(string $crawlId): array
+    {
+        $org = $this->orgId();
+
+        return $this->engine->api('GET', "/orgs/$org/crawls/$crawlId");
+    }
+
+    /** The engine's full report of a client site (its latest analysed crawl). @return array<string, mixed> */
+    public function siteReport(string $websiteId): array
+    {
+        $org = $this->orgId();
+
+        return $this->engine->api('GET', "/orgs/$org/websites/$websiteId/report/full");
     }
 
     /**

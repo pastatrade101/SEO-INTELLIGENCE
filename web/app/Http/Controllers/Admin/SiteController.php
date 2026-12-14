@@ -9,6 +9,7 @@ use App\Models\MaintenancePlan;
 use App\Services\EngineException;
 use App\Services\MaintenanceEngine;
 use App\Services\MonitorException;
+use App\Services\Renewals;
 use App\Support\MonitorBoard;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -20,7 +21,7 @@ use Inertia\Response;
 /** Client sites: the status board, adding a site, one site's monitors and incidents. */
 class SiteController extends Controller
 {
-    public function __construct(private MaintenanceEngine $engine) {}
+    public function __construct(private MaintenanceEngine $engine, private Renewals $renewals) {}
 
     public function index(MonitorBoard $board): Response
     {
@@ -86,6 +87,13 @@ class SiteController extends Controller
         if (! $site->watched()) {
             $this->engine->setWatching($site, false);
         }
+        Renewals::syncPlan($site);
+        try {
+            // The domain's expiry date now; the certificate's after its first check.
+            $this->renewals->syncDomain($site);
+        } catch (\Throwable) {
+            // monitor:run tries again within the hour.
+        }
         MaintenanceEngine::forgetBoard();
 
         return to_route('admin.sites.show', $site)->with('notice', "Watching {$where['host']}. The first checks run within a few minutes.");
@@ -136,6 +144,12 @@ class SiteController extends Controller
             ],
             'monitors' => $monitors,
             'incidents' => $incidents,
+            'renewals' => $site->renewals()->with('site.client')->get()
+                ->map(fn ($r) => RenewalController::row($r, Renewals::today()))
+                ->sortBy(fn ($r) => [$r['days'] === null ? 1 : 0, $r['days'] ?? 0])->values(),
+            'reports' => $site->reports()->with('site.client')->orderByDesc('month')->limit(6)->get()
+                ->map(fn ($r) => ReportController::row($r) + ['month_label' => $r->monthLabel()]),
+            'renewals_link' => route('admin.renewals.index'),
             'error' => $error,
             'plans' => self::plans(),
             'statuses' => ClientSite::STATUSES,
@@ -165,6 +179,7 @@ class SiteController extends Controller
             return back()->withErrors(['site' => 'Not saved: '.$e->getMessage()]);
         }
         $site->save();
+        Renewals::syncPlan($site);
         MaintenanceEngine::forgetBoard();
 
         return back()->with('notice', 'Saved.');

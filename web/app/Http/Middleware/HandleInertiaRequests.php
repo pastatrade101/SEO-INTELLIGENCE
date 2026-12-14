@@ -42,6 +42,8 @@ class HandleInertiaRequests extends Middleware
                 'clients' => route('admin.clients.index'),
                 'incidents' => route('admin.incidents.index'),
                 'plans' => route('admin.plans.index'),
+                'renewals' => route('admin.renewals.index'),
+                'reports' => route('admin.reports.index'),
                 'logout' => route('admin.logout'),
             ] : null,
             'contact' => self::contact(),

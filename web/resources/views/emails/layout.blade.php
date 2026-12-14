@@ -33,7 +33,6 @@
     <tr>
         <td align="center" style="padding:32px 12px;">
             <table role="presentation" class="card" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px;max-width:600px;background:#ffffff;border:1px solid #e4dfd6;border-radius:14px;overflow:hidden;">
-                <tr><td style="height:4px;line-height:4px;font-size:0;background:{{ $brand['accent'] }};">&nbsp;</td></tr>
                 <tr>
                     <td class="px" style="padding:26px 36px 22px;background:#ffffff;border-bottom:1px solid #eeeae3;">
                         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
@@ -41,7 +40,7 @@
                                 <td style="vertical-align:middle;">
                                     <a href="{{ $brand['url'] }}" style="text-decoration:none;"><img src="{{ $brand['logo'] }}" width="212" height="30" alt="{{ $brand['name'] }}" style="display:block;width:212px;height:auto;border:0;outline:none;"></a>
                                 </td>
-                                <td align="right" style="vertical-align:middle;font-family:{{ $font }};font-size:12px;line-height:16px;font-weight:600;color:#6b6e74;white-space:nowrap;">SEO Check</td>
+                                <td align="right" style="vertical-align:middle;font-family:{{ $font }};font-size:12px;line-height:16px;font-weight:600;color:#6b6e74;white-space:nowrap;">{{ $tag ?? 'SEO Check' }}</td>
                             </tr>
                         </table>
                     </td>
