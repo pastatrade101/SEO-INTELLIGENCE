@@ -74,6 +74,8 @@ class Renewals
         $done = ['ssl' => 0, 'domain' => 0, 'errors' => 0];
         $sites = $only ? collect([$only]) : ClientSite::where('status', '!=', 'cancelled')->get();
         foreach ($sites as $site) {
+            // Sites saved before renewals existed get their plan row here.
+            self::syncPlan($site);
             $rows = $site->renewals()->whereIn('kind', Renewal::AUTO_KINDS)->get()->keyBy('kind');
             try {
                 if ($force || ! ($rows['ssl'] ?? null)?->checked_at?->gt(now()->subHours(6))) {

@@ -89,6 +89,7 @@ class RenewalsTest extends TestCase
     public function test_certificate_and_domain_dates_are_looked_up(): void
     {
         $site = $this->site('www.example.com');
+        $site->forceFill(['renews_on' => '2027-01-20'])->save();
         $this->fake($this->rdapRoutes() + [
             self::ORG."websites/{$site->engine_website_id}/monitors" => Http::response([['id' => 'mon-ssl', 'kind' => 'ssl', 'name' => 'Certificate']]),
             self::ORG.'monitors/mon-ssl/checks*' => Http::response(['items' => [[
@@ -106,6 +107,8 @@ class RenewalsTest extends TestCase
         $domain = $site->renewals()->where('kind', 'domain')->sole();
         $this->assertSame(['example.com', '2027-06-02', 'NameCheap, Inc.', null], [$domain->label, $domain->expires_on->toDateString(), $domain->provider, $domain->flags]);
         Http::assertSent(fn (Request $r) => $r->url() === 'https://rdap.example/domain/example.com');
+        // A plan date saved before renewals existed gets its row too.
+        $this->assertSame('2027-01-20', $site->renewals()->where('kind', 'plan')->sole()->expires_on->toDateString());
 
         // Within the hour nothing is looked up again.
         $this->assertSame(['ssl' => 0, 'domain' => 0, 'errors' => 0], app(Renewals::class)->refresh());
