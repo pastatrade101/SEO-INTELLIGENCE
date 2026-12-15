@@ -2,8 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\CheckLog;
 use App\Models\Scan;
 use App\Services\AppSettings;
+use App\Services\CheckAlerts;
 use App\Services\EngineException;
 use App\Services\ScanTracker;
 use App\Services\SeoEngine;
@@ -13,6 +15,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
@@ -24,6 +27,7 @@ class ScanController extends Controller
         private readonly SeoEngine $engine,
         private readonly ScanTracker $tracker,
         private readonly AppSettings $settings,
+        private readonly CheckAlerts $alerts,
     ) {}
 
     public function home(): InertiaResponse
@@ -33,6 +37,7 @@ class ScanController extends Controller
         return Inertia::render('Home', [
             'limits' => $this->settings->pageLimits(),
             'paused' => $this->settings->pauseMessage(),
+            'intents' => collect(CheckLog::INTENTS)->map(fn ($label, $key) => ['key' => $key, 'label' => $label])->values()->all(),
         ]);
     }
 
@@ -46,6 +51,10 @@ class ScanController extends Controller
             'url' => ['required', 'string', 'max:2000'],
             'max_pages' => ['nullable', 'integer', 'in:'.implode(',', $limits)],
             'render_javascript' => ['sometimes', 'boolean'],
+            'intent' => ['required', 'string', Rule::in(array_keys(CheckLog::INTENTS))],
+        ], [
+            'intent.required' => 'Choose what brings you here.',
+            'intent.in' => 'Choose what brings you here.',
         ]);
         $maxPages = (int) ($data['max_pages'] ?? $limits[0]);
         [$origin, $host] = $this->resolve($data['url']);
@@ -62,9 +71,13 @@ class ScanController extends Controller
             'max_pages' => $maxPages,
             'website_id' => $website['id'],
             'status' => 'running',
+            'intent' => $data['intent'],
         ]);
         if ($scan === null) {
             return back()->withInput()->withErrors(['url' => self::busyMessage($host)]);
+        }
+        if ($scan->wasRecentlyCreated) {
+            $this->alerts->started($scan, javascript: (bool) ($data['render_javascript'] ?? false));
         }
 
         return redirect()->route('scans.show', $scan);
@@ -140,10 +153,13 @@ class ScanController extends Controller
         $next = $this->claim(
             $request,
             $crawl,
-            $scan->only('url', 'host') + ['max_pages' => $maxPages, 'website_id' => $website['id'], 'status' => 'running']
+            $scan->only('url', 'host', 'intent') + ['max_pages' => $maxPages, 'website_id' => $website['id'], 'status' => 'running']
         );
         if ($next === null) {
             return back()->withErrors(['again' => self::busyMessage($scan->host)]);
+        }
+        if ($next->wasRecentlyCreated) {
+            $this->alerts->started($next, again: true);
         }
 
         return redirect()->route('scans.show', $next);

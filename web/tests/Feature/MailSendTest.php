@@ -384,7 +384,7 @@ class MailSendTest extends TestCase
             ->assertJsonPath('data.can_send', true)
             ->assertJsonPath('data.accounts.0.can_send', true)
             ->assertJsonPath('data.accounts.0.signature_text', "Pastory\nPastatrade101");
-        $this->getJson('/api/auth/me', $h)->assertOk()->assertJsonPath('data.permissions', ['mail.view', 'mail.send']);
+        $this->getJson('/api/auth/me', $h)->assertOk()->assertJsonPath('data.permissions', ['mail.view', 'mail.send', 'checks.view']);
 
         $up = $this->call('POST', '/api/mail/uploads?filename='.rawurlencode('plan.pdf').'&type=application%2Fpdf', [], [], [], $this->transformHeadersToServerVars($h + ['Content-Type' => 'application/octet-stream']), '%PDF plan');
         $up->assertCreated()->assertJsonPath('data.filename', 'plan.pdf')->assertJsonPath('data.size_bytes', 9);

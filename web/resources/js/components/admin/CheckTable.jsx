@@ -46,6 +46,7 @@ export default function CheckTable({ checks, compact = false }) {
                             <tr key={c.id} className="border-b border-hairline last:border-0 align-top">
                                 <td className="min-w-40 px-4 py-3">
                                     <div className="font-mono font-medium [overflow-wrap:anywhere]">{c.host}</div>
+                                    {c.intent && <div className="mt-1 text-xs text-muted-foreground">{c.intent}</div>}
                                     {c.error && <div className="mt-1 max-w-xs text-xs text-flag-high">{c.error}</div>}
                                 </td>
                                 <td className="px-3 py-3"><CheckStatus status={c.status} verdict={c.verdict} />{c.serious_issues > 0 && <div className="mt-1 text-xs text-muted-foreground">{num(c.serious_issues)} serious</div>}</td>

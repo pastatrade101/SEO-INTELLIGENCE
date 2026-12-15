@@ -74,7 +74,7 @@ class StartScanTest extends TestCase
     {
         $this->fakeEngine();
 
-        $response = $this->post('/scans', ['url' => self::HOST, 'max_pages' => 100]);
+        $response = $this->post('/scans', ['url' => self::HOST, 'max_pages' => 100, 'intent' => 'own_site']);
 
         $scan = Scan::sole();
         $this->assertSame([self::NEW_CRAWL, 100], [$scan->crawl_id, $scan->max_pages]);
@@ -87,7 +87,7 @@ class StartScanTest extends TestCase
         $theirs = $this->scan(self::RUNNING_CRAWL);
         $this->fakeEngine($theirs->crawl_id);
 
-        $this->from('/')->post('/scans', ['url' => self::HOST, 'max_pages' => 100])
+        $this->from('/')->post('/scans', ['url' => self::HOST, 'max_pages' => 100, 'intent' => 'own_site'])
             ->assertRedirect('/')
             ->assertSessionHasErrors(['url' => self::BUSY]);
         $this->assertDatabaseCount('scans', 1);
@@ -99,7 +99,7 @@ class StartScanTest extends TestCase
         $this->fakeEngine($mine->crawl_id);
 
         $this->withSession(['started_scans' => [$mine->id]])
-            ->post('/scans', ['url' => self::HOST, 'max_pages' => 100])
+            ->post('/scans', ['url' => self::HOST, 'max_pages' => 100, 'intent' => 'own_site'])
             ->assertRedirect(route('scans.show', $mine));
     }
 

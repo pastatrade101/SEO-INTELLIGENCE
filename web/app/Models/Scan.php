@@ -22,6 +22,7 @@ use Illuminate\Support\Carbon;
  * @property int|null $pages_checked
  * @property int|null $serious_issues
  * @property string|null $error
+ * @property string|null $intent
  * @property Carbon|null $finished_at
  */
 class Scan extends Model
@@ -30,7 +31,7 @@ class Scan extends Model
 
     protected $fillable = [
         'url', 'host', 'max_pages', 'website_id', 'crawl_id', 'status',
-        'verdict', 'pages_checked', 'serious_issues', 'error', 'finished_at',
+        'verdict', 'pages_checked', 'serious_issues', 'error', 'finished_at', 'intent',
     ];
 
     protected function casts(): array
@@ -50,6 +51,10 @@ class Scan extends Model
         static::updated(function (Scan $scan) {
             if ($scan->wasChanged('status') && $scan->status === 'failed') {
                 DailyCheckCount::bump('failed');
+            }
+            // The check log keeps how it ended after the check is deleted.
+            if ($scan->wasChanged(['status', 'verdict', 'pages_checked', 'serious_issues', 'finished_at'])) {
+                CheckLog::query()->where('scan_id', $scan->id)->update($scan->only('status', 'verdict', 'pages_checked', 'serious_issues', 'finished_at'));
             }
         });
     }

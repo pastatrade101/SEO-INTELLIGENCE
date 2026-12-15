@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\CheckApiController;
 use App\Http\Controllers\Api\MailApiController;
 use App\Http\Controllers\Api\SiteAppController;
 use App\Http\Middleware\AppTokenAuth;
@@ -9,7 +10,8 @@ use Illuminate\Support\Facades\Route;
  * The Makutano Sites phone app (https://seo.pastatrade101.com/api/...). The
  * engine keeps /api/v1/*; the web container's Caddy sends every other /api
  * path here. Bearer tokens only, no cookies; answers in the app's envelope
- * (App\Http\Api\Envelope). Mail only: see docs/mail-module.md.
+ * (App\Http\Api\Envelope). Mail (docs/mail-module.md) and the public
+ * page's checks (docs/check-alerts.md).
  */
 Route::get('/health', [SiteAppController::class, 'health'])->middleware('throttle:60,1');
 Route::get('/branding', [SiteAppController::class, 'branding'])->middleware('throttle:60,1');
@@ -20,6 +22,9 @@ Route::middleware([AppTokenAuth::class, 'throttle:120,1'])->group(function () {
     Route::get('/auth/me', [SiteAppController::class, 'me']);
     Route::post('/auth/logout', [SiteAppController::class, 'logout']);
     Route::post('/devices', [SiteAppController::class, 'registerDevice'])->middleware('throttle:20,1');
+
+    Route::get('/checks', [CheckApiController::class, 'index']);
+    Route::get('/checks/{check}', [CheckApiController::class, 'show']);
 
     Route::prefix('mail')->group(function () {
         Route::get('/overview', [MailApiController::class, 'overview']);

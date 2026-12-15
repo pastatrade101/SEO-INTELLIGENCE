@@ -15,7 +15,7 @@ export function ResultTag({ status, verdict }) {
     return <Badge variant={v}>{verdict ?? 'Done'}</Badge>;
 }
 
-export default function Home({ limits, paused = null }) {
+export default function Home({ limits, intents = [], paused = null }) {
     const { app, flash } = usePage().props;
     const keep = app.keep_hours > 0 ? `${app.keep_hours} hours` : null;
     // Kept in this browser only; the server stores no list of checks.
@@ -26,15 +26,24 @@ export default function Home({ limits, paused = null }) {
         setRecent(loadRecent(app.keep_hours));
     }, [flash?.expired]);
     const clear = () => { forgetChecks(); setRecent([]); };
-    const form = useForm({ url: '', max_pages: limits[0], render_javascript: false });
-    const submit = (e) => { e.preventDefault(); form.post(app.start); };
+    const form = useForm({ url: '', max_pages: limits[0], render_javascript: false, intent: '' });
+    const submit = (e) => {
+        e.preventDefault();
+        // Asked before the check starts, so the answer is never lost to a busy engine.
+        if (intents.length > 0 && !form.data.intent) {
+            form.setError('intent', 'Choose what brings you here.');
+            document.querySelector('input[name="intent"]')?.focus();
+            return;
+        }
+        form.post(app.start);
+    };
 
     return (
         <Layout title="Check a website" home>
             <div className="home-dashboard">
                 <section className="home-welcome">
                     {paused && <div role="status" className="report-notice home-expired">{paused}</div>}
-                    {flash?.expired && <div role="status" className="report-notice home-expired">That report has been deleted. We delete every check {keep ?? 'a while'} after it finishes and keep nothing. Start a new check for fresh results.</div>}
+                    {flash?.expired && <div role="status" className="report-notice home-expired">That report has been deleted. We delete every report {keep ?? 'a while'} after the check finishes. Start a new check for fresh results.</div>}
                     <span className="home-eyebrow"><span /> Your website, made clearer</span>
                     <h1>Make your website easier to find.</h1>
                     <p>Discover technical issues and get a clear plan for what to fix first.</p>
@@ -45,6 +54,22 @@ export default function Home({ limits, paused = null }) {
                             <button type="submit" disabled={form.processing || paused !== null}>{form.processing ? <><Loader2 className="animate-spin" size={18} /> Looking up…</> : <>Start check <ArrowRight size={18} /></>}</button>
                         </div>
                         {form.errors.url && <p id="url-error" role="alert" className="scan-error">{form.errors.url}</p>}
+                        {intents.length > 0 && (
+                            <fieldset className="intent-group" aria-describedby={form.errors.intent ? 'intent-error' : 'intent-note'}>
+                                <legend>What brings you here?</legend>
+                                <div className="intent-options">
+                                    {intents.map((i) => (
+                                        <label key={i.key} className="intent-option">
+                                            <input type="radio" name="intent" value={i.key} checked={form.data.intent === i.key} onChange={() => { form.setData('intent', i.key); form.clearErrors('intent'); }} />
+                                            <span>{form.data.intent === i.key && <Check aria-hidden size={14} />}{i.label}</span>
+                                        </label>
+                                    ))}
+                                </div>
+                                {form.errors.intent
+                                    ? <p id="intent-error" role="alert" className="scan-error">{form.errors.intent}</p>
+                                    : <p id="intent-note" className="intent-note">We keep the site address and this answer. The report itself is still deleted{keep ? ` after ${keep}` : ''}.</p>}
+                            </fieldset>
+                        )}
                         <label className="render-option" htmlFor="render_javascript"><input id="render_javascript" type="checkbox" checked={form.data.render_javascript} onChange={(e) => form.setData('render_javascript', e.target.checked)} /> Compare JavaScript on up to 20 pages (slower)</label>
                         <div className="scan-form-bottom"><div className="scan-promises"><span><Check size={15} /> Checks public pages gently</span>{keep && <span><Check size={15} /> Report deleted after {keep}</span>}</div><label htmlFor="max_pages">Page limit <select id="max_pages" value={form.data.max_pages} onChange={(e) => form.setData('max_pages', Number(e.target.value))}>{limits.map((n) => <option key={n} value={n}>{num(n)} pages</option>)}</select></label></div>
                     </form>

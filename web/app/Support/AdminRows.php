@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Models\CheckLog;
 use App\Models\QuoteRequest;
 use App\Models\Scan;
 use Illuminate\Support\Collection;
@@ -27,6 +28,7 @@ class AdminRows
             'id' => $scan->id,
             'host' => $scan->host,
             'url' => $scan->url,
+            'intent' => CheckLog::intentLabel($scan->intent),
             'status' => $scan->status,
             'verdict' => $scan->verdict,
             'error' => $scan->error,

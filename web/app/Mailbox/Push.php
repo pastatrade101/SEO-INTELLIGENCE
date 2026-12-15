@@ -2,6 +2,7 @@
 
 namespace App\Mailbox;
 
+use App\Models\CheckLog;
 use App\Models\MailAccount;
 use App\Models\MailMessage;
 use App\Models\User;
@@ -12,14 +13,23 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * "New email" on the Makutano Sites phone app, sent through Makutano
- * Connect (which holds the phones' Firebase tokens). Sender and subject only,
- * never the text. Best effort: a failed push is logged, the mail is already
- * stored.
+ * Alerts on the Makutano Sites phone app, sent through Makutano Connect
+ * (which holds the phones' Firebase tokens): "new email" (sender and subject
+ * only, never the text) and "new SEO check" (site address and what brings the
+ * visitor). Best effort: a failed push is logged, the mail or check is
+ * already stored.
  */
 final class Push
 {
     public const TOPICS = ['mail'];
+
+    /** The topics a phone signs up for: mail, and the one check alerts use. */
+    public static function topics(): array
+    {
+        $check = (string) config('seo.check_alerts.topic', '');
+
+        return array_values(array_unique(array_filter([...self::TOPICS, config('seo.check_alerts.on') ? $check : ''])));
+    }
 
     private const MAX_SINGLE = 5;
 
@@ -42,10 +52,10 @@ final class Push
             'platform' => $platform,
             'deviceName' => $deviceName,
             'siteUserId' => (string) $user->id,
-            'topics' => self::TOPICS,
+            'topics' => self::topics(),
         ]);
 
-        return array_values(array_filter((array) ($data['topics'] ?? self::TOPICS), 'is_string'));
+        return array_values(array_filter((array) ($data['topics'] ?? self::topics()), 'is_string'));
     }
 
     /** Forgets a phone (sign-out). Never fails the caller. */
@@ -94,6 +104,34 @@ final class Push
             }
         } catch (Throwable $e) {
             Log::warning('mail: the new-mail push failed', ['account' => $account->id, 'error' => mb_substr($e->getMessage(), 0, 200)]);
+        }
+    }
+
+    /** "New check: example.com" with what brings the visitor, to the admins' phones. */
+    public function newCheck(CheckLog $log): void
+    {
+        if (! $this->configured() || ! config('seo.check_alerts.on')) {
+            return;
+        }
+        $people = User::where('is_admin', true)->pluck('id')->map(fn ($id) => (string) $id)->all();
+        if ($people === []) {
+            return;
+        }
+        $why = CheckLog::intentLabel($log->intent) ?? ($log->again ? 'Checked again' : 'No reason given');
+        if ($log->again && $log->intent !== null) {
+            $why = 'Again · '.$why;
+        }
+        try {
+            $this->call('POST', '/site-app/push', [
+                'topic' => (string) config('seo.check_alerts.topic'),
+                'title' => mb_substr('New check: '.$log->host, 0, 65),
+                'body' => mb_substr($why.' · '.$log->url, 0, 180),
+                'target' => ['type' => (string) config('seo.check_alerts.target'), 'id' => (string) $log->id],
+                'tag' => 'seo-check-'.$log->id,
+                'siteUserIds' => $people,
+            ], 'seo-portal-push-check-'.$log->id);
+        } catch (Throwable $e) {
+            Log::warning('checks: the new-check push failed', ['check' => $log->id, 'error' => mb_substr($e->getMessage(), 0, 200)]);
         }
     }
 

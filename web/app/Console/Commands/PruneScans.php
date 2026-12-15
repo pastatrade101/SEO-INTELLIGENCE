@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\CheckLog;
 use App\Models\Scan;
 use App\Services\AppSettings;
 use App\Services\EngineException;
@@ -11,11 +12,12 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The app is public and keeps nothing for long: a check, its report and
+ * The app is public and keeps reports briefly: a check, its report and
  * everything the engine stored for the site are deleted the keep time after
- * the check finished (the admin setting, else seo.keep_hours). Runs every
- * hour in the web container (see deployment/docker/web-entrypoint.sh).
- * Prints counts only, never addresses.
+ * the check finished (the admin setting, else seo.keep_hours). The check log
+ * (address, the visitor's answer, how it ended) goes after
+ * seo.check_log_months. Runs every hour in the web container (see
+ * deployment/docker/web-entrypoint.sh). Prints counts only, never addresses.
  */
 class PruneScans extends Command
 {
@@ -25,6 +27,12 @@ class PruneScans extends Command
 
     public function handle(SeoEngine $engine, AppSettings $settings): int
     {
+        $months = (int) config('seo.check_log_months');
+        if ($months > 0) {
+            $old = CheckLog::query()->where('created_at', '<', now()->subMonths($months))->delete();
+            $this->info("Removed $old check log entries older than $months months.");
+        }
+
         $hours = $settings->keepHours();
         if ($hours <= 0) {
             $this->info('Deletion is off (the keep time is 0 hours).');

@@ -24,14 +24,14 @@ class ExampleTest extends TestCase
 
     public function test_an_address_without_a_domain_is_refused_before_anything_is_fetched(): void
     {
-        $this->from('/')->post('/scans', ['url' => 'not a website'])
+        $this->from('/')->post('/scans', ['url' => 'not a website', 'intent' => 'own_site'])
             ->assertRedirect('/')
             ->assertSessionHasErrors('url');
     }
 
     public function test_private_network_addresses_are_refused(): void
     {
-        $this->from('/')->post('/scans', ['url' => 'http://127.0.0.1.nip.io'])
+        $this->from('/')->post('/scans', ['url' => 'http://127.0.0.1.nip.io', 'intent' => 'own_site'])
             ->assertSessionHasErrors('url');
     }
 

@@ -87,10 +87,10 @@ class SiteAppApiTest extends TestCase
         $token = $res->json('data.token');
         $this->assertStringStartsWith('pt_', $token);
         $this->assertSame('owner', $res->json('data.user.role'));
-        $this->assertSame(['mail.view', 'mail.send'], $res->json('data.user.permissions'));
+        $this->assertSame(['mail.view', 'mail.send', 'checks.view'], $res->json('data.user.permissions'));
         $this->assertSame(hash('sha256', $token), AppToken::sole()->token_hash, 'only a hash is stored');
 
-        $this->withToken($token)->getJson('/api/auth/me')->assertOk()->assertJsonPath('data.email', 'owner@example.test')->assertJsonPath('data.permissions', ['mail.view', 'mail.send']);
+        $this->withToken($token)->getJson('/api/auth/me')->assertOk()->assertJsonPath('data.email', 'owner@example.test')->assertJsonPath('data.permissions', ['mail.view', 'mail.send', 'checks.view']);
         $this->withToken($token)->postJson('/api/auth/logout')->assertOk();
         $this->withToken($token)->getJson('/api/auth/me')->assertStatus(401)->assertJsonPath('errors.0.code', 'unauthenticated');
     }
@@ -176,9 +176,9 @@ class SiteAppApiTest extends TestCase
         config(['mailbox.connect.key' => 'connect-key']);
         Http::fake(['connect.test/api/v1/site-app/devices' => Http::response(['success' => true, 'data' => ['id' => 'd1']])]);
         $this->withToken($token)->postJson('/api/devices', ['token' => 'fcm-token', 'platform' => 'android', 'device_name' => 'Pixel'])
-            ->assertOk()->assertJsonPath('data.topics', ['mail']);
+            ->assertOk()->assertJsonPath('data.topics', ['mail', 'enquiries']);
         $sent = collect(Http::recorded())->map(fn ($r) => $r[0])->first(fn (Request $r) => str_contains($r->url(), '/site-app/devices'));
-        $this->assertSame(['mail'], $sent['topics']);
+        $this->assertSame(['mail', 'enquiries'], $sent['topics'], 'mail, and the topic new checks go out on');
         $this->assertSame('Bearer connect-key', $sent->header('Authorization')[0]);
         $this->deleteJson('/api/devices', ['token' => 'fcm-token'])->assertOk();
     }

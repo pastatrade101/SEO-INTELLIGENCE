@@ -225,7 +225,7 @@ class PruneScansTest extends TestCase
             };
         });
 
-        $this->post(route('scans.start'), ['url' => 'https://example.com'])
+        $this->post(route('scans.start'), ['url' => 'https://example.com', 'intent' => 'own_site'])
             ->assertRedirect()
             ->assertSessionHasNoErrors();
         $scan = Scan::sole();

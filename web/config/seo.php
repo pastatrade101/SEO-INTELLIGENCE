@@ -31,6 +31,21 @@ return [
     // `php artisan seo:prune` (hourly in the web container). 0 keeps them.
     'keep_hours' => (int) env('SEO_KEEP_HOURS', 24),
 
+    // The check log: for each check, the site address, what the visitor said
+    // brings them and how it ended; never the report. It outlives the check
+    // for the owner's phone app, and seo:prune deletes entries older than this.
+    'check_log_months' => (int) env('SEO_CHECK_LOG_MONTHS', 12),
+
+    // "New check" on the owner's phone (Makutano Sites, through Makutano
+    // Connect). Connect knows the topics enquiries/quotes/chats/mail and the
+    // targets lead/quote/chat/mail_thread/mail_inbox; a check goes out as an
+    // enquiry until Connect and the app learn a topic of its own.
+    'check_alerts' => [
+        'on' => (bool) env('SEO_CHECK_ALERTS', true),
+        'topic' => env('SEO_CHECK_ALERT_TOPIC', 'enquiries'),
+        'target' => env('SEO_CHECK_ALERT_TARGET', 'lead'),
+    ],
+
     // The PDF download: times are printed in this time zone (an IANA name
     // such as Africa/Dar_es_Salaam), and the header and footer carry this
     // name, link and accent colour.

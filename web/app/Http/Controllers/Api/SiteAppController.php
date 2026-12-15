@@ -106,7 +106,7 @@ class SiteAppController extends Controller
         return Envelope::ok(null, 'Removed');
     }
 
-    /** The signed-in person as the app reads it: mail only. */
+    /** The signed-in person as the app reads it: mail and the public page's checks. */
     private static function user(User $user, ?AppToken $token): array
     {
         return [
@@ -116,7 +116,7 @@ class SiteAppController extends Controller
             'name' => $user->name ?: $user->email,
             'role' => 'owner',
             'role_name' => 'Owner',
-            'permissions' => ['mail.view', 'mail.send'],
+            'permissions' => ['mail.view', 'mail.send', 'checks.view'],
             'exp' => $token?->expires_at?->getTimestamp(),
         ];
     }
