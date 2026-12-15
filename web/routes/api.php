@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\CheckApiController;
 use App\Http\Controllers\Api\MailApiController;
+use App\Http\Controllers\Api\ReviewApiController;
 use App\Http\Controllers\Api\SiteAppController;
 use App\Http\Middleware\AppTokenAuth;
 use Illuminate\Support\Facades\Route;
@@ -10,13 +11,18 @@ use Illuminate\Support\Facades\Route;
  * The Makutano Sites phone app (https://seo.pastatrade101.com/api/...). The
  * engine keeps /api/v1/*; the web container's Caddy sends every other /api
  * path here. Bearer tokens only, no cookies; answers in the app's envelope
- * (App\Http\Api\Envelope). Mail (docs/mail-module.md) and the public
- * page's checks (docs/check-alerts.md).
+ * (App\Http\Api\Envelope). Mail (docs/mail-module.md), the public
+ * page's checks (docs/check-alerts.md) and, public, client reviews (docs/reviews.md).
  */
 Route::get('/health', [SiteAppController::class, 'health'])->middleware('throttle:60,1');
 Route::get('/branding', [SiteAppController::class, 'branding'])->middleware('throttle:60,1');
 Route::post('/auth/login', [SiteAppController::class, 'login'])->middleware('throttle:10,1');
 Route::delete('/devices', [SiteAppController::class, 'removeDevice'])->middleware('throttle:20,1');
+
+// Client reviews for pastatrade101.com (docs/reviews.md): public, no sign-in.
+Route::get('/reviews', [ReviewApiController::class, 'index'])->middleware('throttle:120,1');
+Route::get('/reviews/invite/{code}', [ReviewApiController::class, 'invite'])->middleware('throttle:30,1');
+Route::post('/reviews/invite/{code}', [ReviewApiController::class, 'submit'])->middleware('throttle:10,1');
 
 Route::middleware([AppTokenAuth::class, 'throttle:120,1'])->group(function () {
     Route::get('/auth/me', [SiteAppController::class, 'me']);

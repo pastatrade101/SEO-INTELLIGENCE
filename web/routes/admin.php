@@ -12,6 +12,7 @@ use App\Http\Controllers\Admin\PlanController;
 use App\Http\Controllers\Admin\QuoteRequestController;
 use App\Http\Controllers\Admin\RenewalController;
 use App\Http\Controllers\Admin\ReportController;
+use App\Http\Controllers\Admin\ReviewController;
 use App\Http\Controllers\Admin\SessionController;
 use App\Http\Controllers\Admin\SettingsController;
 use App\Http\Controllers\Admin\SiteController;
@@ -41,6 +42,12 @@ Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(func
         Route::delete('/checks/{scan}', [CheckController::class, 'destroy'])->name('checks.destroy');
 
         Route::get('/quotes', [QuoteRequestController::class, 'index'])->name('quotes.index');
+
+        // Client reviews for pastatrade101.com (docs/reviews.md).
+        Route::get('/reviews', [ReviewController::class, 'index'])->name('reviews.index');
+        Route::post('/reviews', [ReviewController::class, 'store'])->name('reviews.store');
+        Route::patch('/reviews/{review}', [ReviewController::class, 'update'])->name('reviews.update');
+        Route::delete('/reviews/{review}', [ReviewController::class, 'destroy'])->name('reviews.destroy');
 
         // Mail (docs/mail-module.md): the inbox, then the mailboxes' settings.
         Route::get('/mail', [MailController::class, 'index'])->name('mail.index');

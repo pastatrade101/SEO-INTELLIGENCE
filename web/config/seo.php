@@ -85,6 +85,16 @@ return [
         'reply_time' => env('SEO_QUOTE_REPLY_TIME', ''),
     ],
 
+    // Client reviews for pastatrade101.com (/admin/reviews, docs/reviews.md):
+    // each client gets their own link; a review shows on the portfolio's home
+    // page once the admin publishes it. The link opens the portfolio's review
+    // page, which the shared Caddy serves for /review/<code>.
+    'reviews' => [
+        'link_base' => env('SEO_REVIEW_LINK_BASE', 'https://pastatrade101.com/review/'),
+        // Reviews the portfolio's home page gets, newest first.
+        'public_limit' => 24,
+    ],
+
     // Client Site Monitor (/admin/sites). Client sites live in their own
     // engine organization, so the public check and seo:prune never touch
     // them. Alerts go to the admin only, by e-mail through the engine's SMTP

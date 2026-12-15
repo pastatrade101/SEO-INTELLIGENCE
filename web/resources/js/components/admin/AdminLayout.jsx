@@ -1,5 +1,5 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { Activity, BadgeDollarSign, Building2, CalendarClock, ExternalLink, FileText, Inbox, LayoutDashboard, ListChecks, LogOut, Mail, Server, Settings, Siren } from 'lucide-react';
+import { Activity, BadgeDollarSign, Building2, CalendarClock, ExternalLink, FileText, Inbox, LayoutDashboard, ListChecks, LogOut, Mail, Server, Settings, Siren, Star } from 'lucide-react';
 import Layout from '@/components/Layout';
 
 // The private admin area: the app's own shell with an admin menu: the
@@ -14,6 +14,9 @@ const MAIL = [
     { key: 'mail', label: 'Inbox', icon: Mail, badge: 'mail_unread' },
     { key: 'mailboxes', label: 'Mailboxes', icon: Server },
 ];
+const PORTFOLIO = [
+    { key: 'reviews', label: 'Reviews', icon: Star, badge: 'reviews_waiting', badgeWord: 'waiting' },
+];
 const MONITOR = [
     { key: 'sites', label: 'Status board', icon: Activity },
     { key: 'incidents', label: 'Incidents', icon: Siren },
@@ -26,12 +29,12 @@ const MONITOR = [
 export default function AdminLayout({ title, active, actions, children }) {
     const { admin, app, flash, errors } = usePage().props;
     const nav = ({ close, tip }) => {
-        const link = ({ key, label, icon: Icon, badge }) => {
+        const link = ({ key, label, icon: Icon, badge, badgeWord = 'unread' }) => {
             const count = badge ? admin[badge] : 0;
             return (
-                <Link key={key} href={admin[key]} className={`sidebar-item ${active === key ? 'is-active' : ''}`} aria-current={active === key ? 'page' : undefined} onClick={close} title={tip(count ? `${label} (${count} unread)` : label)}>
+                <Link key={key} href={admin[key]} className={`sidebar-item ${active === key ? 'is-active' : ''}`} aria-current={active === key ? 'page' : undefined} onClick={close} title={tip(count ? `${label} (${count} ${badgeWord})` : label)}>
                     <Icon size={18} /><span className="flex-1">{label}</span>
-                    {count > 0 && <span className="ml-auto rounded-full bg-primary px-1.5 py-0.5 text-[11px] leading-none font-semibold text-primary-foreground tabular-nums" aria-label={`${count} unread`}>{count > 99 ? '99+' : count}</span>}
+                    {count > 0 && <span className="ml-auto rounded-full bg-primary px-1.5 py-0.5 text-[11px] leading-none font-semibold text-primary-foreground tabular-nums" aria-label={`${count} ${badgeWord}`}>{count > 99 ? '99+' : count}</span>}
                 </Link>
             );
         };
@@ -41,6 +44,8 @@ export default function AdminLayout({ title, active, actions, children }) {
             {MAIL.map(link)}
             <p className="sidebar-label">Client sites</p>
             {MONITOR.map(link)}
+            <p className="sidebar-label">Portfolio</p>
+            {PORTFOLIO.map(link)}
             <p className="sidebar-label">Public check</p>
             {ITEMS.map(link)}
             <p className="sidebar-label">Site</p>

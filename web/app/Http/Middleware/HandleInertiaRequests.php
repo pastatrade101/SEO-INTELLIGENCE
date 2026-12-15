@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use App\Mailbox\Reader;
+use App\Models\Review;
 use App\Services\AppSettings;
 use App\Services\QuoteMailer;
 use Illuminate\Http\Request;
@@ -38,6 +39,9 @@ class HandleInertiaRequests extends Middleware
                 'dashboard' => route('admin.dashboard'),
                 'checks' => route('admin.checks.index'),
                 'quotes' => route('admin.quotes.index'),
+                'reviews' => route('admin.reviews.index'),
+                // Reviews waiting to be published, for the menu badge.
+                'reviews_waiting' => Review::query()->where('status', 'submitted')->count(),
                 'settings' => route('admin.settings.edit'),
                 'sites' => route('admin.sites.index'),
                 'clients' => route('admin.clients.index'),
