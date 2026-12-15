@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts the SEO Check web app: storage folders, the database migrations (PostgreSQL on the
 # server's Supabase, or a SQLite file), Laravel's caches (config, routes, views), the hourly
-# cleanup, then FrankenPHP. Runs as www-data.
+# cleanup, the mail module's one-minute loop, then FrankenPHP. Runs as www-data.
 set -e
 cd /app
 
@@ -23,6 +23,16 @@ php artisan optimize
     php artisan seo:prune --no-interaction || true
     php artisan monitor:run --no-interaction || true
     sleep 3600
+  done
+) &
+
+# Every minute: the mail module reads the mailboxes whose turn it is and writes back changes made
+# in the portal (docs/mail-module.md). MAILBOX_SYNC=off makes it a no-op.
+(
+  sleep 20
+  while :; do
+    php artisan mail:sync --no-interaction || true
+    sleep 60
   done
 ) &
 

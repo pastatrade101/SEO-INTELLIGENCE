@@ -14,9 +14,11 @@
 :8080 {
 	encode zstd gzip
 
-	# The engine's own API (Google sign-in callback, agents, health) on the same public address.
-	# The engine itself stays on the compose network and is never published.
-	@engine path /api/* /health/*
+	# The engine's own API (/api/v1: Google sign-in callback, agents) and health on the same public
+	# address. The engine itself stays on the compose network and is never published. Every other
+	# /api path (/api/health, /api/auth/*, /api/mail/*, …: the Makutano Sites phone app) is the
+	# web app's own.
+	@engine path /api/v1/* /health/*
 	handle @engine {
 		reverse_proxy {$SEO_ENGINE_UPSTREAM:api:8080} {
 			# The engine reads the last X-Forwarded-For entry: send only the visitor's address.

@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Mailbox\Reader;
 use App\Services\AppSettings;
 use App\Services\QuoteMailer;
 use Illuminate\Http\Request;
@@ -44,6 +45,10 @@ class HandleInertiaRequests extends Middleware
                 'plans' => route('admin.plans.index'),
                 'renewals' => route('admin.renewals.index'),
                 'reports' => route('admin.reports.index'),
+                'mail' => route('admin.mail.index'),
+                'mailboxes' => route('admin.mail.accounts.index'),
+                // Unread conversations in the inboxes, for the menu badge.
+                'mail_unread' => Reader::unreadCount(),
                 'logout' => route('admin.logout'),
             ] : null,
             'contact' => self::contact(),

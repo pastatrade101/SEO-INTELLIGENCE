@@ -1,5 +1,5 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { Activity, BadgeDollarSign, Building2, CalendarClock, ExternalLink, FileText, Inbox, LayoutDashboard, ListChecks, LogOut, Settings, Siren } from 'lucide-react';
+import { Activity, BadgeDollarSign, Building2, CalendarClock, ExternalLink, FileText, Inbox, LayoutDashboard, ListChecks, LogOut, Mail, Server, Settings, Siren } from 'lucide-react';
 import Layout from '@/components/Layout';
 
 // The private admin area: the app's own shell with an admin menu: the
@@ -9,6 +9,10 @@ const ITEMS = [
     { key: 'checks', label: 'Checks', icon: ListChecks },
     { key: 'quotes', label: 'Quote requests', icon: Inbox },
     { key: 'settings', label: 'Settings', icon: Settings },
+];
+const MAIL = [
+    { key: 'mail', label: 'Inbox', icon: Mail, badge: 'mail_unread' },
+    { key: 'mailboxes', label: 'Mailboxes', icon: Server },
 ];
 const MONITOR = [
     { key: 'sites', label: 'Status board', icon: Activity },
@@ -22,13 +26,19 @@ const MONITOR = [
 export default function AdminLayout({ title, active, actions, children }) {
     const { admin, app, flash, errors } = usePage().props;
     const nav = ({ close, tip }) => {
-        const link = ({ key, label, icon: Icon }) => (
-            <Link key={key} href={admin[key]} className={`sidebar-item ${active === key ? 'is-active' : ''}`} aria-current={active === key ? 'page' : undefined} onClick={close} title={tip(label)}>
-                <Icon size={18} /><span>{label}</span>
-            </Link>
-        );
+        const link = ({ key, label, icon: Icon, badge }) => {
+            const count = badge ? admin[badge] : 0;
+            return (
+                <Link key={key} href={admin[key]} className={`sidebar-item ${active === key ? 'is-active' : ''}`} aria-current={active === key ? 'page' : undefined} onClick={close} title={tip(count ? `${label} (${count} unread)` : label)}>
+                    <Icon size={18} /><span className="flex-1">{label}</span>
+                    {count > 0 && <span className="ml-auto rounded-full bg-primary px-1.5 py-0.5 text-[11px] leading-none font-semibold text-primary-foreground tabular-nums" aria-label={`${count} unread`}>{count > 99 ? '99+' : count}</span>}
+                </Link>
+            );
+        };
         return (
         <>
+            <p className="sidebar-label">Mail</p>
+            {MAIL.map(link)}
             <p className="sidebar-label">Client sites</p>
             {MONITOR.map(link)}
             <p className="sidebar-label">Public check</p>
@@ -47,7 +57,7 @@ export default function AdminLayout({ title, active, actions, children }) {
         <Layout title={title} nav={nav} brandHref={admin.dashboard} brandNote="Admin" actions={actions}>
             <Head><meta name="robots" content="noindex, nofollow" /></Head>
             {flash?.notice && <div role="status" className="report-notice border-primary/30 bg-accent text-accent-foreground">{flash.notice}</div>}
-            {(errors?.check || errors?.site || errors?.renewal || errors?.report) && <div role="alert" className="report-notice border-flag-high/30 bg-flag-high-bg text-flag-high">{errors.check || errors.site || errors.renewal || errors.report}</div>}
+            {(errors?.check || errors?.site || errors?.renewal || errors?.report || errors?.mail) && <div role="alert" className="report-notice border-flag-high/30 bg-flag-high-bg text-flag-high">{errors.check || errors.site || errors.renewal || errors.report || errors.mail}</div>}
             {children}
         </Layout>
     );

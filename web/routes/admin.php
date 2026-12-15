@@ -5,6 +5,8 @@ use App\Http\Controllers\Admin\ClientController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\FormMonitorController;
 use App\Http\Controllers\Admin\IncidentController;
+use App\Http\Controllers\Admin\MailAccountController;
+use App\Http\Controllers\Admin\MailController;
 use App\Http\Controllers\Admin\PlanController;
 use App\Http\Controllers\Admin\QuoteRequestController;
 use App\Http\Controllers\Admin\RenewalController;
@@ -38,6 +40,21 @@ Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(func
         Route::delete('/checks/{scan}', [CheckController::class, 'destroy'])->name('checks.destroy');
 
         Route::get('/quotes', [QuoteRequestController::class, 'index'])->name('quotes.index');
+
+        // Mail (docs/mail-module.md): the inbox, then the mailboxes' settings.
+        Route::get('/mail', [MailController::class, 'index'])->name('mail.index');
+        Route::post('/mail/actions', [MailController::class, 'action'])->middleware('throttle:60,1')->name('mail.actions');
+        Route::post('/mail/sync', [MailController::class, 'sync'])->middleware('throttle:20,10')->name('mail.sync');
+        Route::patch('/mail/threads/{thread}', [MailController::class, 'update'])->name('mail.threads.update');
+        Route::get('/mail/attachments/{attachment}', [MailController::class, 'attachment'])->middleware('throttle:60,1')->name('mail.attachments.show');
+        Route::get('/mail/accounts', [MailAccountController::class, 'index'])->name('mail.accounts.index');
+        Route::post('/mail/accounts', [MailAccountController::class, 'store'])->middleware('throttle:10,1')->name('mail.accounts.store');
+        Route::post('/mail/accounts/test', [MailAccountController::class, 'test'])->middleware('throttle:10,1')->name('mail.accounts.test');
+        Route::put('/mail/accounts/{account}', [MailAccountController::class, 'update'])->middleware('throttle:10,1')->name('mail.accounts.update');
+        Route::post('/mail/accounts/{account}/sync', [MailAccountController::class, 'sync'])->middleware('throttle:20,10')->name('mail.accounts.sync');
+        Route::post('/mail/accounts/{account}/pause', [MailAccountController::class, 'pause'])->name('mail.accounts.pause');
+        Route::post('/mail/accounts/{account}/default', [MailAccountController::class, 'makeDefault'])->name('mail.accounts.default');
+        Route::delete('/mail/accounts/{account}', [MailAccountController::class, 'destroy'])->name('mail.accounts.destroy');
 
         Route::get('/settings', [SettingsController::class, 'edit'])->name('settings.edit');
         Route::put('/settings', [SettingsController::class, 'update'])->name('settings.update');

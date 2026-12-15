@@ -1,0 +1,37 @@
+<?php
+
+use App\Http\Controllers\Api\MailApiController;
+use App\Http\Controllers\Api\SiteAppController;
+use App\Http\Middleware\AppTokenAuth;
+use Illuminate\Support\Facades\Route;
+
+/*
+ * The Makutano Sites phone app (https://seo.pastatrade101.com/api/...). The
+ * engine keeps /api/v1/*; the web container's Caddy sends every other /api
+ * path here. Bearer tokens only, no cookies; answers in the app's envelope
+ * (App\Http\Api\Envelope). Mail only: see docs/mail-module.md.
+ */
+Route::get('/health', [SiteAppController::class, 'health'])->middleware('throttle:60,1');
+Route::get('/branding', [SiteAppController::class, 'branding'])->middleware('throttle:60,1');
+Route::post('/auth/login', [SiteAppController::class, 'login'])->middleware('throttle:10,1');
+Route::delete('/devices', [SiteAppController::class, 'removeDevice'])->middleware('throttle:20,1');
+
+Route::middleware([AppTokenAuth::class, 'throttle:120,1'])->group(function () {
+    Route::get('/auth/me', [SiteAppController::class, 'me']);
+    Route::post('/auth/logout', [SiteAppController::class, 'logout']);
+    Route::post('/devices', [SiteAppController::class, 'registerDevice'])->middleware('throttle:20,1');
+
+    Route::prefix('mail')->group(function () {
+        Route::get('/overview', [MailApiController::class, 'overview']);
+        Route::post('/accounts/{account}/sync', [MailApiController::class, 'sync'])->middleware('throttle:20,10');
+        Route::get('/threads', [MailApiController::class, 'threads']);
+        Route::get('/threads/{thread}', [MailApiController::class, 'thread']);
+        Route::patch('/threads/{thread}', [MailApiController::class, 'updateThread']);
+        Route::post('/actions', [MailApiController::class, 'actions'])->middleware('throttle:60,1');
+        Route::get('/attachments/{attachment}', [MailApiController::class, 'attachment'])->middleware('throttle:60,1');
+        Route::get('/contacts', [MailApiController::class, 'contacts']);
+        Route::get('/outbox', [MailApiController::class, 'outbox']);
+        Route::get('/assignees', [MailApiController::class, 'assignees']);
+        Route::get('/templates', [MailApiController::class, 'templates']);
+    });
+});

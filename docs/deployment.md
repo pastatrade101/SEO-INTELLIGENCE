@@ -22,8 +22,9 @@ Latest release hand-over (what changed, steps, checks, rollback): [deploy-2026-1
 
 ## The SEO Check web app (`seo-web`)
 The compose file also builds and runs the Laravel app in `web/` (`deployment/docker/web.Dockerfile`: FrankenPHP,
-PHP 8.4, as www-data on port 8080). It serves the public host and forwards `/api/*` and `/health/*` to the engine,
-so the engine itself is never published.
+PHP 8.4, as www-data on port 8080). It serves the public host and forwards `/api/v1/*` and `/health/*` to the engine,
+so the engine itself is never published. Every other `/api` path (`/api/health`, `/api/auth/*`, `/api/mail/*`) is the
+web app's own: the Makutano Sites phone app's mail (docs/mail-module.md).
 
 - **Secrets:** `web/.env` is read by compose as environment variables (`env_file`); it is never copied into an
   image. The compose file overrides it with `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL=https://$SEO_PUBLIC_HOST`,
