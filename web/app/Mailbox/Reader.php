@@ -7,6 +7,7 @@ use App\Models\MailAccount;
 use App\Models\MailAttachment;
 use App\Models\MailFolder;
 use App\Models\MailMessage;
+use App\Models\MailOutbox;
 use App\Models\MailThread;
 use App\Models\User;
 use Carbon\CarbonImmutable;
@@ -27,8 +28,8 @@ final class Reader
 
     public function __construct(private readonly MailProvider $provider, private readonly Sealer $sealer) {}
 
-    /** Mailboxes, their folders with counts, and the outbox counts. */
-    public function overview(): array
+    /** Mailboxes, their folders with counts, and the person's outbox counts. */
+    public function overview(?int $userId = null): array
     {
         $accounts = MailAccount::with('folders')->orderByDesc('is_default')->orderBy('display_name')->get();
         $counts = DB::table('mail_locations as l')
@@ -63,8 +64,8 @@ final class Reader
         return [
             'accounts' => $accounts->map(fn ($a) => self::account($a, $unreadByAccount[$a->id] ?? 0))->values()->all(),
             'folders' => $folders,
-            'can_send' => false,
-            'outbox' => ['draft' => 0, 'queued' => 0, 'sending' => 0, 'failed' => 0],
+            'can_send' => $accounts->contains(fn ($a) => $a->canSend()),
+            'outbox' => Outbox::counts($userId),
             'tests' => $tests,
         ];
     }
@@ -79,8 +80,7 @@ final class Reader
             'last_synced_at' => self::iso($a->last_synced_at),
             'last_error' => $a->status === 'error' ? $a->last_error : null,
             'unread' => $unread,
-            // Sending from the portal comes in step 2.
-            'can_send' => false,
+            'can_send' => $a->canSend(),
             'is_default' => (bool) $a->is_default,
             'syncing' => $a->sync_lease_until !== null && $a->sync_lease_until->isFuture(),
             'signature_text' => (string) ($a->signature_text ?? ''),
@@ -188,18 +188,29 @@ final class Reader
         ];
     }
 
-    /** One conversation, oldest message first. $images: "all" or message ids whose pictures to show. */
-    public function thread(MailThread $t, ?string $images = null): array
+    /**
+     * One conversation, oldest message first. $images: "all" or message ids whose
+     * pictures to show. With the person's id: their drafts and messages on their
+     * way in it.
+     */
+    public function thread(MailThread $t, ?string $images = null, ?int $userId = null): array
     {
         $t->loadMissing('account');
         $show = $images === 'all' ? 'all' : array_filter(explode(',', (string) $images));
         $messages = MailMessage::with(['attachments', 'folders'])->where('mail_thread_id', $t->id)
             ->orderBy('received_at')->orderBy('id')->get();
+        // Copies of portal drafts in the Drafts folder: the current one points at its draft
+        // (to continue it); older or already-sent ones are hidden until the server drops them.
+        $draftKeys = $messages->where('draft', true)->pluck('message_key')->all();
+        $draftRows = $draftKeys === [] ? collect() : MailOutbox::whereIn('draft_key', $draftKeys)->get(['id', 'draft_key', 'status', 'user_id'])->keyBy('draft_key');
+        $messages = $messages->reject(fn ($m) => $m->draft && (str_starts_with((string) $m->message_key, 'draft.') && ! isset($draftRows[$m->message_key])
+            || (isset($draftRows[$m->message_key]) && $draftRows[$m->message_key]->status !== 'draft')))->values();
+        $own = Outbox::forThread($t, $userId);
 
         return [
             'thread' => [
                 ...self::threadRow($t),
-                'messages' => $messages->map(function (MailMessage $m) use ($show) {
+                'messages' => $messages->map(function (MailMessage $m) use ($show, $draftRows, $userId) {
                     $shown = $m->remote_images > 0 && ($show === 'all' || in_array((string) $m->id, (array) $show, true));
                     $html = $m->body_html !== null && $shown ? Sanitizer::showImages($m->body_html) : $m->body_html;
 
@@ -220,7 +231,7 @@ final class Reader
                         'images_shown' => $shown,
                         'outbound' => (bool) $m->outbound,
                         'draft' => (bool) $m->draft,
-                        'outbox_draft_id' => null,
+                        'outbox_draft_id' => isset($draftRows[$m->message_key]) && $userId !== null && (int) $draftRows[$m->message_key]->user_id === $userId ? (string) $draftRows[$m->message_key]->id : null,
                         'seen' => (bool) $m->seen,
                         'flagged' => (bool) $m->flagged,
                         'monitor_test' => (bool) $m->monitor_test,
@@ -234,9 +245,10 @@ final class Reader
             ],
             'links' => [],
             'notes' => [],
-            'outbox' => [],
+            'outbox' => $own['pending'],
+            'drafts' => $own['drafts'],
             'suggestions' => [],
-            'can_send' => false,
+            'can_send' => (bool) $t->account?->canSend(),
         ];
     }
 

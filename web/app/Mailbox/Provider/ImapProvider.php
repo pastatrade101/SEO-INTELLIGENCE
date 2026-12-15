@@ -9,9 +9,44 @@ use Throwable;
 /** Real IMAP servers, after Hosts has checked the name, port and addresses. */
 final class ImapProvider implements MailProvider
 {
-    public function __construct(private readonly Hosts $hosts, private readonly int $timeout = 20) {}
+    private readonly SmtpSender $smtp;
+
+    public function __construct(private readonly Hosts $hosts, private readonly int $timeout = 20, ?SmtpSender $smtp = null)
+    {
+        $this->smtp = $smtp ?? new SmtpSender($hosts);
+    }
+
+    public function send(array $server, string $password, string $from, array $recipients, string $raw): string
+    {
+        return $this->smtp->send($server, $password, $from, $recipients, $raw);
+    }
+
+    public function checkSending(array $server, string $password): void
+    {
+        $this->smtp->check($server, $password);
+    }
 
     public function connect(array $server, string $password): MailSession
+    {
+        return new ImapSession($this->open($server, $password));
+    }
+
+    public function watch(array $server, string $password, string $folder): MailWatch
+    {
+        $wire = $this->open($server, $password);
+        try {
+            return ImapWatch::start($wire, $folder);
+        } catch (Throwable $e) {
+            try {
+                $wire->logout();
+            } catch (Throwable) {
+            }
+            throw $e;
+        }
+    }
+
+    /** Connects to the checked address and signs in. */
+    private function open(array $server, string $password): ImapWire
     {
         $host = strtolower(trim($server['host']));
         $port = (int) $server['port'];
@@ -32,7 +67,7 @@ final class ImapProvider implements MailProvider
             throw new MailError('auth', 'The server refused the username or password.');
         }
 
-        return new ImapSession($wire);
+        return $wire;
     }
 
     private static function connectError(Throwable $e, string $host, int $port): MailError

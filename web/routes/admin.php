@@ -7,6 +7,7 @@ use App\Http\Controllers\Admin\FormMonitorController;
 use App\Http\Controllers\Admin\IncidentController;
 use App\Http\Controllers\Admin\MailAccountController;
 use App\Http\Controllers\Admin\MailController;
+use App\Http\Controllers\Admin\MailSendController;
 use App\Http\Controllers\Admin\PlanController;
 use App\Http\Controllers\Admin\QuoteRequestController;
 use App\Http\Controllers\Admin\RenewalController;
@@ -47,6 +48,16 @@ Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(func
         Route::post('/mail/sync', [MailController::class, 'sync'])->middleware('throttle:20,10')->name('mail.sync');
         Route::patch('/mail/threads/{thread}', [MailController::class, 'update'])->name('mail.threads.update');
         Route::get('/mail/attachments/{attachment}', [MailController::class, 'attachment'])->middleware('throttle:60,1')->name('mail.attachments.show');
+        // Writing, replying and forwarding (JSON, for the composer).
+        Route::post('/mail/send', [MailSendController::class, 'send'])->middleware('throttle:30,5')->name('mail.send');
+        Route::post('/mail/drafts', [MailSendController::class, 'draft'])->middleware('throttle:120,5')->name('mail.drafts.store');
+        Route::delete('/mail/drafts/{outbox}', [MailSendController::class, 'discard'])->name('mail.drafts.destroy');
+        Route::post('/mail/uploads', [MailSendController::class, 'upload'])->middleware('throttle:60,10')->name('mail.uploads');
+        Route::get('/mail/contacts', [MailSendController::class, 'contacts'])->middleware('throttle:120,1')->name('mail.contacts');
+        Route::get('/mail/outbox', [MailSendController::class, 'outbox'])->name('mail.outbox');
+        Route::post('/mail/outbox/{outbox}/undo', [MailSendController::class, 'undo'])->name('mail.outbox.undo');
+        Route::post('/mail/outbox/{outbox}/retry', [MailSendController::class, 'retry'])->middleware('throttle:30,5')->name('mail.outbox.retry');
+        Route::post('/mail/outbox/{outbox}/cancel', [MailSendController::class, 'cancel'])->name('mail.outbox.cancel');
         Route::get('/mail/accounts', [MailAccountController::class, 'index'])->name('mail.accounts.index');
         Route::post('/mail/accounts', [MailAccountController::class, 'store'])->middleware('throttle:10,1')->name('mail.accounts.store');
         Route::post('/mail/accounts/test', [MailAccountController::class, 'test'])->middleware('throttle:10,1')->name('mail.accounts.test');

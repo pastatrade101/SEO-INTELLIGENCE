@@ -31,7 +31,14 @@ Route::middleware([AppTokenAuth::class, 'throttle:120,1'])->group(function () {
         Route::get('/attachments/{attachment}', [MailApiController::class, 'attachment'])->middleware('throttle:60,1');
         Route::get('/contacts', [MailApiController::class, 'contacts']);
         Route::get('/outbox', [MailApiController::class, 'outbox']);
+        Route::post('/outbox/{id}/retry', [MailApiController::class, 'retry'])->middleware('throttle:30,5');
+        Route::post('/outbox/{id}/cancel', [MailApiController::class, 'cancel']);
+        Route::post('/uploads', [MailApiController::class, 'upload'])->middleware('throttle:60,10');
+        Route::post('/send', [MailApiController::class, 'send'])->middleware('throttle:30,5');
+        Route::post('/drafts', [MailApiController::class, 'saveDraft'])->middleware('throttle:120,5');
+        Route::delete('/drafts/{id}', [MailApiController::class, 'discardDraft']);
         Route::get('/assignees', [MailApiController::class, 'assignees']);
         Route::get('/templates', [MailApiController::class, 'templates']);
+        Route::post('/templates/{id}/render', [MailApiController::class, 'renderTemplate']);
     });
 });

@@ -42,7 +42,8 @@ class MailboxPartsTest extends TestCase
         $s = new Sealer(self::key());
         $sealed = $s->seal('pw', 1);
         $parts = explode('.', $sealed);
-        $parts[4] = strrev($parts[4]);
+        // Change one character for sure (reversing a short part can leave it the same).
+        $parts[4][0] = $parts[4][0] === 'A' ? 'B' : 'A';
         foreach ([implode('.', $parts), 'v2.x.y.z.w', 'plain'] as $bad) {
             try {
                 $s->open($bad, 1);

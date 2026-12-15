@@ -623,6 +623,7 @@
 /* Admin popups: forms open on demand instead of sitting on the page. */
 .admin-modal { position: fixed; margin: auto; width: min(640px, calc(100vw - 24px)); max-height: min(92dvh, 860px); padding: 0; border: 1px solid var(--border); border-radius: 18px; background: var(--card); color: var(--foreground); box-shadow: 0 30px 90px #0006; overflow: hidden; }
 .admin-modal.is-narrow { width: min(500px, calc(100vw - 24px)); }
+.admin-modal.is-wide { width: min(820px, calc(100vw - 24px)); max-height: min(94dvh, 980px); }
 .admin-modal[open] { display: flex; flex-direction: column; animation: admin-modal-in .18s ease-out; }
 .admin-modal::backdrop { background: #11151aa8; backdrop-filter: blur(2px); }
 .admin-modal-inner { display: flex; flex: 1; flex-direction: column; min-height: 0; }

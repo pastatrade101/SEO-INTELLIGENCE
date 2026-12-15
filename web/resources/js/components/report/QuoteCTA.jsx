@@ -182,9 +182,14 @@ export default function QuoteCTA({ scan, host, verdict, summary, items, preselec
                     ) : (
                         <button type="button" onClick={() => setNote(true)} className="text-sm text-primary hover:underline">+ Add a note</button>
                     )}
-                    {/* Honeypot for bots; hidden from people and screen readers. */}
+                    {/* Honeypot for bots; hidden from people and screen readers. Its label
+                        and name match nothing a browser or password manager fills in, so
+                        autofill leaves it empty (an autofilled "Company site" turned real
+                        people away on 15 Dec 2026). */}
                     <div aria-hidden="true" className="absolute -left-[9999px] size-px overflow-hidden">
-                        <label>Company site<input tabIndex={-1} autoComplete="off" value={form.data.company_site} onChange={(e) => form.setData('company_site', e.target.value)} /></label>
+                        <label htmlFor="quote-trap">Leave this empty</label>
+                        <input id="quote-trap" name="quote_trap" type="text" tabIndex={-1} autoComplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"
+                            value={form.data.company_site} onChange={(e) => form.setData('company_site', e.target.value)} />
                     </div>
                     {(form.errors.company_site || form.errors.issues) && <p role="alert" className="text-xs text-destructive">{form.errors.company_site || form.errors.issues}</p>}
                     <Button type="submit" size="lg" className="w-full text-base" disabled={form.processing}>

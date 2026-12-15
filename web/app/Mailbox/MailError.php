@@ -11,7 +11,8 @@ use RuntimeException;
  * kind: auth (username or password refused), host (the name is not
  * allowed), connect (cannot reach it), tls (certificate or encryption
  * problem), server (the server refused an action), read (an answer this
- * app could not read).
+ * app could not read), unsupported (the server cannot do this, e.g. no IMAP
+ * IDLE).
  */
 final class MailError extends RuntimeException
 {

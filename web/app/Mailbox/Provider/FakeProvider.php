@@ -3,6 +3,7 @@
 namespace App\Mailbox\Provider;
 
 use App\Mailbox\MailError;
+use App\Mailbox\SendError;
 use DateTimeInterface;
 
 /**
@@ -24,14 +25,80 @@ final class FakeProvider implements MailProvider
     public function connect(array $server, string $password): MailSession
     {
         $this->connects++;
+        self::refuse($server, $password);
+
+        return new FakeSession($this, self::key($server));
+    }
+
+    /**
+     * The pretend outgoing server. Recipients at refuse.example.test are refused,
+     * at later.example.test asked to try later, at cut.example.test cut off after
+     * the hand-over (may or may not have gone). Mail to the mailbox itself lands in
+     * its inbox (smtp.<host> sends for imap.<host>), so a demo can write to itself.
+     */
+    public function send(array $server, string $password, string $from, array $recipients, string $raw): string
+    {
+        $this->checkSending($server, $password);
+        $domains = array_map(fn ($r) => strtolower((string) substr(strrchr($r, '@') ?: '', 1)), $recipients);
+        if (in_array('refuse.example.test', $domains, true)) {
+            throw new SendError('The mail server refused this message: 550 mailbox unavailable');
+        }
+        if (in_array('later.example.test', $domains, true)) {
+            throw new SendError('The mail server asked to try again later: 451 greylisted', temporary: true);
+        }
+        $key = self::key($server);
+        $state = $this->load($key);
+        $state['sent'][] = ['from' => $from, 'to' => array_values($recipients), 'raw' => $raw, 'at' => time()];
+        $this->save($key, $state);
+        // Mail to the mailbox itself lands in its inbox (the incoming server: smtp.… → imap.…).
+        if (in_array(strtolower($server['username']), array_map('strtolower', $recipients), true)) {
+            $inbox = self::key(['host' => (string) preg_replace('/^smtp\./i', 'imap.', $server['host']), 'username' => $server['username']]);
+            $mine = $this->load($inbox);
+            self::append($mine, 'INBOX', $raw, [], time());
+            $this->save($inbox, $mine);
+        }
+        if (in_array('cut.example.test', $domains, true)) {
+            throw new SendError('The connection broke after the message was handed to the mail server. It may or may not have been delivered: check the Sent folder or ask the recipient before sending it again.', maybeSent: true);
+        }
+
+        return '250 OK queued as fake';
+    }
+
+    public function checkSending(array $server, string $password): void
+    {
+        if ($password === 'wrong') {
+            throw new SendError('The mail server refused the username or password for sending. Fix them in Mailboxes.');
+        }
+        if (str_starts_with(strtolower($server['host']), 'down.')) {
+            throw new SendError('Could not reach the sending server. It will be tried again.', temporary: true);
+        }
+    }
+
+    /** @return list<array{from: string, to: list<string>, raw: string, at: int}> what the pretend server sent (tests) */
+    public function sent(array $server): array
+    {
+        return $this->load(self::key($server))['sent'] ?? [];
+    }
+
+    /** IDLE on the dev mailbox; a host starting with "noidle." has none, like some servers. */
+    public function watch(array $server, string $password, string $folder): MailWatch
+    {
+        self::refuse($server, $password);
+        if (str_starts_with(strtolower($server['host']), 'noidle.')) {
+            throw new MailError('unsupported', 'This mail server cannot announce new mail (no IMAP IDLE); it is read every few minutes instead.');
+        }
+
+        return new FakeWatch($this, self::key($server), $folder);
+    }
+
+    private static function refuse(array $server, string $password): void
+    {
         if ($password === 'wrong') {
             throw new MailError('auth', 'The server refused the username or password.');
         }
         if (str_starts_with(strtolower($server['host']), 'down.')) {
             throw new MailError('connect', "Could not reach {$server['host']} on port {$server['port']}. Check the server name and port.");
         }
-
-        return new FakeSession($this, self::key($server));
     }
 
     public static function key(array $server): string
@@ -236,6 +303,28 @@ final class FakeSession implements MailSession
                 unset($folder['messages'][$uid]);
             }
         });
+    }
+
+    public function append(string $path, string $raw, array $flags): void
+    {
+        $state = $this->state();
+        if (! isset($state['folders'][$path])) {
+            throw new MailError('server', 'The mail server refused to save a copy of the message.');
+        }
+        FakeProvider::append($state, $path, $raw, $flags, time());
+        $this->provider->save($this->key, $state);
+    }
+
+    public function findMessageId(string $messageId): array
+    {
+        $out = [];
+        foreach ($this->folder()['messages'] as $uid => $m) {
+            if (preg_match('/^Message-ID:\s*<([^>]+)>/mi', (string) strstr($m['raw'], "\r\n\r\n", true) ?: $m['raw'], $x) && $x[1] === $messageId) {
+                $out[] = (int) $uid;
+            }
+        }
+
+        return $out;
     }
 
     public function close(): void {}

@@ -7,6 +7,7 @@ use App\Models\Scan;
 use App\Services\QuoteMailer;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class QuoteController extends Controller
 {
@@ -25,12 +26,17 @@ class QuoteController extends Controller
             'context.verdict' => ['nullable', 'string', 'max:100'],
             'context.serious_pages' => ['nullable', 'integer', 'min:0'],
             'context.pages_checked' => ['nullable', 'integer', 'min:0'],
-            // Honeypot: people never see this field, simple bots fill it.
-            'company_site' => ['nullable', 'max:0'],
+            // Honeypot: people never see this field, simple bots fill it with a link.
+            'company_site' => ['nullable', 'string', 'max:500'],
         ], [
             'phone.regex' => 'Use digits only, for example +255 712 345 678.',
-            'company_site.max' => 'Something went wrong. Please try again.',
         ]);
+
+        // Only a link counts as a bot. Browser autofill once put a person's
+        // company name in the hidden field and their quote was refused.
+        if (preg_match('~https?://|www\.|<a\s~i', (string) ($data['company_site'] ?? ''))) {
+            throw ValidationException::withMessages(['company_site' => 'Something went wrong. Please try again.']);
+        }
 
         $quote = QuoteRequest::create([
             'scan_id' => $scan->id,

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts the SEO Check web app: storage folders, the database migrations (PostgreSQL on the
 # server's Supabase, or a SQLite file), Laravel's caches (config, routes, views), the hourly
-# cleanup, the mail module's one-minute loop, then FrankenPHP. Runs as www-data.
+# cleanup, the mail module's one-minute loop and its instant-mail watcher, then FrankenPHP. Runs as www-data.
 set -e
 cd /app
 
@@ -33,6 +33,17 @@ php artisan optimize
   while :; do
     php artisan mail:sync --no-interaction || true
     sleep 60
+  done
+) &
+
+# Instant mail and sending: one long-running process keeps an IMAP IDLE line open to each inbox and
+# reads new mail the moment it lands, and sends queued mail once its "Undo send" seconds are over
+# (checking every two seconds). It exits every 6 hours (or on a dropped database) and is started again.
+(
+  sleep 30
+  while :; do
+    php artisan mail:idle --no-interaction || sleep 30
+    sleep 5
   done
 ) &
 

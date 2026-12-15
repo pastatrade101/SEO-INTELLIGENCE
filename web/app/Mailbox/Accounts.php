@@ -2,6 +2,7 @@
 
 namespace App\Mailbox;
 
+use App\Mailbox\Provider\MailProvider;
 use App\Models\MailAccount;
 use Illuminate\Support\Facades\DB;
 
@@ -15,7 +16,7 @@ final class Accounts
 {
     public const WINDOWS = [30 => 'Last 30 days', 90 => 'Last 90 days', 365 => 'Last 12 months', 0 => 'Everything'];
 
-    public function __construct(private readonly Sealer $sealer, private readonly Syncer $syncer) {}
+    public function __construct(private readonly Sealer $sealer, private readonly Syncer $syncer, private readonly MailProvider $provider) {}
 
     /** @param  array<string, mixed>  $v  validated form values */
     public function create(array $v): MailAccount
@@ -81,7 +82,7 @@ final class Accounts
     /**
      * Tests settings before saving: the typed password, or the stored one when editing.
      *
-     * @return array{receiving: array{ok: bool, kind: ?string, message: string}}
+     * @return array{receiving: array{ok: bool, kind: ?string, message: string}, sending?: array{ok: bool, kind: ?string, message: string}}
      */
     public function test(array $v, ?MailAccount $account = null): array
     {
@@ -97,8 +98,40 @@ final class Accounts
             return ['receiving' => ['ok' => false, 'kind' => 'auth', 'message' => 'Type the password to test.']];
         }
         $f = self::fields($v);
+        $out = ['receiving' => $this->syncer->test(['host' => $f['imap_host'], 'port' => $f['imap_port'], 'security' => $f['imap_security'], 'username' => $f['username']], $password)];
+        if ($f['smtp_host'] !== null) {
+            try {
+                $this->provider->checkSending(['host' => $f['smtp_host'], 'port' => $f['smtp_port'], 'security' => $f['smtp_security'], 'username' => $f['username']], $password);
+                $out['sending'] = ['ok' => true, 'kind' => null, 'message' => 'Signed in to the outgoing server. Nothing was sent.'];
+            } catch (SendError $e) {
+                $out['sending'] = ['ok' => false, 'kind' => 'send', 'message' => $e->getMessage()];
+            } catch (MailError $e) {
+                $out['sending'] = ['ok' => false, 'kind' => $e->kind, 'message' => $e->getMessage()];
+            }
+        }
 
-        return ['receiving' => $this->syncer->test(['host' => $f['imap_host'], 'port' => $f['imap_port'], 'security' => $f['imap_security'], 'username' => $f['username']], $password)];
+        return $out;
+    }
+
+    /**
+     * The outgoing server as typed; when left empty for a mailbox on a known host
+     * (Hostinger), that host's own outgoing server.
+     *
+     * @return array{smtp_host: ?string, smtp_port: ?int, smtp_security: ?string}
+     */
+    private static function smtp(array $v): array
+    {
+        if (filled($v['smtp_host'] ?? null)) {
+            return ['smtp_host' => strtolower(trim((string) $v['smtp_host'])), 'smtp_port' => (int) $v['smtp_port'], 'smtp_security' => $v['smtp_security'] === 'starttls' ? 'starttls' : 'ssl'];
+        }
+        $imap = strtolower(trim((string) ($v['imap_host'] ?? '')));
+        foreach ((array) config('mailbox.presets') as $p) {
+            if (($p['imap']['host'] ?? null) === $imap && isset($p['smtp'])) {
+                return ['smtp_host' => $p['smtp']['host'], 'smtp_port' => (int) $p['smtp']['port'], 'smtp_security' => $p['smtp']['security']];
+            }
+        }
+
+        return ['smtp_host' => null, 'smtp_port' => null, 'smtp_security' => null];
     }
 
     private function mustSeal(): void
@@ -119,6 +152,7 @@ final class Accounts
             'imap_host' => strtolower(trim((string) $v['imap_host'])),
             'imap_port' => (int) $v['imap_port'],
             'imap_security' => $v['imap_security'] === 'starttls' ? 'starttls' : 'ssl',
+            ...self::smtp($v),
             'sync_days' => $days > 0 ? $days : null,
             'signature_text' => filled($v['signature_text'] ?? null) ? trim((string) $v['signature_text']) : null,
         ];

@@ -48,6 +48,18 @@ class MailAccount extends Model
         return ['host' => $this->imap_host, 'port' => $this->imap_port, 'security' => $this->imap_security, 'username' => $this->username];
     }
 
+    /** @return array{host: string, port: int, security: string, username: string} */
+    public function smtpServer(): array
+    {
+        return ['host' => (string) $this->smtp_host, 'port' => (int) $this->smtp_port, 'security' => (string) $this->smtp_security, 'username' => $this->username];
+    }
+
+    /** Has an outgoing server and a password, and is not paused. */
+    public function canSend(): bool
+    {
+        return filled($this->smtp_host) && $this->smtp_port > 0 && $this->secret !== null && $this->status !== 'paused';
+    }
+
     public function folder(string $use): ?MailFolder
     {
         return $this->folders->firstWhere('special_use', $use);

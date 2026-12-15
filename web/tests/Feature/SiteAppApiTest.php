@@ -87,10 +87,10 @@ class SiteAppApiTest extends TestCase
         $token = $res->json('data.token');
         $this->assertStringStartsWith('pt_', $token);
         $this->assertSame('owner', $res->json('data.user.role'));
-        $this->assertSame(['mail.view'], $res->json('data.user.permissions'));
+        $this->assertSame(['mail.view', 'mail.send'], $res->json('data.user.permissions'));
         $this->assertSame(hash('sha256', $token), AppToken::sole()->token_hash, 'only a hash is stored');
 
-        $this->withToken($token)->getJson('/api/auth/me')->assertOk()->assertJsonPath('data.email', 'owner@example.test')->assertJsonPath('data.permissions', ['mail.view']);
+        $this->withToken($token)->getJson('/api/auth/me')->assertOk()->assertJsonPath('data.email', 'owner@example.test')->assertJsonPath('data.permissions', ['mail.view', 'mail.send']);
         $this->withToken($token)->postJson('/api/auth/logout')->assertOk();
         $this->withToken($token)->getJson('/api/auth/me')->assertStatus(401)->assertJsonPath('errors.0.code', 'unauthenticated');
     }

@@ -14,9 +14,18 @@ return [
     // "off" stops reading mailboxes (the mail:sync command then does nothing).
     'sync' => env('MAILBOX_SYNC', 'on'),
 
+    // Instant mail: an IMAP IDLE line to each inbox (`php artisan mail:idle`), so new mail is read and
+    // pushed to the phone within seconds. off falls back to the scheduled read alone.
+    'idle' => env('MAILBOX_IDLE', 'on') !== 'off',
+
     // Local development only: a mailbox whose server name ends in .fake-mail.test is answered by an
     // in-memory mailbox with sample mail, so every screen can be tried without a real mailbox.
     'dev_fake' => env('MAILBOX_DEV_FAKE', false),
+
+    // Sending (step 2). "Undo send": a message waits this many seconds before it goes, so it can
+    // still be taken back (the phone app sends at once). off stops sending: messages stay queued.
+    'send' => env('MAILBOX_SEND', 'on') !== 'off',
+    'undo_seconds' => (int) env('MAILBOX_UNDO_SECONDS', 10),
 
     // Minutes between reads of a connected mailbox, and how many messages one pass may bring in.
     'every_minutes' => (int) env('MAILBOX_SYNC_MINUTES', 2),

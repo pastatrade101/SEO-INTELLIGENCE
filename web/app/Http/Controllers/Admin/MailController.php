@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Mailbox\ActionRefused;
 use App\Mailbox\Actions;
 use App\Mailbox\MailError;
+use App\Mailbox\Outbox;
 use App\Mailbox\Reader;
 use App\Mailbox\SealException;
 use App\Mailbox\Syncer;
@@ -25,14 +26,14 @@ use Symfony\Component\HttpFoundation\Response;
 /**
  * Admin → Mail: the inbox. Every portal admin reads every mailbox (the
  * portal has one team). Opening a conversation marks it read, here and on
- * the server.
+ * the server. Writing and replying: MailSendController.
  */
 class MailController extends Controller
 {
     public function index(Request $request, Reader $reader): InertiaResponse
     {
         $filters = $request->validate([
-            'box' => ['nullable', Rule::in(Reader::BOXES)],
+            'box' => ['nullable', Rule::in([...Reader::BOXES, 'outbox'])],
             'account' => ['nullable', 'integer'],
             'folder' => ['nullable', 'integer'],
             'q' => ['nullable', 'string', 'max:200'],
@@ -42,6 +43,7 @@ class MailController extends Controller
             'images' => ['nullable', 'string', 'max:50'],
         ]);
         $box = $filters['box'] ?? 'inbox';
+        $userId = (int) $request->user()->id;
 
         $thread = null;
         if (! empty($filters['thread']) && ($t = MailThread::find($filters['thread']))) {
@@ -50,12 +52,12 @@ class MailController extends Controller
                 Actions::apply($unread, 'read');
                 $t->refresh();
             }
-            $thread = $reader->thread($t, $filters['images'] ?? null);
+            $thread = $reader->thread($t, $filters['images'] ?? null, $userId);
         }
 
         return Inertia::render('Admin/Mail/Inbox', [
-            'overview' => $reader->overview(),
-            'list' => $reader->threads([
+            'overview' => $reader->overview($userId),
+            'list' => $box === 'outbox' ? ['threads' => [], 'next_cursor' => null] : $reader->threads([
                 'box' => $box,
                 'account_id' => $filters['account'] ?? null,
                 'folder_id' => $filters['folder'] ?? null,
@@ -65,6 +67,17 @@ class MailController extends Controller
                 'limit' => 40,
             ]),
             'thread' => $thread,
+            'outbox' => $box === 'outbox' ? Outbox::listFor($userId) : null,
+            'compose' => [
+                'senders' => MailAccount::orderByDesc('is_default')->orderBy('display_name')->get()->filter(fn ($a) => $a->canSend())
+                    ->map(fn ($a) => ['id' => (string) $a->id, 'display_name' => $a->display_name, 'email_address' => $a->email_address, 'signature_text' => (string) $a->signature_text, 'is_default' => (bool) $a->is_default])->values(),
+                'own' => MailAccount::pluck('email_address')->map(fn ($e) => strtolower($e))->values(),
+                'undo_seconds' => max(0, (int) config('mailbox.undo_seconds', 10)),
+                'sending_on' => (bool) config('mailbox.send'),
+                'max_file' => Outbox::MAX_FILE,
+                'max_total' => Outbox::MAX_TOTAL,
+                'blocked' => Outbox::BLOCKED,
+            ],
             'filters' => [
                 'box' => $box,
                 'account' => isset($filters['account']) ? (string) $filters['account'] : null,
@@ -81,6 +94,15 @@ class MailController extends Controller
                 'accounts' => route('admin.mail.accounts.index'),
                 'attachment' => route('admin.mail.attachments.show', ['attachment' => '__ID__']),
                 'status' => route('admin.mail.threads.update', ['thread' => '__ID__']),
+                'send' => route('admin.mail.send'),
+                'drafts' => route('admin.mail.drafts.store'),
+                'draft' => route('admin.mail.drafts.destroy', ['outbox' => '__ID__']),
+                'uploads' => route('admin.mail.uploads'),
+                'contacts' => route('admin.mail.contacts'),
+                'outbox' => route('admin.mail.outbox'),
+                'undo' => route('admin.mail.outbox.undo', ['outbox' => '__ID__']),
+                'retry' => route('admin.mail.outbox.retry', ['outbox' => '__ID__']),
+                'cancel' => route('admin.mail.outbox.cancel', ['outbox' => '__ID__']),
             ],
         ]);
     }

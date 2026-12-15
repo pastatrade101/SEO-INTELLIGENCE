@@ -46,5 +46,19 @@ interface MailSession
     /** Deletes for good: marks \Deleted and expunges these UIDs. @param  list<int>  $uids */
     public function expunge(array $uids): void;
 
+    /**
+     * Puts a message into a folder (the copy in Sent).
+     *
+     * @param  list<string>  $flags
+     */
+    public function append(string $path, string $raw, array $flags): void;
+
+    /**
+     * UIDs in the open folder whose Message-ID is this one (without < >).
+     *
+     * @return list<int>
+     */
+    public function findMessageId(string $messageId): array;
+
     public function close(): void;
 }

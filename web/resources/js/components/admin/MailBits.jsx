@@ -1,11 +1,11 @@
-import { Archive, File, Flag, Folder, Image as ImageIcon, Inbox, Mail, Paperclip, Send, ShieldAlert, Trash2, TestTube2 } from 'lucide-react';
+import { Archive, File, Flag, Folder, Image as ImageIcon, Inbox, Mail, Paperclip, Send, SendHorizontal, ShieldAlert, Trash2, TestTube2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 
 // Pieces of Admin → Mail.
 
-export const BOX_ICON = { inbox: Inbox, sent: Send, drafts: File, archive: Archive, junk: ShieldAlert, trash: Trash2, flagged: Flag, all: Mail, tests: TestTube2 };
-export const BOX_LABEL = { inbox: 'Inbox', sent: 'Sent', drafts: 'Drafts', archive: 'Archive', junk: 'Junk', trash: 'Trash', flagged: 'Flagged', all: 'All mail', tests: 'Test messages' };
+export const BOX_ICON = { inbox: Inbox, sent: Send, drafts: File, archive: Archive, junk: ShieldAlert, trash: Trash2, flagged: Flag, all: Mail, tests: TestTube2, outbox: SendHorizontal };
+export const BOX_LABEL = { inbox: 'Inbox', sent: 'Sent', drafts: 'Drafts', archive: 'Archive', junk: 'Junk', trash: 'Trash', flagged: 'Flagged', all: 'All mail', tests: 'Test messages', outbox: 'Outbox' };
 export const folderIcon = (use) => BOX_ICON[use] ?? Folder;
 
 export const STATUS = [['open', 'Open'], ['pending', 'Waiting'], ['closed', 'Done']];

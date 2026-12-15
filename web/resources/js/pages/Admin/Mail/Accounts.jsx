@@ -1,5 +1,5 @@
 import { Link, router, useForm } from '@inertiajs/react';
-import { CheckCircle2, CircleAlert, Inbox, KeyRound, LoaderCircle, Pause, Play, Plug, RefreshCw, Server, Star, Trash2, Wrench } from 'lucide-react';
+import { CheckCircle2, CircleAlert, Inbox, KeyRound, LoaderCircle, Pause, Play, Plug, RefreshCw, Server, Star, Trash2, Wrench, Zap } from 'lucide-react';
 import { useState } from 'react';
 import AdminLayout from '@/components/admin/AdminLayout';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
@@ -62,6 +62,7 @@ export default function Accounts({ accounts, setup, routes }) {
                                             <h2 className="text-base font-semibold [overflow-wrap:anywhere]">{a.email_address}</h2>
                                             <AccountStatus status={a.status} />
                                             {a.is_default && <span className="rounded-sm bg-accent px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-accent-foreground uppercase">Main</span>}
+                                            <InstantBadge account={a} setup={setup} />
                                         </div>
                                         <p className="mt-0.5 text-sm text-muted-foreground">{a.display_name}</p>
                                     </div>
@@ -83,9 +84,10 @@ export default function Accounts({ accounts, setup, routes }) {
                                 )}
                                 <dl className="mt-4 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
                                     <div><dt className="text-xs text-muted-foreground">Incoming</dt><dd className="font-mono text-[13px] [overflow-wrap:anywhere]">{a.imap_host}:{a.imap_port} · {SECURITY[a.imap_security]}</dd></div>
-                                    <div><dt className="text-xs text-muted-foreground">Username</dt><dd className="[overflow-wrap:anywhere]">{a.username}</dd></div>
+                                    <div><dt className="text-xs text-muted-foreground">Outgoing</dt><dd className="font-mono text-[13px] [overflow-wrap:anywhere]">{a.smtp_host ? `${a.smtp_host}:${a.smtp_port} · ${SECURITY[a.smtp_security]}` : <span className="font-sans text-muted-foreground">Not set: read only</span>}</dd></div>
                                     <div><dt className="text-xs text-muted-foreground">Brings in</dt><dd>{(setup.windows.find((w) => w.value === a.sync_days)?.label ?? 'Last 90 days')}{a.status === 'connected' && ` · ${num(a.messages)} messages`}</dd></div>
                                     <div><dt className="text-xs text-muted-foreground">Last checked</dt><dd>{a.last_synced_at ? ago(a.last_synced_at) : 'Not yet'}</dd></div>
+                                    <div><dt className="text-xs text-muted-foreground">Username</dt><dd className="[overflow-wrap:anywhere]">{a.username}</dd></div>
                                 </dl>
                             </Card>
                         </li>
@@ -95,7 +97,7 @@ export default function Accounts({ accounts, setup, routes }) {
 
             <p className="mt-6 text-xs text-muted-foreground">
                 {setup.push
-                    ? 'New mail in an inbox is pushed to the Makutano Sites phone app (sender and subject only).'
+                    ? `New mail in an inbox is pushed to the Makutano Sites phone app (sender and subject only)${setup.idle_on ? ', within seconds of landing' : ''}.`
                     : 'Phone alerts for new mail need this site\'s Makutano Connect key (MAKUTANO_CONNECT_KEY). Until then the phone app still reads mail, without alerts.'}
             </p>
 
@@ -114,6 +116,25 @@ export default function Accounts({ accounts, setup, routes }) {
     );
 }
 
+// Whether new mail reaches the portal (and the phone alert goes out) the moment it lands.
+function InstantBadge({ account: a, setup }) {
+    if (a.status !== 'connected' || !setup.idle_on) return null;
+    if (a.instant === 'watching') {
+        return (
+            <span className="inline-flex items-center gap-1 rounded-sm bg-flag-ok-bg px-1.5 py-0.5 text-[11px] font-semibold text-flag-ok" title="The inbox line is open: new mail is read the moment it lands.">
+                <Zap size={11} aria-hidden />Instant
+            </span>
+        );
+    }
+    const text = a.instant === 'unsupported'
+        ? `Every ${setup.every_minutes} min (no instant on this server)`
+        : a.instant === 'reconnecting' || a.instant === 'starting'
+            ? 'Instant line reconnecting'
+            : `Every ${setup.every_minutes} min`;
+
+    return <span className="rounded-sm bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground" title={a.instant_note ?? 'The instant line is not open; new mail is read on the regular schedule.'}>{text}</span>;
+}
+
 function AccountDialog({ account, onClose, setup, routes }) {
     const isNew = account === 'new';
     const a = isNew ? null : account;
@@ -126,6 +147,9 @@ function AccountDialog({ account, onClose, setup, routes }) {
         imap_host: a?.imap_host ?? preset?.imap.host ?? '',
         imap_port: a?.imap_port ?? preset?.imap.port ?? 993,
         imap_security: a?.imap_security ?? preset?.imap.security ?? 'ssl',
+        smtp_host: a?.smtp_host ?? (a && a.imap_host !== preset?.imap.host ? '' : preset?.smtp?.host ?? ''),
+        smtp_port: a?.smtp_port ?? preset?.smtp?.port ?? 465,
+        smtp_security: a?.smtp_security ?? preset?.smtp?.security ?? 'ssl',
         sync_days: a?.sync_days ?? 90,
         signature_text: a?.signature_text ?? '',
     });
@@ -140,7 +164,7 @@ function AccountDialog({ account, onClose, setup, routes }) {
     const choosePreset = (key) => {
         setPresetKey(key);
         const p = setup.presets.find((x) => x.key === key);
-        if (p) form.setData((d) => ({ ...d, imap_host: p.imap.host, imap_port: p.imap.port, imap_security: p.imap.security }));
+        if (p) form.setData((d) => ({ ...d, imap_host: p.imap.host, imap_port: p.imap.port, imap_security: p.imap.security, smtp_host: p.smtp?.host ?? '', smtp_port: p.smtp?.port ?? 465, smtp_security: p.smtp?.security ?? 'ssl' }));
     };
     const close = () => { if (form.processing) return; form.reset(); form.clearErrors(); setShownTest(null); onClose(); };
     const submit = (e) => {
@@ -219,7 +243,20 @@ function AccountDialog({ account, onClose, setup, routes }) {
                         <Input id="imap_security" readOnly value={SECURITY[form.data.imap_security]} className="bg-card" />
                     </Field>
                 </div>
-                <p className="mt-2 text-xs text-muted-foreground">Certificates are always checked. Only public server names are accepted. Sending (SMTP) is set up in the next step.</p>
+                <div className="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_90px_130px]">
+                    <Field id="smtp_host" label="Outgoing server (SMTP)" error={form.errors.smtp_host}>
+                        <Input id="smtp_host" className="font-mono text-[13px]" value={form.data.smtp_host} placeholder="Leave empty to only read" onChange={(e) => setServer('smtp_host', e.target.value)} />
+                    </Field>
+                    <Field id="smtp_port" label="Port" error={form.errors.smtp_port}>
+                        <Select id="smtp_port" value={form.data.smtp_port} onChange={(e) => { const port = Number(e.target.value); form.setData((d) => ({ ...d, smtp_port: port, smtp_security: port === 587 ? 'starttls' : 'ssl' })); setPresetKey('custom'); }}>
+                            <option value={465}>465</option><option value={587}>587</option>
+                        </Select>
+                    </Field>
+                    <Field id="smtp_security" label="Encryption" error={form.errors.smtp_security}>
+                        <Input id="smtp_security" readOnly value={SECURITY[form.data.smtp_security]} className="bg-card" />
+                    </Field>
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">Certificates are always checked. Only public server names are accepted. Sending uses the same username and password.</p>
             </div>
 
             <div className="mt-5 grid gap-4 sm:grid-cols-2">
@@ -228,7 +265,7 @@ function AccountDialog({ account, onClose, setup, routes }) {
                         {setup.windows.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
                     </Select>
                 </Field>
-                <Field id="signature_text" label="Signature" error={form.errors.signature_text} hint="Used when sending from the portal (next step)." className="sm:col-span-2">
+                <Field id="signature_text" label="Signature" error={form.errors.signature_text} hint="Added below what you write, above the quoted message. Swapped when you change the From mailbox." className="sm:col-span-2">
                     <Textarea id="signature_text" rows={3} value={form.data.signature_text} onChange={(e) => set('signature_text', e.target.value)} />
                 </Field>
             </div>
@@ -237,6 +274,12 @@ function AccountDialog({ account, onClose, setup, routes }) {
                 <div role="status" className={`mt-5 flex gap-2 rounded-lg px-3 py-2 text-sm ${shownTest.receiving.ok ? 'bg-flag-ok-bg text-flag-ok' : 'bg-flag-high-bg text-flag-high'}`}>
                     {shownTest.receiving.ok ? <CheckCircle2 size={16} className="mt-0.5 shrink-0" aria-hidden /> : <CircleAlert size={16} className="mt-0.5 shrink-0" aria-hidden />}
                     <span><strong>Receiving:</strong> {shownTest.receiving.message}</span>
+                </div>
+            )}
+            {shownTest?.sending && (
+                <div role="status" className={`mt-2 flex gap-2 rounded-lg px-3 py-2 text-sm ${shownTest.sending.ok ? 'bg-flag-ok-bg text-flag-ok' : 'bg-flag-high-bg text-flag-high'}`}>
+                    {shownTest.sending.ok ? <CheckCircle2 size={16} className="mt-0.5 shrink-0" aria-hidden /> : <CircleAlert size={16} className="mt-0.5 shrink-0" aria-hidden />}
+                    <span><strong>Sending:</strong> {shownTest.sending.message}</span>
                 </div>
             )}
         </Modal>

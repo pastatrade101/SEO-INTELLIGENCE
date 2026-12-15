@@ -13,9 +13,10 @@ RUN npm run build
 
 FROM dunglas/frankenphp:1-php8.4-bookworm
 # opcache for speed, zip for Composer, pdo_pgsql for the Supabase database; drop the binary's
-# bind-port capability so it runs under no-new-privileges.
+# bind-port capability so it runs under no-new-privileges. Uploads up to 16 MB (mail attachments).
 RUN install-php-extensions opcache zip pdo_pgsql \
- && setcap -r /usr/local/bin/frankenphp
+ && setcap -r /usr/local/bin/frankenphp \
+ && printf 'upload_max_filesize = 16M\npost_max_size = 24M\nmemory_limit = 256M\n' > "$PHP_INI_DIR/conf.d/zz-mail.ini"
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /app
 COPY web/composer.json web/composer.lock ./

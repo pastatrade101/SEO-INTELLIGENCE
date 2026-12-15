@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Mailbox\Outbox;
 use App\Mailbox\Syncer;
 use App\Models\MailAccount;
 use Illuminate\Console\Command;
@@ -9,7 +10,8 @@ use Illuminate\Console\Command;
 /**
  * Reads the mailboxes whose turn it is (each every MAILBOX_SYNC_MINUTES, a
  * failing one less often) and writes changes made in the portal back to the
- * server. Run every minute by the web container's loop
+ * server, and sends anything the always-on mail:idle process has not (and
+ * tidies old attachments). Run every minute by the web container's loop
  * (deployment/docker/web-entrypoint.sh). MAILBOX_SYNC=off turns it off.
  * Prints counts only.
  */
@@ -19,8 +21,16 @@ class MailSync extends Command
 
     protected $description = 'Mail module: read the mailboxes that are due and write back changes';
 
-    public function handle(Syncer $syncer): int
+    public function handle(Syncer $syncer, Outbox $outbox): int
     {
+        // Sending normally goes out within seconds (mail:idle); this is the backstop if that process is down.
+        if (config('mailbox.send')) {
+            $r = $outbox->deliverDue();
+            if ($r['sent'] + $r['retrying'] + $r['failed'] > 0) {
+                $this->line(sprintf('mail send: sent=%d retrying=%d failed=%d', $r['sent'], $r['retrying'], $r['failed']));
+            }
+        }
+        $outbox->clean();
         if (! Syncer::enabled()) {
             $this->line('mail: off (MAILBOX_SYNC=off)');
 

@@ -5,7 +5,7 @@ import { useEffect, useId, useRef } from 'react';
 // on the backdrop closes it. With onSubmit the whole popup is one form, so
 // the footer buttons submit it. Mark the field to focus first with
 // data-autofocus.
-export default function Modal({ open, onClose, title, description, icon: Icon, children, footer, onSubmit, narrow = false }) {
+export default function Modal({ open, onClose, title, description, icon: Icon, children, footer, onSubmit, narrow = false, wide = false }) {
     const ref = useRef(null);
     const pressedBackdrop = useRef(false);
     const titleId = useId();
@@ -23,7 +23,7 @@ export default function Modal({ open, onClose, title, description, icon: Icon, c
     return (
         <dialog
             ref={ref}
-            className={`admin-modal ${narrow ? 'is-narrow' : ''}`}
+            className={`admin-modal ${narrow ? 'is-narrow' : ''} ${wide ? 'is-wide' : ''}`}
             aria-labelledby={titleId}
             onCancel={(e) => { e.preventDefault(); onClose(); }}
             onMouseDown={(e) => { pressedBackdrop.current = e.target === ref.current; }}

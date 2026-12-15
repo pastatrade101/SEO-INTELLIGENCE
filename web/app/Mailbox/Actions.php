@@ -24,6 +24,8 @@ final class Actions
     private const FLAGS = [
         'read' => ['seen', true, '\\Seen'], 'unread' => ['seen', false, '\\Seen'],
         'flag' => ['flagged', true, '\\Flagged'], 'unflag' => ['flagged', false, '\\Flagged'],
+        // Set by sending a reply (Outbox), never asked for directly.
+        'answered' => ['answered', true, '\\Answered'],
     ];
 
     private const TARGET = ['archive' => 'archive', 'trash' => 'trash', 'spam' => 'junk', 'not_spam' => 'inbox'];
@@ -110,7 +112,7 @@ final class Actions
             try {
                 $session->open($first->folder->path, true);
                 match ($first->action) {
-                    'read', 'unread', 'flag', 'unflag' => $session->store($uids, [self::FLAGS[$first->action][2]], self::FLAGS[$first->action][1]),
+                    'read', 'unread', 'flag', 'unflag', 'answered' => $session->store($uids, [self::FLAGS[$first->action][2]], self::FLAGS[$first->action][1]),
                     'move' => $session->move($uids, (string) $first->target?->path),
                     'delete' => $session->expunge($uids),
                 };
@@ -118,7 +120,7 @@ final class Actions
                 $done = $group->pluck('mail_message_id')->filter()->unique();
                 $stillWaiting = MailAction::whereIn('mail_message_id', $done)->where('status', 'pending')->pluck('mail_message_id');
                 // Flag changes are on the server now; moves stay pending until the new folder is read.
-                if (in_array($first->action, ['read', 'unread', 'flag', 'unflag'], true)) {
+                if (in_array($first->action, ['read', 'unread', 'flag', 'unflag', 'answered'], true)) {
                     MailMessage::whereIn('id', $done->diff($stillWaiting))
                         ->whereDoesntHave('locations', fn ($q) => $q->whereNull('uid'))
                         ->update(['pending_until' => null]);

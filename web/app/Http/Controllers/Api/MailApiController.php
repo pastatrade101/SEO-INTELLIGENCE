@@ -8,12 +8,15 @@ use App\Http\Controllers\Controller;
 use App\Mailbox\ActionRefused;
 use App\Mailbox\Actions;
 use App\Mailbox\MailError;
+use App\Mailbox\Outbox;
+use App\Mailbox\OutboxRefused;
 use App\Mailbox\Reader;
 use App\Mailbox\SealException;
 use App\Mailbox\Syncer;
 use App\Models\MailAccount;
 use App\Models\MailAttachment;
 use App\Models\MailFolder;
+use App\Models\MailOutbox;
 use App\Models\MailThread;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,15 +25,15 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * /api/mail/* for the Makutano Sites phone app, field for field as the app
- * reads them (docs/mail-module.md). Read, search, mark, file and download in
- * step 1; sending comes in step 2 (until then can_send is false and the app
- * shows no reply bar).
+ * reads them (docs/mail-module.md): read, search, mark, file and download,
+ * and write, reply, forward, drafts and the outbox. "Queued" is not "sent":
+ * the app watches the outbox until a message says sent.
  */
 class MailApiController extends Controller
 {
-    public function overview(Reader $reader): JsonResponse
+    public function overview(Request $request, Reader $reader): JsonResponse
     {
-        return Envelope::ok($reader->overview());
+        return Envelope::ok($reader->overview((int) $request->user()->id));
     }
 
     public function sync(string $account, Syncer $syncer): JsonResponse
@@ -74,7 +77,7 @@ class MailApiController extends Controller
     {
         $images = $request->query('images');
 
-        return Envelope::ok($reader->thread(MailThread::findOrFail(self::id($thread)), is_string($images) ? mb_substr($images, 0, 500) : null));
+        return Envelope::ok($reader->thread(MailThread::findOrFail(self::id($thread)), is_string($images) ? mb_substr($images, 0, 500) : null, (int) $request->user()->id));
     }
 
     public function updateThread(Request $request, string $thread): JsonResponse
@@ -133,9 +136,72 @@ class MailApiController extends Controller
         return Envelope::ok(['contacts' => mb_strlen($q) < 2 ? [] : $reader->contacts($q)]);
     }
 
-    public function outbox(): JsonResponse
+    /** The raw file is the body; ?filename=&type= name it. */
+    public function upload(Request $request, Outbox $outbox): JsonResponse
     {
-        return Envelope::ok(['items' => []]);
+        $name = (string) $request->query('filename', '');
+        $type = (string) $request->query('type', 'application/octet-stream');
+        $bytes = $request->getContent();
+        if ($name === '' || mb_strlen($name) > 255) {
+            return Envelope::error(422, 'validation', 'Give the file a name (?filename=).', 'filename');
+        }
+
+        return self::guard(function () use ($request, $outbox, $name, $type, $bytes) {
+            $u = $outbox->upload((int) $request->user()->id, $name, $type, $bytes);
+
+            return Envelope::ok(['id' => (string) $u->id, 'filename' => $u->filename, 'size_bytes' => $u->size_bytes, 'content_type' => $u->content_type], 'Uploaded', 201);
+        });
+    }
+
+    /** 202 when queued, 200 for the same idempotency key again. The phone sends at once (no undo wait). */
+    public function send(Request $request, Outbox $outbox): JsonResponse
+    {
+        $v = $request->validate(Outbox::rules());
+
+        return self::guard(function () use ($v, $request, $outbox) {
+            [$row, $replay] = $outbox->queue($v, (int) $request->user()->id, 0);
+
+            return Envelope::ok(['id' => (string) $row->id, 'status' => $row->status], $replay ? 'Already queued' : 'Queued', $replay ? 200 : 202);
+        });
+    }
+
+    public function saveDraft(Request $request, Outbox $outbox): JsonResponse
+    {
+        $v = $request->validate(Outbox::rules());
+
+        return self::guard(fn () => Envelope::ok(['id' => (string) $outbox->saveDraft($v, (int) $request->user()->id)->id]));
+    }
+
+    public function discardDraft(Request $request, string $id, Outbox $outbox): JsonResponse
+    {
+        return self::guard(function () use ($request, $id, $outbox) {
+            $outbox->discardDraft(self::own($request, $id));
+
+            return Envelope::ok(null, 'Discarded');
+        });
+    }
+
+    public function outbox(Request $request): JsonResponse
+    {
+        return Envelope::ok(['items' => Outbox::listFor((int) $request->user()->id)]);
+    }
+
+    public function retry(Request $request, string $id, Outbox $outbox): JsonResponse
+    {
+        return self::guard(function () use ($request, $id, $outbox) {
+            $outbox->retry(self::own($request, $id), $request->boolean('confirm_maybe_sent'));
+
+            return Envelope::ok(['id' => $id, 'status' => 'queued']);
+        });
+    }
+
+    public function cancel(Request $request, string $id, Outbox $outbox): JsonResponse
+    {
+        return self::guard(function () use ($request, $id, $outbox) {
+            $outbox->cancel(self::own($request, $id));
+
+            return Envelope::ok(['id' => $id, 'status' => 'cancelled']);
+        });
     }
 
     public function assignees(Reader $reader): JsonResponse
@@ -146,6 +212,25 @@ class MailApiController extends Controller
     public function templates(): JsonResponse
     {
         return Envelope::ok(['templates' => []]);
+    }
+
+    public function renderTemplate(): JsonResponse
+    {
+        return Envelope::error(404, 'not_found', 'This site has no mail templates.');
+    }
+
+    private static function own(Request $request, string $id): MailOutbox
+    {
+        return MailOutbox::where('user_id', $request->user()->id)->findOrFail(self::id($id));
+    }
+
+    private static function guard(callable $fn): JsonResponse
+    {
+        try {
+            return $fn();
+        } catch (OutboxRefused $e) {
+            return Envelope::error($e->status, $e->reason, $e->getMessage(), $e->field);
+        }
     }
 
     private static function id(string $id): int

@@ -170,7 +170,23 @@ class QuoteRequestTest extends TestCase
         $this->post(route('scans.quote', $scan), $this->payload(['company_site' => 'http://spam.example']))
             ->assertSessionHasErrors('company_site');
 
+        $this->post(route('scans.quote', $scan), $this->payload(['company_site' => 'cheap pills www.spam.example']))
+            ->assertSessionHasErrors('company_site');
+
         $this->assertSame(0, QuoteRequest::count());
+    }
+
+    public function test_an_autofilled_company_name_in_the_hidden_field_still_reaches_the_owner(): void
+    {
+        $this->configure();
+        Http::fake(['api.resend.com/*' => Http::response(['id' => 'abc'])]);
+        $scan = $this->scan();
+
+        $this->post(route('scans.quote', $scan), $this->payload(['company_site' => 'Pastatrade101 Ltd']))
+            ->assertSessionHasNoErrors();
+
+        $this->assertSame(1, QuoteRequest::count());
+        $this->assertSame('sent', QuoteRequest::first()->delivery);
     }
 
     public function test_pages_receive_a_cleaned_contact(): void

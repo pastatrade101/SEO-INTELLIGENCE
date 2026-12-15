@@ -140,6 +140,28 @@ final class ImapSession implements MailSession
         }
     }
 
+    public function append(string $path, string $raw, array $flags): void
+    {
+        $this->call(fn () => $this->wire->appendMessage($path, $raw, $flags), 'save a copy of the message');
+    }
+
+    public function findMessageId(string $messageId): array
+    {
+        // Only the characters a Message-ID may have, so nothing else reaches the command line.
+        if ($messageId === '' || preg_match('/^[A-Za-z0-9.!#$%&\'*+\/=?^_`{|}~@-]{1,250}$/', $messageId) !== 1) {
+            return [];
+        }
+        $ids = $this->call(fn () => $this->wire->search(['HEADER', 'Message-ID', '"<'.$messageId.'>"'])->data(), 'search a folder');
+        $uids = [];
+        foreach ((array) $ids as $id) {
+            if (is_scalar($id) && ctype_digit((string) $id)) {
+                $uids[] = (int) $id;
+            }
+        }
+
+        return array_values(array_unique($uids));
+    }
+
     public function close(): void
     {
         try {

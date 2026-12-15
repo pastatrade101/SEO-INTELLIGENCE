@@ -116,7 +116,7 @@ class SiteAppController extends Controller
             'name' => $user->name ?: $user->email,
             'role' => 'owner',
             'role_name' => 'Owner',
-            'permissions' => ['mail.view'],
+            'permissions' => ['mail.view', 'mail.send'],
             'exp' => $token?->expires_at?->getTimestamp(),
         ];
     }

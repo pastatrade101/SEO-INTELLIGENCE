@@ -4,10 +4,13 @@ The business mailboxes (info@pastatrade101.com, on Hostinger Email) read inside 
 **Admin → Mail**, and on the **Makutano Sites** phone app's Mail tab. Quote requests from the
 portfolio and from SEO Check arrive at info@, so they can be read and filed in one place.
 
-Step 1 (this module): read, search, mark read/unread, flag, archive, junk, trash, delete from Trash,
-attachments, conversation status, new-mail alerts on the phone. Step 2 (later): reply, forward, new
-mail, sending through SMTP, signature. Until then `can_send` is false everywhere and the admin offers
-"Reply in your e-mail app" (a mailto link).
+Step 1: read, search, mark read/unread, flag, archive, junk, trash, delete from Trash, attachments,
+conversation status, new-mail alerts on the phone. Step 2: write like webmail: **Compose**, **Reply**,
+**Reply all**, **Forward** (with the original's files), attachments, the mailbox's signature, drafts
+saved as you write and kept in the mailbox's Drafts folder, **Undo send**, the copy in Sent, and an
+**Outbox** for what is on its way or could not be sent. Keys in the admin: `c` new message, `r` reply,
+`a` reply all, `f` forward. A mailbox without an outgoing server (SMTP) stays read only
+(`can_send` false).
 
 ## How it works
 
@@ -17,6 +20,15 @@ mail, sending through SMTP, signature. Until then `can_send` is false everywhere
   `BODY.PEEK[]`, so reading here never marks mail read on the server. New mail is fetched in batches
   of 40; older mail inside the chosen window (30 / 90 / 365 days / everything) is brought in newest
   first, 400 messages a pass. A folder whose UIDVALIDITY changed is read again without doubles.
+- **Instant mail (IMAP IDLE).** `php artisan mail:idle`, kept running by the web container, holds one
+  IDLE line open to each connected inbox (opened read-only with `EXAMINE`). When the server announces
+  new mail (`* n EXISTS`), or a change made in webmail (`EXPUNGE`, `FETCH`), the mailbox is read
+  within about two seconds and the phone alert goes out. The line is renewed every 10 minutes
+  (servers drop an IDLE after ~30); a dropped line is opened again after 5 s, then 15 s, 1, 5 and
+  15 minutes, and the mailbox is read once in case mail came meanwhile. A refused password waits for
+  new settings; a server without IDLE keeps the scheduled read alone. The scheduled read stays as the
+  safety net either way. Mailboxes shows "Instant" on a mailbox whose line is open.
+  `MAILBOX_IDLE=off` turns it off.
 - **Two ways.** Read/flag changes made in webmail come back on the next pass. Changes made here show
   at once, are queued (`mail_actions`) and written to the server at the start of the next pass;
   `pending_until` keeps them from being undone by an older server state. Mail deleted in webmail
@@ -26,10 +38,28 @@ mail, sending through SMTP, signature. Until then `can_send` is false everywhere
   message links are merged.
 - **Weekly monitor tests.** Replies to the contact-form test ("SITE MONITOR TEST", `SM-XXXXXXXX`)
   are kept out of the inbox and counted under **Test messages**. They never push.
-- **Alerts.** Only fresh mail in an inbox that was already read once, not sent by the mailbox itself,
+- **Alerts.** Sent as soon as the mail is read: within seconds with the instant line, else at the
+  next scheduled read. Only fresh mail in an inbox that was already read once, not sent by the mailbox itself,
   not automatic (auto-replies, bulk), not a test. Sender and subject only, never the text. More than
   five at once become one "N new emails" alert. Sent through Makutano Connect
   (`MAKUTANO_CONNECT_KEY`) to every portal admin's registered phones, topic `mail`.
+- **Sending.** Send puts the message in the outbox (`mail_outbox`) with a fixed Message-ID and the
+  request's idempotency key, so pressing Send twice, or a phone retrying, sends once. In the admin it
+  waits `MAILBOX_UNDO_SECONDS` (default 10) for **Undo**, which turns it back into a draft; the phone
+  sends at once. `mail:idle` sends due messages every ~2 s (`mail:sync` each minute as the backstop)
+  through the mailbox's SMTP server (Hostinger: `smtp.hostinger.com:465`, filled in automatically),
+  then saves the copy in Sent unless the server already filed one, and marks the original \Answered.
+  A reply carries In-Reply-To and References, so it joins the conversation everywhere. "Sent" means the
+  server answered 250, nothing less. A temporary refusal is retried after 1, 5, 20, 60 minutes; a
+  refusal (5xx, wrong password) fails with the server's reason and **Try again**. A line cut after the
+  message went out is marked "may already have reached them" and asks before sending again. A send
+  stuck more than 10 minutes (a crash) is released and never sent twice blindly. Bcc never appears
+  in the headers; the Sent copy keeps it for you. `MAILBOX_SEND=off` stops all sending (messages wait).
+- **Drafts.** Saved about 4 s after you stop typing and when the popup closes; each save replaces the
+  copy in the mailbox's Drafts folder (flagged \Draft), so webmail shows it too. Sending or Discard
+  removes it. Attachments: 15 MB a file, 20 MB a message, no programs or scripts (`.exe`, `.js`,
+  `.bat`, …); uploads that were never sent are deleted after 2 days. Uploads live in the container's
+  storage, so a rebuild between upload and Send loses them (Send then says which file is missing).
 - **Failures.** A connection problem is retried after 1, 2, 5, 15, 30, 60 minutes. A refused
   password, a refused server name or a missing key waits until the mailbox settings are fixed
   (Admin → Mail → Mailboxes → Fix settings).
@@ -54,7 +84,7 @@ mail, sending through SMTP, signature. Until then `can_send` is false everywhere
 
 The app signs in at `https://seo.pastatrade101.com` with a portal admin's Supabase account. It gets
 a bearer token (`pt_…`, stored only as a SHA-256 hash, `MAILBOX_APP_TOKEN_DAYS`, default 90) and
-permissions `["mail.view"]`, so it shows Mail and More only. A cookie never counts on `/api`.
+permissions `["mail.view", "mail.send"]`, so it shows Mail and More only. A cookie never counts on `/api`.
 
 | Method | Path | Notes |
 | --- | --- | --- |
@@ -71,7 +101,21 @@ permissions `["mail.view"]`, so it shows Mail and More only. A cookie never coun
 | POST | `/api/mail/actions` | `{action, thread_ids?, message_ids?, target_folder_id?}`; `delete` only from Trash (`not_in_trash`) |
 | POST | `/api/mail/accounts/{id}/sync` | pull to refresh |
 | GET | `/api/mail/attachments/{id}` | the file |
-| GET | `/api/mail/contacts`, `/outbox`, `/assignees`, `/templates` | small lists (outbox and templates empty in step 1) |
+| GET | `/api/mail/contacts`, `/assignees`, `/templates` | small lists (templates empty) |
+| POST | `/api/mail/uploads?filename=…&type=…` | the file as the raw body → `data.id` (201); 15 MB, no programs |
+| POST | `/api/mail/send` | see below → 202 `data.item` (200 with `replay: true` for the same key); sent at once |
+| POST | `/api/mail/drafts` | same fields, saves a draft (`draft_id` to update) → `data.item` |
+| DELETE | `/api/mail/drafts/{id}` | discard |
+| GET | `/api/mail/outbox` | drafts, on its way, failed, and sent in the last 2 days |
+| POST | `/api/mail/outbox/{id}/retry` | `{confirm_maybe_sent: true}` needed when `maybe_sent` (409 otherwise) |
+| POST | `/api/mail/outbox/{id}/cancel` | only while still waiting |
+
+Send and draft fields: `account_id`, `idempotency_key` (a new UUID per message, kept across retries of
+the same send), `mode` (`new`, `reply`, `reply_all`, `forward`), `reply_to_message_id` (the message
+answered or forwarded), `to` / `cc` / `bcc` (`[{name?, address}]`), `subject`, `body_text`,
+`upload_ids`, `forward_attachment_ids` (files of the original kept on a forward), `draft_id`. A
+conversation's answer (`/threads/{id}`) lists `outbox` (on its way or failed: `status`, `error`,
+`maybe_sent`, `to`, `attempts`) and your `drafts`; the phone shows them under the conversation.
 
 Every answer is `{success, message, data}`; errors are `{success: false, message, errors: [{code}]}`.
 A 401 signs the phone out. `/api/v1/*` and `/health/*` still go to the engine
@@ -88,10 +132,18 @@ A 401 signs the phone out. `/api/v1/*` and `/health/*` still go to the engine
    **Test connection**, then **Connect**. The first mail shows within a minute or two.
 5. Optional, for phone alerts: a Makutano Connect business for Pastatrade101, its API key as
    `MAKUTANO_CONNECT_KEY`, restart `seo-web`.
+6. Sending (step 2): nothing to set for Hostinger; the outgoing server is filled in from the preset,
+   and the step 2 migration fills it for a Hostinger mailbox connected before. **Test
+   connection** then also signs in to the outgoing server and says "Nothing was sent". The web image
+   raises PHP's upload limits (`zz-mail.ini`: 16 MB a file, 24 MB a request).
 
 ## Local development
 
 `MAILBOX_DEV_FAKE=true` (local or testing only) lets a server name ending in `.fake-mail.test` use a
 pretend mailbox kept in `storage/app/fake-mail`, filled with eight sample mails on example.test
-addresses. Tests use the in-memory version (`tests/Feature/MailboxTest.php`,
+addresses. Its outgoing server is `smtp.<same name>` (a mailbox on `imap.x.fake-mail.test` sends
+through `smtp.x.fake-mail.test`): mail to the mailbox's own address lands in its inbox, addresses at
+`refuse.example.test` are refused, at `later.example.test` asked to try later, at `cut.example.test`
+cut off after the message (the "may already have reached them" case). Tests use the in-memory version
+(`tests/Feature/MailboxTest.php`, `tests/Feature/MailSendTest.php`, `tests/Feature/MailIdleTest.php`,
 `tests/Feature/SiteAppApiTest.php`, `tests/Unit/MailboxPartsTest.php`).
