@@ -6,6 +6,8 @@ use App\Http\Api\Envelope;
 use App\Http\Controllers\Controller;
 use App\Models\CheckLog;
 use App\Models\Scan;
+use App\Services\EngineException;
+use App\Services\ScanTracker;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -17,8 +19,12 @@ use Illuminate\Validation\Rule;
  */
 class CheckApiController extends Controller
 {
-    public function index(Request $request): JsonResponse
+    public function index(Request $request, ScanTracker $tracker): JsonResponse
     {
+        // A visitor may leave before their check ends: ask the engine about
+        // the checks still running, as the admin Checks page does. The scan's
+        // update copies the end into the log.
+        $tracker->refreshRunning();
         $v = $request->validate([
             'q' => ['nullable', 'string', 'max:200'],
             'intent' => ['nullable', Rule::in(array_keys(CheckLog::INTENTS))],
@@ -45,10 +51,18 @@ class CheckApiController extends Controller
         ]);
     }
 
-    public function show(string $check): JsonResponse
+    public function show(string $check, ScanTracker $tracker): JsonResponse
     {
         $log = CheckLog::query()->findOrFail(preg_match('/^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$/', $check) ? $check : '');
         $scan = $log->scan_id !== null ? Scan::find($log->scan_id) : null;
+        if ($scan !== null && ! $scan->isFinished()) {
+            try {
+                $tracker->refresh($scan);
+                $log->refresh();
+            } catch (EngineException) {
+                // The engine is busy or down: the last known state is answered.
+            }
+        }
 
         return Envelope::ok(self::row($log, $scan));
     }

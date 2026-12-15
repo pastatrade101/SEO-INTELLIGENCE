@@ -68,7 +68,12 @@ Check:
 
 `report` is `null` once seo:prune has deleted the check.
 
-A check whose visitor left before it ended stays `running` in the log until someone looks at it. The admin Checks page refreshes running checks with the engine, and that updates the log too.
+A visitor may leave before their check ends. These ask the engine how a still-running check ended, and the result reaches the log through the scan's update:
+- `GET /api/checks` refreshes the running checks, as the admin Checks page does;
+- `GET /api/checks/{id}` refreshes that one check;
+- seo:prune refreshes a check before it deletes it.
+
+An engine that is down stops the refresh at the first error, and the last known state is answered.
 
 ## Admin
 

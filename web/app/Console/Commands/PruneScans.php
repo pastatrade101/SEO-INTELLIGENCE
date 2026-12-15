@@ -6,6 +6,7 @@ use App\Models\CheckLog;
 use App\Models\Scan;
 use App\Services\AppSettings;
 use App\Services\EngineException;
+use App\Services\ScanTracker;
 use App\Services\SeoEngine;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
@@ -25,7 +26,7 @@ class PruneScans extends Command
 
     protected $description = 'Delete checks, and the engine data for their sites, once they are past the keep time';
 
-    public function handle(SeoEngine $engine, AppSettings $settings): int
+    public function handle(SeoEngine $engine, AppSettings $settings, ScanTracker $tracker): int
     {
         $months = (int) config('seo.check_log_months');
         if ($months > 0) {
@@ -50,6 +51,17 @@ class PruneScans extends Command
             // only when the last of them is past the keep time.
             if (! $scans->every(fn (Scan $s) => self::expired($s, $hours))) {
                 continue;
+            }
+            // A check whose visitor left before it ended: ask the engine how
+            // it ended first, so the check log keeps the result.
+            foreach ($scans as $scan) {
+                if (! $scan->isFinished()) {
+                    try {
+                        $tracker->refresh(Scan::find($scan->id) ?? $scan);
+                    } catch (EngineException) {
+                        // Deleted as before; the log keeps the last known state.
+                    }
+                }
             }
             try {
                 $result = $engine->deleteWebsite((string) $websiteId);

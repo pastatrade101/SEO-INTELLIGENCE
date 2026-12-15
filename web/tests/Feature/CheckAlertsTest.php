@@ -183,6 +183,56 @@ class CheckAlertsTest extends TestCase
         $this->withToken($token)->getJson('/api/auth/me')->assertJsonPath('data.permissions', ['mail.view', 'mail.send', 'checks.view']);
     }
 
+    public function test_the_phone_learns_how_a_check_ended_after_its_visitor_left(): void
+    {
+        $token = AppToken::issue($this->admin, 'Phone')[1];
+        $this->post('/scans', ['url' => self::HOST, 'intent' => 'own_site']);
+        $scan = Scan::sole();
+        $log = CheckLog::sole();
+        $ended = ['status' => 'failed', 'error' => 'Site refused', 'pages_discovered' => 1, 'pages_crawled' => 0, 'pages_failed' => 1, 'pages_skipped' => 0, 'stats' => ['setup_done' => true]];
+
+        // First the engine is down, then it reports the end.
+        $down = true;
+        Http::fake(['engine.test/api/v1/orgs/org-1/crawls/*' => function () use (&$down, $ended) {
+            return $down ? Http::response(['error' => ['message' => 'down']], 503) : Http::response($ended);
+        }]);
+        $this->withToken($token)->getJson('/api/checks/'.$log->id)->assertOk()->assertJsonPath('data.status', 'running');
+
+        $down = false;
+        $this->withToken($token)->getJson('/api/checks')->assertOk()->assertJsonPath('data.items.0.status', 'failed');
+        $this->assertSame('failed', $scan->fresh()->status);
+        $this->assertNotNull($log->fresh()->finished_at);
+    }
+
+    public function test_one_check_is_brought_up_to_date_when_the_phone_opens_it(): void
+    {
+        $token = AppToken::issue($this->admin, 'Phone')[1];
+        $this->post('/scans', ['url' => self::HOST, 'intent' => 'own_site']);
+        $scan = Scan::sole();
+        Http::fake(['engine.test/api/v1/orgs/org-1/crawls/'.$scan->crawl_id => Http::response(['status' => 'cancelled', 'pages_discovered' => 2, 'pages_crawled' => 1, 'pages_failed' => 0, 'pages_skipped' => 0, 'stats' => ['setup_done' => true]])]);
+
+        $this->withToken($token)->getJson('/api/checks/'.CheckLog::sole()->id)->assertOk()
+            ->assertJsonPath('data.status', 'cancelled')
+            ->assertJsonPath('data.report.url', route('scans.results', $scan));
+    }
+
+    public function test_prune_asks_how_a_left_check_ended_before_deleting_it(): void
+    {
+        $this->post('/scans', ['url' => self::HOST, 'intent' => 'own_site']);
+        $scan = Scan::sole();
+        $this->travel(4)->hours();
+        Http::fake([
+            'engine.test/api/v1/orgs/org-1/crawls/'.$scan->crawl_id => Http::response(['status' => 'failed', 'error' => 'Timed out', 'pages_discovered' => 1, 'pages_crawled' => 0, 'pages_failed' => 1, 'pages_skipped' => 0, 'stats' => ['setup_done' => true]]),
+            'engine.test/api/v1/orgs/org-1/websites/'.self::WEBSITE => Http::response(null, 204),
+        ]);
+        config(['seo.keep_hours' => 1]);
+        $this->travel(2)->hours();
+
+        $this->artisan('seo:prune')->assertSuccessful();
+        $this->assertSame(0, Scan::count());
+        $this->assertSame('failed', CheckLog::sole()->status, 'the log keeps the end the engine reported');
+    }
+
     public function test_prune_removes_log_entries_older_than_the_keep_months(): void
     {
         $old = CheckLog::create(['url' => 'https://a.example', 'host' => 'a.example', 'max_pages' => 100]);
