@@ -42,6 +42,11 @@ class Review extends Model
 
     public const CODE_LENGTH = 8;
 
+    /** A review's length: about two or three sentences, so the cards on pastatrade101.com stay one size. */
+    public const TEXT_MIN = 60;
+
+    public const TEXT_MAX = 280;
+
     protected $fillable = [
         'code', 'client_name', 'client_company', 'project', 'email', 'note', 'status',
         'name', 'company', 'rating', 'body', 'language', 'consent',

@@ -45,7 +45,7 @@ class ReviewsTest extends TestCase
     private function review(array $over = []): array
     {
         return $over + ['name' => 'Neema J.', 'company' => 'Goldfinch Adventures', 'rating' => 5,
-            'text' => "Fast, clear and the site brings us bookings.\nAsante!", 'language' => 'en', 'consent' => true];
+            'text' => "Fast, clear work, and the new site brings us bookings every week.\nAsante!", 'language' => 'en', 'consent' => true];
     }
 
     /** @return list<Request> */
@@ -106,15 +106,16 @@ class ReviewsTest extends TestCase
             ->assertJsonPath('data.review.rating', 5);
 
         $review->refresh();
-        $this->assertSame(['submitted', 'Neema J.', 5, "Fast, clear and the site brings us bookings.\nAsante!", 'en', true],
+        $this->assertSame(['submitted', 'Neema J.', 5, "Fast, clear work, and the new site brings us bookings every week.\nAsante!", 'en', true],
             [$review->status, $review->name, $review->rating, $review->body, $review->language, $review->consent]);
+        $this->postJson($url, $this->review(['text' => str_repeat('Kazi nzuri. ', 30)]))->assertStatus(422)->assertJsonFragment(['field' => 'text']);
         [$mail] = $this->mails();
         $this->assertSame(['owner@example.net'], $mail['to']);
         $this->assertSame('New review: Neema J. ★★★★★', $mail['subject']);
         $this->assertStringContainsString(route('admin.reviews.index'), $mail['text']);
 
         // Until it is published the client can still change it.
-        $this->postJson($url, $this->review(['rating' => 4, 'language' => 'sw', 'text' => 'Kazi nzuri sana, tovuti inaleta wateja.']))->assertOk();
+        $this->postJson($url, $this->review(['rating' => 4, 'language' => 'sw', 'text' => 'Kazi nzuri sana. Tovuti mpya inaleta wateja kutoka nje kila wiki.']))->assertOk();
         $this->assertSame('Review changed: Neema J. ★★★★☆', $this->mails()[1]['subject']);
         $this->assertSame(['sw', 4], [$review->fresh()->language, $review->fresh()->rating]);
         $this->getJson($url)->assertJsonPath('data.state', 'submitted')->assertJsonPath('data.review.language', 'sw');

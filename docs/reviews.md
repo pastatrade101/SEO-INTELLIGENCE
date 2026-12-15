@@ -12,7 +12,7 @@ pastatrade101.com home page (`#reviews`, "What clients say") once the admin publ
 2. **The client opens the link.** The page (`review/index.html` in the portfolio, built by
    `tools/build.mjs`, script `assets/review.js`) greets them by name, in English or Kiswahili
    (they switch at the top; a phone set to Swahili starts in Kiswahili). Stars 1–5, the review
-   (10–1200 characters), the name and company to show, and consent. The review is stored in the
+   (60–280 characters, about two or three sentences, so the home page cards stay one size), the name and company to show, and consent. The review is stored in the
    language the page was in. A hidden field catches bots.
 3. **The owner is told.** "New review: Neema J. ★★★★★" goes to `seo.contact.email`
    (info@) through Resend, the quote form's account, so it reaches the phone like any mail.

@@ -55,7 +55,8 @@ class ReviewApiController extends Controller
             'name' => ['required', 'string', 'min:2', 'max:80'],
             'company' => ['nullable', 'string', 'max:120'],
             'rating' => ['required', 'integer', 'between:1,5'],
-            'text' => ['required', 'string', 'min:10', 'max:1200'],
+            // Two or three sentences: the portfolio's cards are one height, so the reviews are of a size.
+            'text' => ['required', 'string', 'min:'.Review::TEXT_MIN, 'max:'.Review::TEXT_MAX],
             'language' => ['required', Rule::in(array_keys(Review::LANGUAGES))],
             'consent' => ['accepted'],
             // A field people never see: a bot that fills it is answered as if it worked.
