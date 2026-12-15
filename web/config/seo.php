@@ -90,6 +90,10 @@ return [
         // minutes so sites on one server are not all loaded at once.
         'form_check_at' => '06:00',
         'form_spread_minutes' => 10,
+        // Weekly test messages (clients who agreed in writing): the day and
+        // local time the first one goes out, then every week at that slot.
+        'form_test_day' => 'tuesday',
+        'form_test_at' => '10:00',
         // Seconds the status board keeps engine answers.
         'board_cache_seconds' => 60,
         // Where the checking server is, for the report's small print ("in Germany"). Empty: not said.

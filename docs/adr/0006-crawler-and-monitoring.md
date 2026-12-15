@@ -45,11 +45,18 @@ Phase 2 adds outbound HTTP to arbitrary customer websites (crawler, monitors, we
 **Link suggestions.** Deterministic phrase matching (Aho-Corasick) of each target page's H1 or title in other pages' text. Ambiguous phrases are skipped and existing links are never suggested again. There are at most 5 per target and 500 per crawl. They are suggestions only; nothing is written to the website.
 
 **Monitoring and incidents.**
-- Monitors (`http`, `ssl`, `dns`, `robots`, `sitemap`) are scheduled by the minute-level `ops.dispatch` job. A failure threshold applies before a monitor counts as down. Targets must be the website's own hosts.
+- Monitors (`http`, `ssl`, `dns`, `robots`, `sitemap`, `form`, `submit`) are scheduled by the minute-level `ops.dispatch` job. A failure threshold applies before a monitor counts as down. Targets must be the website's own hosts.
 - Incidents are deduplicated by key, with one active incident per key (partial unique index).
 - Notifications go out only on creation, escalation, reminders (if the channel asks for them) and recovery, to avoid alert fatigue. Maintenance windows record deliveries as `suppressed`.
 - Webhooks are HMAC-SHA256 signed (`X-SEO-Timestamp`, `X-SEO-Signature: v1=...`). Secrets are encrypted with the master key and bound to the channel id as AAD; they are shown once.
 - E-mail is sent over SMTP (lettre) only when `SEO_SMTP_URL` is configured. Otherwise e-mail channels are refused, and planned e-mail deliveries are recorded as failed with the reason.
+
+**Form checks and test messages (Client Site Monitor).**
+- `form` monitors are passive: once a day the page is loaded and the form (fields, security token, the address it sends to) or a booking widget's script is checked. Nothing is submitted.
+- `submit` monitors send one clearly labelled test message through a client's form, at most weekly, and only with the client's written OK, which is stored in the monitor's config (`consent.agreed_by`, `agreed_on`, `how`) and required by the API. The message gives the monitor inbox as the sender's e-mail and carries a reference derived from the job id (`SM-XXXXXXXX`).
+- The worker reads the monitor inbox read-only over IMAP (`EXAMINE`, `BODY.PEEK`) and passes when the site's reply e-mail with the reference arrives within `wait_seconds` (default 10 minutes). A retried job finds its own message instead of sending another: the inbox is searched before anything is sent, and a test message is never re-sent on the spot. No CAPTCHA is ever solved or bypassed: when a site asks for one, the test is reported as failed with the site's own reason.
+- If the inbox cannot be read, nothing is sent and the result is `degraded` ("Test message not sent"); a sent message whose reply e-mail does not arrive, or a refusal, is `down` at once ("Test message failed"), with a critical incident.
+- The inbox is configured with `SEO_MONITOR_INBOX_URL` (`imaps://host:993`), `SEO_MONITOR_INBOX_USER` and `SEO_MONITOR_INBOX_PASSWORD`: all three or none. Without them every test message is reported as not sent.
 
 ## Not done (honest limits)
 - **JavaScript rendering:** a website with `render_javascript: true` is refused with an explanation. Nothing silently falls back.

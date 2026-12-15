@@ -43,4 +43,4 @@ export function every(seconds) {
     return `every ${Math.round(seconds / 86400)} day${seconds >= 172800 ? 's' : ''}`;
 }
 
-export const KIND_LABEL = { http: 'Home page', ssl: 'Certificate', dns: 'DNS', robots: 'robots.txt', sitemap: 'Sitemap', form: 'Form' };
+export const KIND_LABEL = { http: 'Home page', ssl: 'Certificate', dns: 'DNS', robots: 'robots.txt', sitemap: 'Sitemap', form: 'Form', submit: 'Test message' };

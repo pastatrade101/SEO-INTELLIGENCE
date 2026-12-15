@@ -229,21 +229,41 @@ class MonthlyReports
             ])
             ->values()->all();
 
-        // Form checks: days passed out of days checked, with the reason for each failed day.
-        $forms = $monitors->where('kind', 'form')->map(function ($m) use ($first, $lastDay) {
-            $days = $first->lte($lastDay)
-                ? MonitorDaily::where('monitor_id', $m['id'])->whereBetween('day', [$first->toDateString(), $lastDay->toDateString()])
-                    ->where('checks', '>', 0)->orderBy('day')->get()
-                : collect();
+        // Form checks: days passed out of days checked, with the reason for
+        // each failed day. Weekly test messages: tests passed out of tests
+        // sent; a week the test could not be sent (our inbox) is listed too.
+        $forms = $monitors->whereIn('kind', ['form', 'submit'])->sortBy(fn ($m) => $m['kind'] === 'submit' ? 1 : 0)
+            ->map(function ($m) use ($first, $lastDay) {
+                $days = $first->lte($lastDay)
+                    ? MonitorDaily::where('monitor_id', $m['id'])->whereBetween('day', [$first->toDateString(), $lastDay->toDateString()])
+                        ->where('checks', '>', 0)->orderBy('day')->get()
+                    : collect();
+                if ($m['kind'] === 'submit') {
+                    $sent = $days->filter(fn (MonitorDaily $d) => $d->up + $d->down > 0);
 
-            return [
-                'name' => (string) $m['name'],
-                'page' => (string) $m['target'],
-                'days_checked' => $days->count(),
-                'days_passed' => $days->where('down', 0)->count(),
-                'failures' => $days->where('down', '>', 0)->map(fn (MonitorDaily $d) => ['day' => $d->day, 'note' => $d->note])->values()->all(),
-            ];
-        })->values()->all();
+                    return [
+                        'name' => (string) $m['name'],
+                        'page' => (string) ($m['config']['page'] ?? $m['target']),
+                        'test' => true,
+                        'days_checked' => $sent->count(),
+                        'days_passed' => $sent->filter(fn (MonitorDaily $d) => $d->down === 0)->count(),
+                        'failures' => $days->filter(fn (MonitorDaily $d) => $d->down > 0 || $d->up + $d->down === 0)
+                            ->map(fn (MonitorDaily $d) => ['day' => $d->day, 'note' => $d->down > 0
+                                ? $d->note
+                                : 'no test message was sent that week (a problem on our side, not your website)'])
+                            ->values()->all(),
+                    ];
+                }
+
+                return [
+                    'name' => (string) $m['name'],
+                    'page' => (string) $m['target'],
+                    'test' => false,
+                    'days_checked' => $days->count(),
+                    'days_passed' => $days->where('down', 0)->count(),
+                    'failures' => $days->where('down', '>', 0)->map(fn (MonitorDaily $d) => ['day' => $d->day, 'note' => $d->note])->values()->all(),
+                ];
+            })->values()->all();
 
         $order = array_flip(array_keys(Renewal::KINDS));
         $renewals = $site->renewals->where('kind', '!=', 'plan')

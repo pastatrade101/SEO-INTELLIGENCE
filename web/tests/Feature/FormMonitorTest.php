@@ -57,6 +57,8 @@ class FormMonitorTest extends TestCase
             'seo.monitor.timezone' => self::TZ,
             'seo.monitor.form_check_at' => '06:00',
             'seo.monitor.form_spread_minutes' => 10,
+            'seo.monitor.form_test_day' => 'tuesday',
+            'seo.monitor.form_test_at' => '10:00',
         ]);
         FormFinder::$hostCheck = fn (string $h) => str_ends_with($h, 'acme-safaris.co.tz') || $h === 'widget.bokun.io';
         $this->web = (string) Str::uuid();
@@ -319,6 +321,7 @@ class FormMonitorTest extends TestCase
         $this->assertSame([[
             'name' => 'Contact form · contact page',
             'page' => 'https://www.acme-safaris.co.tz/contact-us/',
+            'test' => false,
             'days_checked' => 10,
             'days_passed' => 9,
             'failures' => [['day' => '2026-12-09', 'note' => 'the form is missing a field: your-email']],
@@ -354,6 +357,125 @@ class FormMonitorTest extends TestCase
         $html = view('reports.monthly', ['v' => MonthlyReportView::of($r), 'r' => $r, 'pdf' => false])->render();
         $this->assertStringContainsString('Page 4 of 6', $html);
         $this->assertStringContainsString('Page 6 of 6', $html);
+        Carbon::setTestNow();
+    }
+
+    public function test_sets_up_a_weekly_test_message_only_with_the_clients_ok(): void
+    {
+        $this->fake();
+        $site = $this->site();
+        $admin = User::factory()->admin()->create();
+        Carbon::setTestNow(Carbon::parse('2026-12-15 14:30', self::TZ)); // a Tuesday afternoon
+        $ok = [
+            'name' => 'Contact form test message',
+            'target' => 'https://www.acme-safaris.co.tz/api/contact',
+            'page' => 'https://www.acme-safaris.co.tz/contact',
+            'format' => 'json',
+            'fields' => "full_name = Site Monitor (test)\nemail = {mailbox}\n\nsubject = SITE MONITOR TEST – please ignore ({ref})\nmessage = Weekly test. a = b stays whole {ref}.",
+            'agreed_by' => 'Client owner',
+            'agreed_on' => '2026-12-15',
+            'how' => 'WhatsApp message',
+        ];
+        $from = fn () => $this->actingAs($admin)->from("/admin/sites/{$site->id}");
+
+        // The client's OK is required, and cannot be dated ahead; the form's
+        // address must be on the site; every field line needs a name and "=".
+        $from()->post("/admin/sites/{$site->id}/forms/tests", array_merge($ok, ['agreed_by' => '']))->assertSessionHasErrors('agreed_by');
+        $from()->post("/admin/sites/{$site->id}/forms/tests", array_merge($ok, ['agreed_on' => '2026-12-16']))->assertSessionHasErrors('agreed_on');
+        $from()->post("/admin/sites/{$site->id}/forms/tests", array_merge($ok, ['target' => 'https://elsewhere.example/api/contact']))->assertSessionHasErrors('target');
+        $from()->post("/admin/sites/{$site->id}/forms/tests", array_merge($ok, ['fields' => "subject = Hi\njust words"]))
+            ->assertSessionHasErrors(['fields' => 'Line 2 needs a name, an equals sign and a value, like: subject = Hello']);
+        $this->assertSame([], $this->posted);
+
+        $from()->post("/admin/sites/{$site->id}/forms/tests", $ok)
+            ->assertRedirect("/admin/sites/{$site->id}")
+            ->assertSessionHas('notice', fn ($n) => str_contains($n, 'Weekly test message set') && str_contains($n, 'Tuesday 22 Dec at about 10:00'));
+        $this->assertCount(1, $this->posted);
+        $t = $this->posted[0];
+        $this->assertSame('submit', $t['kind']);
+        $this->assertSame('https://www.acme-safaris.co.tz/api/contact', $t['target']);
+        $this->assertSame(7 * 86400, $t['interval_seconds']);
+        $this->assertSame(1, $t['failure_threshold']);
+        $this->assertSame([
+            'page' => 'https://www.acme-safaris.co.tz/contact',
+            'format' => 'json',
+            'fields' => [
+                'full_name' => 'Site Monitor (test)',
+                'email' => '{mailbox}',
+                'subject' => 'SITE MONITOR TEST – please ignore ({ref})',
+                'message' => 'Weekly test. a = b stays whole {ref}.',
+            ],
+            'consent' => ['agreed_by' => 'Client owner', 'agreed_on' => '2026-12-15', 'how' => 'WhatsApp message'],
+        ], $t['config']);
+        $this->assertSame('2026-12-22 10:00', Carbon::parse($t['first_check_at'])->setTimezone(self::TZ)->format('Y-m-d H:i'));
+        // Earlier on the test day it is the same day.
+        $this->assertSame('2026-12-15 10:00', MaintenanceEngine::nextTestMessage(Carbon::parse('2026-12-15 08:00', self::TZ))->format('Y-m-d H:i'));
+        $this->assertSame('2026-12-15 10:00', MaintenanceEngine::nextTestMessage(Carbon::parse('2026-12-13 23:00', self::TZ))->format('Y-m-d H:i'));
+
+        // The site page shows it on the Forms card with the client's OK, and
+        // the popup starts with labelled fields.
+        $this->monitors[0] += ['config' => $t['config'], 'next_check_at' => $t['first_check_at']];
+        $this->checkItems = [['checked_at' => '2026-12-15T07:00:00Z', 'outcome' => 'up', 'latency_ms' => 41000, 'error' => null,
+            'details' => ['reference' => 'SM-1A2B3C4D', 'arrived_after_seconds' => 41]]];
+        $this->actingAs($admin)->get("/admin/sites/{$site->id}")->assertInertia(fn (Assert $p) => $p
+            ->where('monitors.0.kind', 'submit')
+            ->where('monitors.0.test.consent.agreed_by', 'Client owner')
+            ->where('monitors.0.test.arrived_after_seconds', 41)
+            ->where('monitors.0.test.reference', 'SM-1A2B3C4D')
+            ->where('test_defaults.target', 'https://www.acme-safaris.co.tz/api/contact')
+            ->where('test_defaults.fields', fn ($f) => str_contains($f, 'email = {mailbox}') && str_contains($f, 'SITE MONITOR TEST'))
+            ->has('site.tests_store'));
+
+        // Stopping it says so.
+        $id = $this->monitors[0]['id'];
+        $from()->delete("/admin/sites/{$site->id}/forms/$id")->assertSessionHas('notice', 'Stopped the weekly test message and deleted its history.');
+        $this->assertSame([$id], $this->deleted);
+        Carbon::setTestNow();
+    }
+
+    public function test_a_failed_test_message_is_red_and_the_report_counts_tests(): void
+    {
+        $this->fake();
+        $site = $this->site();
+        $home = ['id' => (string) Str::uuid(), 'kind' => 'http', 'name' => 'Home page', 'state' => 'up', 'enabled' => true, 'interval_seconds' => 300, 'consecutive_failures' => 0];
+        $test = ['id' => self::FORM, 'kind' => 'submit', 'name' => 'Contact form test message', 'target' => 'https://www.acme-safaris.co.tz/api/contact',
+            'config' => ['page' => 'https://www.acme-safaris.co.tz/contact'], 'state' => 'up', 'enabled' => true, 'interval_seconds' => 604800,
+            'consecutive_failures' => 0, 'last_checked_at' => '2026-12-15T07:00:00Z', 'created_at' => '2026-11-20T06:00:00Z'];
+        $rows = fn (array $monitors) => (new MonitorBoard(app(MaintenanceEngine::class)))->row($site, ['monitors' => $monitors, 'http_checks' => [], 'ssl_check' => null], []);
+        $this->assertSame('green', $rows([$home, $test])['light']);
+        $this->assertSame(1, $rows([$home, $test])['forms']['count']);
+        $this->assertSame('red', $rows([$home, ['state' => 'down', 'consecutive_failures' => 1] + $test])['light']);
+        $this->assertSame('amber', $rows([$home, ['state' => 'degraded'] + $test])['light'], 'not sent: our inbox, not their site');
+
+        // December: two weeks passed, one failed, one not sent.
+        $this->monitors = [$test];
+        $day = fn (string $d, int $up, int $degraded, int $down, ?string $note = null) => MonitorDaily::insert([
+            'client_site_id' => $site->id, 'monitor_id' => self::FORM, 'kind' => 'submit', 'day' => $d, 'checks' => $up + $degraded + $down,
+            'up' => $up, 'degraded' => $degraded, 'down' => $down, 'downtime_minutes' => 0, 'note' => $note, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $day('2026-12-01', 1, 0, 0);
+        $day('2026-12-08', 0, 0, 1, 'the site accepted the test message (HTTP 201) but its confirmation e-mail did not reach the monitor inbox within 10 minutes');
+        $day('2026-12-15', 0, 1, 0, 'the monitor inbox could not be opened (timeout), so no test message was sent');
+        $day('2026-12-22', 1, 0, 0);
+        Carbon::setTestNow(Carbon::parse('2026-12-28 08:00', self::TZ));
+        $r = (new MonthlyReport)->forceFill(['month' => '2026-12', 'client_site_id' => $site->id]);
+        $r->metrics = app(MonthlyReports::class)->metrics($r);
+        $f = $r->metrics['forms'][0];
+        $this->assertTrue($f['test']);
+        $this->assertSame([3, 2], [$f['days_checked'], $f['days_passed']]);
+        $this->assertSame('https://www.acme-safaris.co.tz/contact', $f['page']);
+        $row = MonthlyReportView::of($r)->formRows()[0];
+        $this->assertSame('2 of 3 tests passed', $row['result']);
+        $this->assertSame([
+            '8 Dec: The site accepted the test message (HTTP 201) but its confirmation e-mail did not reach the monitor inbox within 10 minutes.',
+            '15 Dec: No test message was sent that week (a problem on our side, not your website).',
+        ], $row['failures']);
+        $this->assertSame('A test message got no reply e-mail', MonthlyReportView::happened('Test message failed: Contact form test message'));
+
+        $html = view('reports.monthly', ['v' => MonthlyReportView::of($r), 'r' => $r, 'pdf' => false])->render();
+        $this->assertStringContainsString('Once a week, as you agreed, we also send one clearly labelled test message', $html);
+        $this->assertStringContainsString('Weekly test message · acme-safaris.co.tz/contact', $html);
+        $this->assertStringNotContainsString('No message is ever sent', $html);
         Carbon::setTestNow();
     }
 }

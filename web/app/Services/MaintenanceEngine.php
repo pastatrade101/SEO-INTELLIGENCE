@@ -392,6 +392,53 @@ class MaintenanceEngine
         ]);
     }
 
+    /**
+     * Sends a clearly labelled test message through a client's form every
+     * week and waits for the site's confirmation e-mail in the monitor inbox.
+     * Only for clients who agreed in writing: the consent goes with the check.
+     *
+     * @param  array{name: string, target: string, page?: ?string, format: string, fields: array<string, string>, agreed_by: string, agreed_on: string, how?: ?string}  $t
+     * @return array<string, mixed>
+     */
+    public function addTestMessage(ClientSite $site, array $t): array
+    {
+        $org = $this->orgId();
+        $config = array_filter([
+            'page' => $t['page'] ?? null,
+            'format' => $t['format'],
+            'fields' => (object) $t['fields'],
+            'consent' => array_filter([
+                'agreed_by' => $t['agreed_by'],
+                'agreed_on' => $t['agreed_on'],
+                'how' => $t['how'] ?? null,
+            ], fn ($v) => filled($v)),
+        ], fn ($v) => $v !== null && $v !== '');
+
+        return $this->engine->api('POST', "/orgs/$org/websites/{$site->engine_website_id}/monitors", [
+            'kind' => 'submit',
+            'name' => $t['name'],
+            'target' => $t['target'],
+            'config' => $config,
+            'interval_seconds' => 7 * 86400,
+            'failure_threshold' => 1,
+            'first_check_at' => self::nextTestMessage()->utc()->toIso8601ZuluString(),
+        ]);
+    }
+
+    /** The next weekly test-message slot (Tuesday 10:00 local by default). */
+    public static function nextTestMessage(?CarbonInterface $now = null): Carbon
+    {
+        $now = Carbon::parse($now ?? now())->setTimezone(Renewals::tz());
+        [$h, $m] = array_map('intval', explode(':', (string) config('seo.monitor.form_test_at', '10:00')) + [1 => 0]);
+        $day = (string) config('seo.monitor.form_test_day', 'tuesday');
+        $at = $now->copy()->setTime($h, $m);
+        if (strtolower($at->format('l')) !== strtolower($day) || $at->lte($now->copy()->addMinutes(5))) {
+            $at = $now->copy()->next($day)->setTime($h, $m);
+        }
+
+        return $at;
+    }
+
     /** The next local form-check time (06:00 by default) plus a few random minutes. */
     public static function nextFormCheck(?CarbonInterface $now = null): Carbon
     {
@@ -405,16 +452,22 @@ class MaintenanceEngine
         return $at;
     }
 
-    /** Deletes one of the site's monitors (only one that belongs to the site). */
-    public function removeMonitor(ClientSite $site, string $monitorId): bool
+    /**
+     * Deletes one of the site's monitors (only one that belongs to the site);
+     * answers the deleted monitor, or null when the site has no such monitor.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function removeMonitor(ClientSite $site, string $monitorId): ?array
     {
         $org = $this->orgId();
-        if (! collect($this->monitors($site->engine_website_id))->contains('id', $monitorId)) {
-            return false;
+        $monitor = collect($this->monitors($site->engine_website_id))->firstWhere('id', $monitorId);
+        if ($monitor === null) {
+            return null;
         }
         $this->engine->api('DELETE', "/orgs/$org/monitors/$monitorId");
 
-        return true;
+        return $monitor;
     }
 
     /** Deletes the engine website with its monitors and history. */

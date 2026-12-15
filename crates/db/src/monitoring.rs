@@ -187,7 +187,7 @@ pub async fn claim_due(
              ORDER BY next_check_at LIMIT $1 FOR UPDATE SKIP LOCKED
          )
          UPDATE monitors m SET next_check_at = CASE
-             WHEN m.kind = 'form' THEN m.next_check_at + make_interval(secs => (m.interval_seconds
+             WHEN m.kind IN ('form', 'submit') THEN m.next_check_at + make_interval(secs => (m.interval_seconds
                  * (floor(extract(epoch FROM now() - m.next_check_at) / m.interval_seconds) + 1))::float8)
              ELSE now() + make_interval(secs => m.interval_seconds) END
          FROM due WHERE m.id = due.id

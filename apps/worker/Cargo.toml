@@ -13,6 +13,8 @@ name = "seo-worker"
 path = "src/main.rs"
 
 [dependencies]
+sha2.workspace = true
+hex.workspace = true
 seo-config.workspace = true
 seo-db.workspace = true
 seo-job-engine.workspace = true

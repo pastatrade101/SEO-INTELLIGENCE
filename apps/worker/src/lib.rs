@@ -36,6 +36,10 @@ pub struct Deps {
     pub monitor_control_urls: Vec<String>,
     /// Google OAuth / Search Console client, when configured.
     pub google: Option<Arc<seo_google::GoogleClient>>,
+    /// The monitor inbox for test messages, when configured.
+    pub inbox: Option<Arc<dyn seo_monitoring::Inbox>>,
+    /// How often a test message's confirmation is looked for.
+    pub inbox_poll: Duration,
 }
 
 impl Deps {
@@ -87,6 +91,20 @@ impl Deps {
             monitor_check_retention_days: cfg.monitor_check_retention_days,
             monitor_confirm: cfg.monitor_confirm,
             monitor_control_urls: cfg.monitor_control_urls.clone(),
+            inbox: cfg.monitor_inbox.as_ref().map(|i| {
+                Arc::new(seo_monitoring::ImapInbox::new(
+                    seo_monitoring::ImapSettings {
+                        host: i.host.clone(),
+                        port: i.port,
+                        tls: i.tls,
+                        user: i.user.clone(),
+                        password: i.password.expose().clone(),
+                        address: i.user.clone(),
+                    },
+                    seo_monitoring::default_roots(),
+                )) as Arc<dyn seo_monitoring::Inbox>
+            }),
+            inbox_poll: seo_monitoring::submit::DEFAULT_POLL,
         })
     }
 }
@@ -114,7 +132,16 @@ impl Deps {
             monitor_confirm: Duration::ZERO,
             monitor_control_urls: Vec::new(),
             google: None,
+            inbox: None,
+            inbox_poll: seo_monitoring::submit::DEFAULT_POLL,
         }
+    }
+
+    /// Uses this monitor inbox for test messages, looked at every `poll`.
+    pub fn with_inbox(mut self, inbox: Arc<dyn seo_monitoring::Inbox>, poll: Duration) -> Self {
+        self.inbox = Some(inbox);
+        self.inbox_poll = poll;
+        self
     }
 
     /// Sets the failed-check re-check delay and the control URLs.

@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\Cache;
 class MonitorBoard
 {
     // Monitors whose failure means visitors cannot use the site.
-    private const CRITICAL_KINDS = ['http', 'ssl', 'dns', 'form'];
+    private const CRITICAL_KINDS = ['http', 'ssl', 'dns', 'form', 'submit'];
 
     public const OFFLINE_KEY = 'monitor-offline';
 
@@ -144,7 +144,7 @@ class MonitorBoard
      */
     public static function forms(Collection $monitors): ?array
     {
-        $forms = $monitors->where('kind', 'form')->where('enabled', true);
+        $forms = $monitors->whereIn('kind', ['form', 'submit'])->where('enabled', true);
         if ($forms->isEmpty()) {
             return null;
         }

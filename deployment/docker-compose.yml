@@ -19,6 +19,10 @@ x-app: &app
     # Optional e-mail notifications (both or neither); read by api and worker.
     SEO_SMTP_URL: ${SEO_SMTP_URL:-}
     SEO_SMTP_FROM: ${SEO_SMTP_FROM:-}
+    # Optional monitor inbox for client test messages (all three or none).
+    SEO_MONITOR_INBOX_URL: ${SEO_MONITOR_INBOX_URL:-}
+    SEO_MONITOR_INBOX_USER: ${SEO_MONITOR_INBOX_USER:-}
+    SEO_MONITOR_INBOX_PASSWORD: ${SEO_MONITOR_INBOX_PASSWORD:-}
     SEO_APP_URL: ${SEO_APP_URL:-}
     # Optional Google Search Console integration (all three or none).
     SEO_GOOGLE_CLIENT_ID: ${SEO_GOOGLE_CLIENT_ID:-}

@@ -129,6 +129,14 @@ class SiteController extends Controller
                         'threshold' => (int) ($m['failure_threshold'] ?? 2),
                         'destroy' => route('admin.sites.forms.destroy', [$site, $m['id']]),
                     ] : null,
+                    'test' => $m['kind'] === 'submit' ? [
+                        'page' => $m['config']['page'] ?? null,
+                        'consent' => (array) ($m['config']['consent'] ?? []),
+                        'arrived_after_seconds' => $last['details']['arrived_after_seconds'] ?? null,
+                        'reference' => $last['details']['reference'] ?? null,
+                        'next_at' => $m['next_check_at'] ?? null,
+                        'destroy' => route('admin.sites.forms.destroy', [$site, $m['id']]),
+                    ] : null,
                 ];
             }
             $incidents = array_map(fn ($i) => IncidentController::row($i, [$site->engine_website_id => $site]), $this->engine->incidents(null, $site->engine_website_id, 20));
@@ -152,7 +160,9 @@ class SiteController extends Controller
                 'destroy' => route('admin.sites.destroy', $site),
                 'forms_scan' => route('admin.sites.forms.scan', $site),
                 'forms_store' => route('admin.sites.forms.store', $site),
+                'tests_store' => route('admin.sites.forms.tests.store', $site),
             ],
+            'test_defaults' => self::testDefaults($site),
             'find_forms' => $request->query('find') === 'forms' && $site->watched(),
             'monitors' => $monitors,
             'incidents' => $incidents,
@@ -166,6 +176,31 @@ class SiteController extends Controller
             'plans' => self::plans(),
             'statuses' => ClientSite::STATUSES,
         ]);
+    }
+
+    /**
+     * What the test-message popup starts with: the usual fields of a contact
+     * form, clearly labelled, sent from the monitor inbox.
+     *
+     * @return array<string, string>
+     */
+    private static function testDefaults(ClientSite $site): array
+    {
+        $base = rtrim($site->url, '/');
+
+        return [
+            'name' => 'Contact form test message',
+            'target' => $base.'/api/contact',
+            'page' => $base.'/contact',
+            'fields' => implode("\n", [
+                'full_name = Site Monitor (test)',
+                'email = {mailbox}',
+                'subject = SITE MONITOR TEST – please ignore ({ref})',
+                'message = This is the automatic weekly test of your website contact form by Pastatrade101. It needs no reply. Reference {ref}.',
+                'locale = en',
+            ]),
+            'agreed_on' => Renewals::today()->toDateString(),
+        ];
     }
 
     public function update(Request $request, ClientSite $site): RedirectResponse

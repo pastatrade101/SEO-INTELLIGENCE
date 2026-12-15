@@ -1,5 +1,5 @@
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { ArrowLeft, ChevronRight, ExternalLink, FileSearch, Pencil, Trash2 } from 'lucide-react';
+import { ArrowLeft, ChevronRight, ExternalLink, FileSearch, MailCheck, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import AdminLayout from '@/components/admin/AdminLayout';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
@@ -9,6 +9,7 @@ import IncidentList from '@/components/admin/IncidentList';
 import Modal from '@/components/admin/Modal';
 import { every, MonitorState, SITE_STATUS } from '@/components/admin/MonitorBits';
 import { day as dayLabel, EditRenewalDialog, RenewalActions, RenewedDialog, Source, Standing } from '@/components/admin/RenewalBits';
+import { RemoveTestDialog, TestMessageDialog, TestRow } from '@/components/admin/TestMessages';
 import { ReportStatus } from '@/pages/Admin/Reports/Index';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -22,7 +23,7 @@ const day = (d) => new Date(`${d}T00:00:00`).toLocaleDateString('en-GB', { day: 
 
 // One client site: its checks with their last result, its incidents, and
 // its plan and status (edited in a popup; pausing switches every check off).
-export default function SiteShow({ site, monitors, incidents, error, plans, statuses, renewals = [], reports = [], renewals_link, find_forms = false }) {
+export default function SiteShow({ site, monitors, incidents, error, plans, statuses, renewals = [], reports = [], renewals_link, find_forms = false, test_defaults = {} }) {
     const { admin } = usePage().props;
     const [editing, setEditing] = useState(false);
     const [removing, setRemoving] = useState(false);
@@ -31,8 +32,11 @@ export default function SiteShow({ site, monitors, incidents, error, plans, stat
     const [renewing, setRenewing] = useState(null);
     const [finding, setFinding] = useState(find_forms);
     const [removingForm, setRemovingForm] = useState(null);
-    const checks = monitors.filter((m) => m.kind !== 'form');
+    const [settingTest, setSettingTest] = useState(false);
+    const [removingTest, setRemovingTest] = useState(null);
+    const checks = monitors.filter((m) => m.kind !== 'form' && m.kind !== 'submit');
     const forms = monitors.filter((m) => m.kind === 'form');
+    const tests = monitors.filter((m) => m.kind === 'submit');
     const closeFinder = () => {
         setFinding(false);
         // Opened by the add-site step: drop ?find=forms so a reload does not open it again.
@@ -120,14 +124,21 @@ export default function SiteShow({ site, monitors, incidents, error, plans, stat
 
                 <Card>
                     <div className="overview-priorities-heading">
-                        <div><h3>Forms</h3><p>Checked every morning at about 06:00. Nothing is sent. Two failing mornings in a row raise an alert.</p></div>
-                        <Button size="sm" variant="outline" onClick={() => setFinding(true)} disabled={site.status === 'cancelled'}><FileSearch aria-hidden />Find forms</Button>
+                        <div>
+                            <h3>Forms</h3>
+                            <p>Checked every morning at about 06:00; nothing is sent, and two failing mornings in a row raise an alert. A weekly test message, only with the client's OK, alerts the first time its reply e-mail does not arrive.</p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                            <Button size="sm" variant="outline" onClick={() => setSettingTest(true)} disabled={site.status === 'cancelled'}><MailCheck aria-hidden />Weekly test</Button>
+                            <Button size="sm" variant="outline" onClick={() => setFinding(true)} disabled={site.status === 'cancelled'}><FileSearch aria-hidden />Find forms</Button>
+                        </div>
                     </div>
-                    {forms.length === 0 ? (
+                    {forms.length === 0 && tests.length === 0 ? (
                         <p className="border-t border-hairline px-[18px] py-4 text-sm text-muted-foreground">No forms watched yet. Find forms reads the home and contact pages and lists the forms and booking widgets on them.</p>
                     ) : (
                         <ul className="border-t border-hairline">
                             {forms.map((m) => <FormRow key={m.id} m={m} onRemove={setRemovingForm} />)}
+                            {tests.map((m) => <TestRow key={m.id} m={m} onRemove={setRemovingTest} />)}
                         </ul>
                     )}
                 </Card>
@@ -221,6 +232,8 @@ export default function SiteShow({ site, monitors, incidents, error, plans, stat
 
             <FindFormsDialog open={finding} onClose={closeFinder} scanUrl={site.forms_scan} storeUrl={site.forms_store} site={site.host.replace(/^www\./, '')} />
             <RemoveFormDialog form={removingForm} onClose={() => setRemovingForm(null)} />
+            <TestMessageDialog open={settingTest} onClose={() => setSettingTest(false)} storeUrl={site.tests_store} defaults={test_defaults} site={site.host.replace(/^www\./, '')} />
+            <RemoveTestDialog test={removingTest} onClose={() => setRemovingTest(null)} />
             {editingRenewal && <EditRenewalDialog row={editingRenewal} onClose={() => setEditingRenewal(null)} />}
             {renewing && <RenewedDialog row={renewing} onClose={() => setRenewing(null)} />}
 

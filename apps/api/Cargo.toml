@@ -48,6 +48,7 @@ url.workspace = true
 
 [dev-dependencies]
 seo-test-support.workspace = true
+async-trait.workspace = true
 http-body-util.workspace = true
 tracing-subscriber.workspace = true
 seo-worker = { path = "../worker" }

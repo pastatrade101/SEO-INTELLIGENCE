@@ -23,7 +23,11 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 pub mod form;
+pub mod inbox;
+pub mod submit;
 pub use form::{check_form, FormConfig};
+pub use inbox::{ImapInbox, ImapSettings, Inbox, InboxSession};
+pub use submit::{check_submit, SubmitConfig};
 
 fn down(error: impl Into<String>, latency: Option<i32>, details: Value) -> CheckResult {
     CheckResult {

@@ -15,6 +15,7 @@ use seo_db::incidents::Raise;
 use seo_db::monitoring::{self, Monitor};
 use seo_job_engine::{JobContext, JobError, JobHandler, NewJob};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{alerts, db_err, Deps};
@@ -123,7 +124,8 @@ impl JobHandler for MonitorCheck {
             return Ok(json!({"skipped": "disabled"}));
         }
         drop(conn);
-        let mut result = run_check(&self.deps, &m).await;
+        let mut result = run_check(&self.deps, &m, ctx.job.id).await;
+        // A test message is never re-sent on the spot: only page checks re-run.
         let page_kind = matches!(m.kind.as_str(), "http" | "form");
         if page_kind && result.outcome != "up" && !self.deps.monitor_confirm.is_zero() {
             // One-off blips never count: wait, then let a second check decide.
@@ -134,7 +136,7 @@ impl JobHandler for MonitorCheck {
                 }
             }
             let first = (result.outcome, result.error.clone());
-            result = run_check(&self.deps, &m).await;
+            result = run_check(&self.deps, &m, ctx.job.id).await;
             if let Some(d) = result.details.as_object_mut() {
                 d.insert(
                     "recheck".into(),
@@ -145,7 +147,7 @@ impl JobHandler for MonitorCheck {
         }
         // Only when the site gave no HTTP answer at all: an answer (even a
         // 503) proves this server is online.
-        if page_kind
+        if (page_kind || m.kind == "submit")
             && result.outcome == "down"
             && result.status_code.is_none()
             && !self.deps.monitor_control_urls.is_empty()
@@ -207,17 +209,19 @@ impl JobHandler for MonitorCheck {
         if t.current != t.previous {
             match t.current.as_str() {
                 "down" => {
-                    let severity = if matches!(m.kind.as_str(), "http" | "ssl" | "dns" | "form") {
-                        "critical"
-                    } else {
-                        "warning"
-                    };
+                    let severity =
+                        if matches!(m.kind.as_str(), "http" | "ssl" | "dns" | "form" | "submit") {
+                            "critical"
+                        } else {
+                            "warning"
+                        };
                     let n = m.failure_threshold;
                     let title = match m.kind.as_str() {
                         "form" if n > 1 && m.interval_seconds >= 86_400 => {
                             format!("Form check failed {n} days running: {}", m.name)
                         }
                         "form" => format!("Form check failed: {}", m.name),
+                        "submit" => format!("Test message failed: {}", m.name),
                         _ => format!("{} is down: {}", label(&m.kind), m.name),
                     };
                     let message = result
@@ -242,7 +246,11 @@ impl JobHandler for MonitorCheck {
                     .await?;
                 }
                 "degraded" => {
-                    let title = format!("{} degraded: {}", label(&m.kind), m.name);
+                    let title = if m.kind == "submit" {
+                        format!("Test message not sent: {}", m.name)
+                    } else {
+                        format!("{} degraded: {}", label(&m.kind), m.name)
+                    };
                     let message = result.error.clone().unwrap_or_else(|| "degraded".into());
                     alerts::raise(
                         &mut conn,
@@ -315,6 +323,7 @@ fn label(kind: &str) -> &'static str {
         "robots" => "robots.txt",
         "sitemap" => "Sitemap",
         "form" => "Form",
+        "submit" => "Test message",
         _ => "Monitor",
     }
 }
@@ -338,7 +347,14 @@ async fn control_reachable(deps: &Deps) -> bool {
     false
 }
 
-async fn run_check(deps: &Deps, m: &Monitor) -> seo_db::monitoring::CheckResult {
+/// A test message's reference, the same for every attempt of one job, so a
+/// retried job finds its own message instead of sending another.
+fn test_reference(job_id: Uuid) -> String {
+    let digest = Sha256::digest(job_id.as_bytes());
+    format!("SM-{}", hex::encode_upper(&digest[..4]))
+}
+
+async fn run_check(deps: &Deps, m: &Monitor, job_id: Uuid) -> seo_db::monitoring::CheckResult {
     let bad_config = |e: serde_json::Error| seo_db::monitoring::CheckResult {
         outcome: "down",
         latency_ms: None,
@@ -366,6 +382,20 @@ async fn run_check(deps: &Deps, m: &Monitor) -> seo_db::monitoring::CheckResult 
         "sitemap" => seo_monitoring::check_sitemap(&deps.fetcher, &m.target).await,
         "form" => match serde_json::from_value(m.config.clone()) {
             Ok(c) => seo_monitoring::check_form(&deps.fetcher, &m.target, &c).await,
+            Err(e) => bad_config(e),
+        },
+        "submit" => match serde_json::from_value(m.config.clone()) {
+            Ok(c) => {
+                seo_monitoring::check_submit(
+                    &deps.fetcher,
+                    &m.target,
+                    &c,
+                    deps.inbox.as_deref(),
+                    &test_reference(job_id),
+                    deps.inbox_poll,
+                )
+                .await
+            }
             Err(e) => bad_config(e),
         },
         other => seo_db::monitoring::CheckResult {

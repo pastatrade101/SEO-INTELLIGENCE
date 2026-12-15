@@ -6651,7 +6651,7 @@
               "object",
               "null"
             ],
-            "description": "Kind-specific options: see HttpCfg, SslCfg, DnsCfg, FormCfg."
+            "description": "Kind-specific options: see HttpCfg, SslCfg, DnsCfg, FormCfg, SubmitCfg."
           },
           "failure_threshold": {
             "type": [
@@ -6667,7 +6667,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When the first check runs, within the next 8 days (default now).\nDaily form checks keep this time of day."
+            "description": "When the first check runs, within the next 8 days (default now).\nForm checks and test messages keep this time of day (and weekday)."
           },
           "interval_seconds": {
             "type": [
@@ -6675,11 +6675,11 @@
               "null"
             ],
             "format": "int32",
-            "description": "60-86400 (default 300)."
+            "description": "60-86400 (default 300); up to 604800 for `submit`."
           },
           "kind": {
             "type": "string",
-            "description": "`http`, `ssl`, `dns`, `robots`, `sitemap` or `form`."
+            "description": "`http`, `ssl`, `dns`, `robots`, `sitemap`, `form` or `submit` (a\nweekly test message, only with the client's written OK in its config)."
           },
           "name": {
             "type": "string"

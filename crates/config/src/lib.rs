@@ -280,6 +280,8 @@ pub struct WorkerConfig {
     /// outage from this server losing its own connection. Empty turns the
     /// guard off.
     pub monitor_control_urls: Vec<String>,
+    /// The inbox that receives test messages' confirmation e-mails.
+    pub monitor_inbox: Option<MonitorInboxConfig>,
     pub google: Option<GoogleOAuthConfig>,
 }
 
@@ -356,6 +358,7 @@ impl WorkerConfig {
                 .max(1),
             monitor_confirm: Duration::from_secs(confirm),
             monitor_control_urls: control_urls,
+            monitor_inbox: MonitorInboxConfig::load(src)?,
             google: GoogleOAuthConfig::load(src)?,
         })
     }
@@ -425,6 +428,54 @@ mod tests {
         let mut m = base();
         m.insert("SEO_WORKER_LEASE_SECS".into(), "5".into());
         assert!(WorkerConfig::load(&m).is_err());
+    }
+
+    #[test]
+    fn worker_monitor_inbox_settings() {
+        assert!(WorkerConfig::load(&base())
+            .expect("valid")
+            .monitor_inbox
+            .is_none());
+        let mut m = base();
+        m.insert(
+            "SEO_MONITOR_INBOX_URL".into(),
+            "imaps://imap.example.com".into(),
+        );
+        m.insert(
+            "SEO_MONITOR_INBOX_USER".into(),
+            "monitor@example.com".into(),
+        );
+        m.insert("SEO_MONITOR_INBOX_PASSWORD".into(), "p'a$s #1".into());
+        let inbox = WorkerConfig::load(&m)
+            .expect("valid")
+            .monitor_inbox
+            .expect("inbox");
+        assert_eq!(
+            (inbox.host.as_str(), inbox.port, inbox.tls),
+            ("imap.example.com", 993, true)
+        );
+        assert_eq!(inbox.password.expose(), "p'a$s #1");
+        assert!(
+            !format!("{inbox:?}").contains("p'a$s"),
+            "the password never shows in Debug"
+        );
+
+        m.insert(
+            "SEO_MONITOR_INBOX_URL".into(),
+            "imaps://user:pw@imap.example.com:993".into(),
+        );
+        assert!(WorkerConfig::load(&m).is_err(), "no credentials in the URL");
+        m.insert(
+            "SEO_MONITOR_INBOX_URL".into(),
+            "https://imap.example.com".into(),
+        );
+        assert!(WorkerConfig::load(&m).is_err());
+        m.remove("SEO_MONITOR_INBOX_PASSWORD");
+        m.insert(
+            "SEO_MONITOR_INBOX_URL".into(),
+            "imaps://imap.example.com:993".into(),
+        );
+        assert!(WorkerConfig::load(&m).is_err(), "all three or none");
     }
 
     #[test]
@@ -576,6 +627,78 @@ impl GoogleOAuthConfig {
                 "set SEO_GOOGLE_CLIENT_ID, SEO_GOOGLE_CLIENT_SECRET and SEO_GOOGLE_REDIRECT_URI together, or none".into(),
             )),
         }
+    }
+}
+
+/// The monitor inbox, read over IMAP to confirm test messages arrived:
+/// `SEO_MONITOR_INBOX_URL` (`imaps://host:993`; `imap+insecure://host:port`
+/// only for a local test server), `SEO_MONITOR_INBOX_USER` (its e-mail
+/// address) and `SEO_MONITOR_INBOX_PASSWORD`. All three or none.
+#[derive(Debug, Clone)]
+pub struct MonitorInboxConfig {
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    pub user: String,
+    pub password: seo_core::Secret<String>,
+}
+
+impl MonitorInboxConfig {
+    pub fn load(src: &dyn Source) -> Result<Option<Self>, ConfigError> {
+        const URL: &str = "SEO_MONITOR_INBOX_URL";
+        let url = src.get(URL).filter(|s| !s.trim().is_empty());
+        let user = src
+            .get("SEO_MONITOR_INBOX_USER")
+            .filter(|s| !s.trim().is_empty());
+        let password = src
+            .get("SEO_MONITOR_INBOX_PASSWORD")
+            .filter(|s| !s.is_empty());
+        let (url, user, password) = match (url, user, password) {
+            (None, None, None) => return Ok(None),
+            (Some(u), Some(n), Some(p)) => (u, n, p),
+            _ => {
+                return Err(ConfigError::Invalid(
+                    URL,
+                    "set SEO_MONITOR_INBOX_URL, SEO_MONITOR_INBOX_USER and SEO_MONITOR_INBOX_PASSWORD together, or none".into(),
+                ))
+            }
+        };
+        let (tls, rest) = if let Some(r) = url.trim().strip_prefix("imaps://") {
+            (true, r)
+        } else if let Some(r) = url.trim().strip_prefix("imap+insecure://") {
+            (false, r)
+        } else {
+            return Err(ConfigError::Invalid(URL, "must start with imaps://".into()));
+        };
+        let rest = rest.trim_end_matches('/');
+        let (host, port) = match rest.rsplit_once(':') {
+            Some((h, p)) => (
+                h,
+                p.parse::<u16>()
+                    .map_err(|_| ConfigError::Invalid(URL, "the port must be a number".into()))?,
+            ),
+            None => (rest, 993),
+        };
+        if host.is_empty() || host.contains(['@', '/', ' ']) {
+            return Err(ConfigError::Invalid(
+                URL,
+                "write it as imaps://host:993, without a user or password".into(),
+            ));
+        }
+        let user = user.trim().to_string();
+        if !user.contains('@') {
+            return Err(ConfigError::Invalid(
+                "SEO_MONITOR_INBOX_USER",
+                "must be the inbox's e-mail address".into(),
+            ));
+        }
+        Ok(Some(Self {
+            host: host.to_string(),
+            port,
+            tls,
+            user,
+            password: seo_core::Secret::new(password),
+        }))
     }
 }
 

@@ -49,6 +49,7 @@ Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(func
         Route::delete('/sites/{site}', [SiteController::class, 'destroy'])->name('sites.destroy');
         Route::get('/sites/{site}/forms/scan', [FormMonitorController::class, 'scan'])->middleware('throttle:10,1')->name('sites.forms.scan');
         Route::post('/sites/{site}/forms', [FormMonitorController::class, 'store'])->name('sites.forms.store');
+        Route::post('/sites/{site}/forms/tests', [FormMonitorController::class, 'storeTest'])->name('sites.forms.tests.store');
         Route::delete('/sites/{site}/forms/{monitor}', [FormMonitorController::class, 'destroy'])->whereUuid('monitor')->name('sites.forms.destroy');
 
         Route::get('/clients', [ClientController::class, 'index'])->name('clients.index');

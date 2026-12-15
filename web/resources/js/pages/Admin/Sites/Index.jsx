@@ -53,7 +53,7 @@ function Forms({ forms, compact = false }) {
     return <span>{forms.count > 1 ? `${forms.count} passed` : 'Passed'}{!compact && when}</span>;
 }
 
-const others = (s) => s.monitors.filter((m) => !['http', 'ssl', 'form'].includes(m.kind));
+const others = (s) => s.monitors.filter((m) => !['http', 'ssl', 'form', 'submit'].includes(m.kind));
 const otherVariant = (state) => (state === 'up' ? 'outline' : state === 'down' ? 'high' : state === 'degraded' ? 'medium' : 'default');
 const otherLabel = (m) => `${KIND_LABEL[m.kind] ?? m.name}${m.state === 'down' ? ' failing' : m.state === 'degraded' ? ' warning' : ''}`;
 

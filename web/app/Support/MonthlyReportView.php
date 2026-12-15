@@ -376,6 +376,7 @@ final class MonthlyReportView
             'Sitemap degraded' => 'Sitemap had problems',
             'Sitemap changed' => 'Sitemap changed',
             'Form check failed' => 'A form stopped working',
+            'Test message failed' => 'A test message got no reply e-mail',
         ];
         foreach ($map as $prefix => $words) {
             if (str_starts_with($title, $prefix)) {
@@ -465,12 +466,16 @@ final class MonthlyReportView
             $checked = (int) $f['days_checked'];
             $passed = (int) $f['days_passed'];
 
+            $test = (bool) ($f['test'] ?? false);
+            $unit = $test ? ($checked === 1 ? 'test' : 'tests') : ($checked === 1 ? 'day' : 'days');
+
             return [
                 'name' => (string) $f['name'],
                 'page' => preg_replace('~^https?://(www\.)?~', '', rtrim((string) $f['page'], '/')) ?: (string) $f['page'],
-                'result' => $checked === 0 ? 'Not checked yet' : "$passed of $checked ".($checked === 1 ? 'day' : 'days').' passed',
+                'test' => $test,
+                'result' => $checked === 0 ? ($test ? 'No test yet' : 'Not checked yet') : "$passed of $checked $unit passed",
                 'tone' => $checked === 0 ? 'none' : ($passed === $checked ? 'good' : ($passed >= $checked - 1 ? 'warn' : 'bad')),
-                'failures' => $this->failureLines($f['failures'] ?? []),
+                'failures' => $this->failureLines($f['failures'] ?? [], $test),
             ];
         }, $this->m['forms'] ?? []);
     }
@@ -502,7 +507,7 @@ final class MonthlyReportView
      * @param  list<array{day: string, note: string|null}>  $failures
      * @return list<string>
      */
-    private function failureLines(array $failures): array
+    private function failureLines(array $failures, bool $test = false): array
     {
         $lines = array_map(
             fn ($x) => $this->date($x['day'], 'j M').': '.($x['note'] ? self::sentence($x['note']) : 'the check failed.'),
@@ -510,7 +515,7 @@ final class MonthlyReportView
         );
         if (count($failures) > 3) {
             $more = count($failures) - 3;
-            $lines[] = "And $more more ".($more === 1 ? 'day' : 'days').'.';
+            $lines[] = "And $more more ".($test ? ($more === 1 ? 'week' : 'weeks') : ($more === 1 ? 'day' : 'days')).'.';
         }
 
         return $lines;

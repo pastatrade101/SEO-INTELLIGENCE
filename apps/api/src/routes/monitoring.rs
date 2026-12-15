@@ -41,7 +41,16 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_window))
 }
 
-const KINDS: &[&str] = &["http", "ssl", "dns", "robots", "sitemap", "form"];
+const KINDS: &[&str] = &["http", "ssl", "dns", "robots", "sitemap", "form", "submit"];
+
+/// Longest interval: a day, or a week for test messages.
+fn max_interval(kind: &str) -> i32 {
+    if kind == "submit" {
+        604_800
+    } else {
+        86_400
+    }
+}
 const ALERT_SEVERITIES: &[&str] = &["info", "warning", "critical"];
 
 // ------------------------------------------------------------------ monitors
@@ -64,6 +73,9 @@ fn monitor_config(v: &mut Validator, kind: &str, config: Option<Value>) -> Value
             .map_err(|e| e.to_string())
             .and_then(|c| c.check()),
         "form" => serde_json::from_value::<FormCfg>(config.clone())
+            .map_err(|e| e.to_string())
+            .and_then(|c| c.check()),
+        "submit" => serde_json::from_value::<SubmitCfg>(config.clone())
             .map_err(|e| e.to_string())
             .and_then(|c| c.check()),
         _ => {
@@ -209,6 +221,100 @@ impl FormCfg {
     }
 }
 
+/// Options of a `submit` monitor: one clearly labelled test message through
+/// the form, sent only with the client's written OK.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitCfg {
+    /// The page the form is on (sent as Origin and Referer).
+    #[serde(default)]
+    page: Option<String>,
+    /// `json` (default) or `form`.
+    #[serde(default)]
+    format: Option<String>,
+    /// Field name -> value, 1-30 fields. `{ref}` becomes the run's reference,
+    /// `{mailbox}` the monitor inbox's address.
+    #[schema(value_type = Object)]
+    fields: std::collections::BTreeMap<String, String>,
+    /// `mailbox` (default: wait for the confirmation e-mail) or `none`.
+    #[serde(default)]
+    confirm: Option<String>,
+    /// Seconds to wait for the confirmation e-mail, 60-1800 (default 600).
+    #[serde(default)]
+    wait_seconds: Option<u64>,
+    /// The client's written OK.
+    consent: SubmitConsent,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitConsent {
+    /// Who agreed.
+    agreed_by: String,
+    /// The day they agreed, YYYY-MM-DD.
+    agreed_on: String,
+    /// How (e.g. "WhatsApp message").
+    #[serde(default)]
+    how: Option<String>,
+}
+
+impl SubmitCfg {
+    fn check(self) -> Result<(), String> {
+        if let Some(p) = &self.page {
+            let ok = p.len() <= 500
+                && url::Url::parse(p).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+            if !ok {
+                return Err("page: an http(s) address of at most 500 characters".into());
+            }
+        }
+        if self
+            .format
+            .as_deref()
+            .is_some_and(|f| !matches!(f, "json" | "form"))
+        {
+            return Err("format: json or form".into());
+        }
+        if self
+            .confirm
+            .as_deref()
+            .is_some_and(|c| !matches!(c, "mailbox" | "none"))
+        {
+            return Err("confirm: mailbox or none".into());
+        }
+        if self.wait_seconds.is_some_and(|w| !(60..=1800).contains(&w)) {
+            return Err("wait_seconds: 60-1800".into());
+        }
+        let bad_name =
+            |k: &String| k.trim().is_empty() || k.len() > 100 || k.chars().any(char::is_control);
+        if self.fields.is_empty()
+            || self.fields.len() > 30
+            || self.fields.keys().any(bad_name)
+            || self.fields.values().any(|v| v.len() > 2000)
+        {
+            return Err(
+                "fields: 1-30 names of at most 100 characters, values of at most 2000".into(),
+            );
+        }
+        let c = &self.consent;
+        if c.agreed_by.trim().is_empty() || c.agreed_by.len() > 200 {
+            return Err("consent.agreed_by: who agreed, 1-200 characters".into());
+        }
+        let today = Utc::now().date_naive();
+        match chrono::NaiveDate::parse_from_str(&c.agreed_on, "%Y-%m-%d") {
+            Ok(d) if d <= today => {}
+            _ => {
+                return Err(
+                    "consent.agreed_on: the day they agreed, YYYY-MM-DD, not in the future".into(),
+                )
+            }
+        }
+        if c.how.as_ref().is_some_and(|h| h.len() > 300) {
+            return Err("consent.how: at most 300 characters".into());
+        }
+        Ok(())
+    }
+}
+
 /// The monitor's host must belong to the website (its primary domain, a
 /// subdomain of it, or an attached domain), so monitors cannot be pointed at
 /// unrelated third-party hosts.
@@ -252,21 +358,22 @@ fn monitor_target(v: &mut Validator, kind: &str, target: &str) -> Option<(String
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateMonitor {
-    /// `http`, `ssl`, `dns`, `robots`, `sitemap` or `form`.
+    /// `http`, `ssl`, `dns`, `robots`, `sitemap`, `form` or `submit` (a
+    /// weekly test message, only with the client's written OK in its config).
     pub kind: String,
     pub name: String,
     /// URL for http/robots/sitemap/form monitors (e.g. `https://example.com/robots.txt`);
     /// hostname for ssl/dns monitors. Must belong to the website.
     pub target: String,
-    /// Kind-specific options: see HttpCfg, SslCfg, DnsCfg, FormCfg.
+    /// Kind-specific options: see HttpCfg, SslCfg, DnsCfg, FormCfg, SubmitCfg.
     #[schema(value_type = Option<Object>)]
     pub config: Option<Value>,
-    /// 60-86400 (default 300).
+    /// 60-86400 (default 300); up to 604800 for `submit`.
     pub interval_seconds: Option<i32>,
     /// Consecutive failures before the monitor is down, 1-10 (default 2).
     pub failure_threshold: Option<i32>,
     /// When the first check runs, within the next 8 days (default now).
-    /// Daily form checks keep this time of day.
+    /// Form checks and test messages keep this time of day (and weekday).
     pub first_check_at: Option<DateTime<Utc>>,
 }
 
@@ -290,8 +397,11 @@ async fn create_monitor(
     let target = monitor_target(&mut v, &req.kind, &req.target);
     let config = monitor_config(&mut v, &req.kind, req.config);
     let interval = req.interval_seconds.unwrap_or(300);
-    if !(60..=86_400).contains(&interval) {
-        v.fail("interval_seconds", "must be 60-86400");
+    if !(60..=max_interval(&req.kind)).contains(&interval) {
+        v.fail(
+            "interval_seconds",
+            format!("must be 60-{}", max_interval(&req.kind)),
+        );
     }
     let threshold = req.failure_threshold.unwrap_or(2);
     if !(1..=10).contains(&threshold) {
@@ -402,11 +512,12 @@ async fn update_monitor(
         .name
         .as_deref()
         .and_then(|n| v.check(validate::name("name", n, 200)));
+    let max = max_interval(&current.kind);
     if req
         .interval_seconds
-        .is_some_and(|i| !(60..=86_400).contains(&i))
+        .is_some_and(|i| !(60..=max).contains(&i))
     {
-        v.fail("interval_seconds", "must be 60-86400");
+        v.fail("interval_seconds", format!("must be 60-{max}"));
     }
     if req
         .failure_threshold

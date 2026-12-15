@@ -2689,6 +2689,7 @@ name = "seo-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -2900,6 +2901,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "hex",
  "hickory-resolver",
@@ -3013,6 +3015,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
+ "hex",
  "metrics",
  "rustls",
  "seo-agent-protocol",
@@ -3029,6 +3032,7 @@ dependencies = [
  "seo-observability",
  "seo-security",
  "serde_json",
+ "sha2",
  "sqlx",
  "tokio",
  "tokio-util",
