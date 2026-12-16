@@ -64,6 +64,18 @@ saved as you write and kept in the mailbox's Drafts folder, **Undo send**, the c
   password, a refused server name or a missing key waits until the mailbox settings are fixed
   (Admin → Mail → Mailboxes → Fix settings).
 
+### The site's own form mail out of Junk
+
+The request form on pastatrade101.com and the SEO Check quote form send from `quotes@pastatrade101.com`, with the visitor as Reply-To, so that answering goes straight to them. Hostinger files that in Junk whenever the visitor's address is Gmail, Yahoo and the like ("from our domain, reply to a free mailbox"), although the mail passes SPF, DKIM and DMARC. Found 16 Dec 2026: every such lead was in Junk, while the form now sends to info@ only.
+
+So the sync moves it back to the inbox (`App\Mailbox\JunkRescue`), and pushes it to the phone like new mail:
+
+- only mail from a sender in `MAILBOX_RESCUE_FROM` (on the server: `quotes@pastatrade101.com`);
+- only when the receiving server vouches for it: the topmost `Authentication-Results` header, written by a server whose name ends with `MAILBOX_RESCUE_SERVERS` (default `hostinger.io`), must say `dkim=pass` for the sender's own domain or `dmarc=pass` for it. A forged From, a "pass" lower down that came with the message, or one from another server stays in Junk;
+- only mail newly found in Junk, so a message moved to Junk by hand stays there.
+
+`php artisan mail:rescue-junk [--days=14]` does the same for mail already in Junk (it reads each one again without marking it read). The move reaches the server on the next pass, within two minutes. Log lines carry ids only.
+
 ## Safety
 
 - Mailbox passwords are typed by the owner in Admin → Mail → Mailboxes, sealed with AES-256-GCM

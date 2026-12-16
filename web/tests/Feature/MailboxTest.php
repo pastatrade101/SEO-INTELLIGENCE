@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Mailbox\Accounts;
 use App\Mailbox\ActionRefused;
 use App\Mailbox\Actions;
+use App\Mailbox\JunkRescue;
 use App\Mailbox\Provider\DevMailbox;
 use App\Mailbox\Provider\FakeProvider;
 use App\Mailbox\Provider\MailProvider;
@@ -303,5 +304,100 @@ class MailboxTest extends TestCase
         $this->actingAs($admin)->post('/admin/mail/accounts', ['display_name' => 'X', 'email_address' => 'x@example.test', 'username' => 'x@example.test', 'password' => 'pw',
             'imap_host' => 'imap.example.com', 'imap_port' => 993, 'imap_security' => 'ssl'])->assertSessionHasErrors('password');
         $this->assertSame(0, MailAccount::count());
+    }
+
+    // The site's own form mail out of Junk --------------------------------------
+
+    /** A form email as the mail server stores it: its Authentication-Results on top. */
+    protected function formMail(string $id, string $results, string $from = 'Pastatrade101 website <quotes@pastatrade101.example.test>', string $extra = ''): string
+    {
+        return "Authentication-Results: {$results}\r\n".$extra.DevMailbox::message(['id' => $id, 'from' => $from, 'subject' => "Quote request · Safari company: {$id}", 'text' => 'Name: Asha', 'date' => time() - 60]);
+    }
+
+    protected function rescueOn(): void
+    {
+        config(['mailbox.rescue_from' => 'quotes@pastatrade101.example.test, other@pastatrade101.example.test', 'mailbox.rescue_servers' => 'mx.example.test']);
+    }
+
+    public function test_the_sites_own_form_mail_leaves_junk_only_when_the_receiving_server_vouches_for_it(): void
+    {
+        $this->rescueOn();
+        $a = $this->account();
+        $this->sync($a);
+        User::factory()->admin()->create();
+        $pass = 'smtpin20.mx.example.test; dkim=pass header.d=pastatrade101.example.test header.s=resend header.b=abc; dkim=pass header.d=amazonses.example header.s=x; dmarc=pass (policy=none) header.from=pastatrade101.example.test; spf=pass (smtpin20.mx.example.test: domain of bounce@send.pastatrade101.example.test designates 192.0.2.1 as permitted sender) smtp.mailfrom=send.pastatrade101.example.test';
+        $junk = [
+            // genuine: DKIM and DMARC pass for the sender's domain, from our mail server
+            'genuine@x' => $this->formMail('genuine@x', $pass),
+            // DMARC alone is enough
+            'dmarc@x' => $this->formMail('dmarc@x', 'smtpin9.mx.example.test; dkim=none; dmarc=pass header.from=pastatrade101.example.test'),
+            // forged From: the server says it failed; a "pass" lower down came with the message
+            'forged@x' => $this->formMail('forged@x', 'smtpin9.mx.example.test; dkim=none; dmarc=fail (p=none) header.from=pastatrade101.example.test', extra: "Authentication-Results: smtpin9.mx.example.test; dkim=pass header.d=pastatrade101.example.test\r\n"),
+            // a "pass" written by some other server
+            'elsewhere@x' => $this->formMail('elsewhere@x', 'mx.attacker.test; dkim=pass header.d=pastatrade101.example.test; dmarc=pass header.from=pastatrade101.example.test'),
+            // signed, but by another domain only (the sending service), and the domain hidden in a comment
+            'other-domain@x' => $this->formMail('other-domain@x', 'smtpin9.mx.example.test; dkim=pass (header.d=pastatrade101.example.test) header.d=amazonses.example; dmarc=fail header.from=pastatrade101.example.test'),
+            // genuine, but from a sender not in the list
+            'stranger@x' => $this->formMail('stranger@x', 'smtpin9.mx.example.test; dkim=pass header.d=example.test; dmarc=pass header.from=example.test', 'Shop <deals@example.test>'),
+        ];
+        foreach ($junk as $raw) {
+            $this->fake->deliver($this->server, $raw, 'INBOX.Junk');
+        }
+        $this->sync($a);
+
+        $folderOf = fn (string $id) => MailMessage::where('message_key', $id)->with('locations.folder')->firstOrFail()->locations->map(fn ($l) => $l->folder->special_use)->all();
+        $this->assertSame(['inbox'], $folderOf('genuine@x'));
+        $this->assertSame(['inbox'], $folderOf('dmarc@x'));
+        foreach (['forged@x', 'elsewhere@x', 'other-domain@x', 'stranger@x'] as $id) {
+            $this->assertSame(['junk'], $folderOf($id), "{$id} stays in Junk");
+        }
+        // A lead that would have gone unseen is pushed like new inbox mail.
+        $this->assertSame(['Pastatrade101 website', 'Pastatrade101 website'], collect($this->pushes())->map(fn ($r) => $r->data()['title'])->all());
+
+        // The next pass writes the move: on the server it is in the inbox, once, and Junk keeps the rest.
+        $this->sync($a);
+        $inbox = collect($this->fake->messages($this->server, 'INBOX'))->pluck('raw')->filter(fn ($r) => str_contains($r, 'Quote request'))->values();
+        $this->assertCount(2, $inbox);
+        $this->assertCount(4, $this->fake->messages($this->server, 'INBOX.Junk'));
+        $this->sync($a);
+        $this->assertSame(['inbox'], $folderOf('genuine@x'));
+        $this->assertSame(2, MailMessage::where('subject', 'like', 'Quote request%')->whereHas('locations', fn ($q) => $q->whereNotNull('uid')->whereHas('folder', fn ($f) => $f->where('special_use', 'inbox')))->count());
+
+        // A form email the person puts in Junk themselves stays there.
+        Actions::apply(MailMessage::where('message_key', 'genuine@x')->get(), 'spam');
+        $this->sync($a);
+        $this->sync($a);
+        $this->assertSame(['junk'], $folderOf('genuine@x'));
+    }
+
+    public function test_rescue_is_off_without_senders_and_the_command_catches_up_on_mail_already_in_junk(): void
+    {
+        $a = $this->account();
+        $this->sync($a);
+        $this->fake->deliver($this->server, $this->formMail('waiting@x', 'smtpin9.mx.example.test; dkim=pass header.d=pastatrade101.example.test'), 'INBOX.Junk');
+        $this->fake->deliver($this->server, $this->formMail('fake@x', 'smtpin9.mx.example.test; dkim=fail header.d=pastatrade101.example.test'), 'INBOX.Junk');
+        $this->sync($a);
+        $this->assertCount(2, $this->fake->messages($this->server, 'INBOX.Junk'), 'off: nothing moves');
+        $this->artisan('mail:rescue-junk')->expectsOutputToContain('off')->assertSuccessful();
+
+        $this->rescueOn();
+        $this->artisan('mail:rescue-junk')->expectsOutput('mail rescue: found=2 moved=1 kept=1')->assertSuccessful();
+        $this->sync($a);
+        $this->assertCount(1, $this->fake->messages($this->server, 'INBOX.Junk'));
+        $this->assertStringContainsString('fake@x', collect($this->fake->messages($this->server, 'INBOX.Junk'))->first()['raw']);
+        $this->assertTrue(collect($this->fake->messages($this->server, 'INBOX'))->contains(fn ($m) => str_contains($m['raw'], 'waiting@x')));
+        // Reading them again marked nothing read.
+        $this->assertFalse(MailMessage::where('message_key', 'waiting@x')->firstOrFail()->seen);
+    }
+
+    public function test_the_authentication_check_reads_only_the_servers_own_header(): void
+    {
+        config(['mailbox.rescue_servers' => 'hostinger.io']);
+        $real = "Return-Path: <b@send.pastatrade101.example.test>\r\nAuthentication-Results: fr-int-smtpin20.hostinger.io;\r\n dkim=pass header.d=pastatrade101.example.test header.s=resend;\r\n dmarc=pass (policy=none) header.from=pastatrade101.example.test\r\nFrom: quotes@pastatrade101.example.test\r\n\r\nAuthentication-Results: x\r\n";
+        $this->assertTrue(JunkRescue::authentic($real, 'quotes@pastatrade101.example.test'), 'folded header from the real server');
+        $this->assertFalse(JunkRescue::authentic($real, 'quotes@other.example.test'), 'another domain');
+        $this->assertFalse(JunkRescue::authentic(str_replace('hostinger.io', 'hostinger.io.evil.test', $real), 'quotes@pastatrade101.example.test'), 'a look-alike server name');
+        $this->assertFalse(JunkRescue::authentic("From: quotes@pastatrade101.example.test\r\n\r\nAuthentication-Results: mx.hostinger.io; dkim=pass header.d=pastatrade101.example.test\r\n", 'quotes@pastatrade101.example.test'), 'only in the body');
+        $this->assertFalse(JunkRescue::authentic("Authentication-Results: mx.hostinger.io; dkim=pass header.d=sub.pastatrade101.example.test\r\n\r\n", 'quotes@pastatrade101.example.test'), 'a subdomain is not the domain');
     }
 }

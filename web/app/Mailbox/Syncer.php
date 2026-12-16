@@ -25,6 +25,9 @@ use Throwable;
  * New-mail pushes go out only for mail that arrived in an inbox that had
  * already been read once: never on the first read or while catching up, so
  * connecting a mailbox pushes nothing.
+ *
+ * Mail from the site's own forms that the server files in Junk is moved back
+ * to the inbox when the server vouches for its sender (JunkRescue).
  */
 final class Syncer
 {
@@ -197,7 +200,10 @@ final class Syncer
                     $dirty[] = $message->mail_thread_id;
                     if ($status === 'added') {
                         $added++;
-                        if ($isFresh && $pushable && ! $message->outbound && ! $message->automatic && ! $message->monitor_test) {
+                        // The site's own form mail that the server filed in Junk goes back to the inbox (JunkRescue),
+                        // and is pushed like new inbox mail: it is a lead that would otherwise go unseen.
+                        $rescued = $folder->special_use === 'junk' && JunkRescue::enabled() && JunkRescue::rescue($message, $row['raw']);
+                        if ($isFresh && ($pushable || ($rescued && ! $firstRead)) && ! $message->outbound && ! $message->automatic && ! $message->monitor_test) {
                             $fresh[] = $message;
                         }
                     }

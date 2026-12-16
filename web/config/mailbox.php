@@ -14,6 +14,14 @@ return [
     // "off" stops reading mailboxes (the mail:sync command then does nothing).
     'sync' => env('MAILBOX_SYNC', 'on'),
 
+    // The site's own form mail out of Junk (App\Mailbox\JunkRescue). Mail from these senders, comma-separated
+    // (the quote forms send from quotes@…), that the server files in Junk is moved back to the inbox, but only
+    // when the receiving server's own Authentication-Results, from a server whose name ends with one of
+    // rescue_servers, say DKIM or DMARC passed for the sender's domain. Empty turns it off.
+    // `php artisan mail:rescue-junk` does the same for mail already in Junk.
+    'rescue_from' => env('MAILBOX_RESCUE_FROM', ''),
+    'rescue_servers' => env('MAILBOX_RESCUE_SERVERS', 'hostinger.io'),
+
     // Instant mail: an IMAP IDLE line to each inbox (`php artisan mail:idle`), so new mail is read and
     // pushed to the phone within seconds. off falls back to the scheduled read alone.
     'idle' => env('MAILBOX_IDLE', 'on') !== 'off',
