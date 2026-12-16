@@ -15,7 +15,8 @@ use Throwable;
 
 /**
  * Every portal alert, also by WhatsApp to the owner's number(s): a new SEO
- * check, new email, a quote request and a client review (docs/whatsapp.md).
+ * check, new email, a quote request (from a report or the WhatsApp assistant)
+ * and a client review (docs/whatsapp.md).
  * One queued job per alert per number, sent as the owner's approved template:
  *
  *   Pastatrade101 portal: {{event}}.
@@ -79,6 +80,15 @@ final class WhatsAppAlerts
     public function quote(QuoteRequest $quote): void
     {
         $this->queue('quote', (string) $quote->id, ['New quote request from '.$quote->name, ($quote->host ?: 'No site').' · '.$quote->email, url('/admin/quotes')]);
+    }
+
+    /**
+     * A WhatsApp assistant lead, sent as a quote alert: a finished request, a
+     * customer asking for a person, or a chat left unfinished.
+     */
+    public function assistant(string $id, string $title, string $details, string $link): void
+    {
+        $this->queue('quote', $id, [$title, $details, $link]);
     }
 
     public function review(Review $review): void

@@ -9,10 +9,11 @@ use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
 
-/** Quote requests from results pages, with whether their e-mail went out. */
+/** Quote requests from results pages (with whether their e-mail went out) and from the WhatsApp assistant. */
 class QuoteRequestController extends Controller
 {
-    public const DELIVERY = ['sent', 'failed', 'not_configured'];
+    /** How the owner heard of it: an e-mail (sent, failed, not set up), or a WhatsApp assistant request. */
+    public const DELIVERY = ['sent', 'failed', 'not_configured', 'whatsapp'];
 
     public function index(Request $request): InertiaResponse
     {

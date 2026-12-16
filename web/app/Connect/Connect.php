@@ -119,20 +119,49 @@ final class Connect
     /**
      * One WhatsApp message from the business number, once WhatsApp has taken it.
      *
-     * @param  array<string, mixed>  $content  {type: text, text} or {type: template, templateName, language, components?}
+     * @param  array<string, mixed>  $content  {type: text, text}, {type: template, templateName, language, components?} or {type: interactive, interactive}
      * @return string Meta's message id
      *
      * @throws ConnectError
      */
-    public function send(string $to, array $content, string $idempotencyKey): string
+    public function send(string $to, array $content, string $idempotencyKey, ?string $conversationId = null): string
     {
-        $data = $this->call('POST', '/whatsapp/messages', ['to' => $to, 'content' => $content, 'dispatch' => 'sync'], self::SEND_SECONDS, $idempotencyKey);
+        $body = ['to' => $to, 'content' => $content, 'dispatch' => 'sync'];
+        if ($conversationId !== null) {
+            $body['conversationId'] = $conversationId;
+        }
+        $data = $this->call('POST', '/whatsapp/messages', $body, self::SEND_SECONDS, $idempotencyKey);
         $id = $data['waMessageId'] ?? null;
         if (! is_string($id) || $id === '') {
             throw new ConnectError(502, 'connect_error', 'Makutano Connect accepted the message but returned no message id.');
         }
 
         return $id;
+    }
+
+    /** The site's webhook endpoints in Connect. @return array<mixed> @throws ConnectError */
+    public function webhooks(): array
+    {
+        return $this->call('GET', '/webhooks', null, self::LIST_SECONDS);
+    }
+
+    /**
+     * A new webhook endpoint. Connect returns its signing secret this once.
+     *
+     * @param  list<string>  $events
+     * @return array<string, mixed> the endpoint, with its secret
+     *
+     * @throws ConnectError
+     */
+    public function addWebhook(string $url, string $description, array $events): array
+    {
+        return $this->call('POST', '/webhooks', ['url' => $url, 'description' => $description, 'events' => $events], self::LIST_SECONDS);
+    }
+
+    /** @throws ConnectError */
+    public function removeWebhook(string $id): void
+    {
+        $this->call('DELETE', '/webhooks/'.rawurlencode($id), null, self::LIST_SECONDS);
     }
 
     /** @return array<mixed> @throws ConnectError */
@@ -143,7 +172,11 @@ final class Connect
         }
         $http = $this->request($seconds, $idempotencyKey);
         try {
-            $res = $method === 'POST' ? $http->post($path, $body ?? []) : $http->get($path);
+            $res = match ($method) {
+                'POST' => $http->post($path, $body ?? []),
+                'DELETE' => $http->delete($path),
+                default => $http->get($path),
+            };
         } catch (ConnectionException $e) {
             $timedOut = str_contains(strtolower($e->getMessage()), 'timed out') || str_contains($e->getMessage(), 'cURL error 28');
 

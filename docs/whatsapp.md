@@ -7,6 +7,8 @@ The Pastatrade101 WhatsApp number is held by Makutano Connect, in the workspace 
 
 Connect itself pushes new WhatsApp messages to the app (topic `chats`); the portal sends nothing for chats.
 
+A third use, the **WhatsApp assistant** that answers customers and guides them to a request, has its own page: [whatsapp-assistant.md](whatsapp-assistant.md).
+
 ## Settings (`web/.env`)
 
 | Setting | Default | What it does |

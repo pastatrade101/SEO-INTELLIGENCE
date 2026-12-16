@@ -12,5 +12,6 @@ export default function CheckStatus({ status, verdict }) {
 export function DeliveryStatus({ delivery }) {
     if (delivery === 'sent') return <Badge variant="ok">E-mail sent</Badge>;
     if (delivery === 'failed') return <Badge variant="high">E-mail failed</Badge>;
+    if (delivery === 'whatsapp') return <Badge variant="ok">WhatsApp</Badge>;
     return <Badge variant="default">E-mail not set up</Badge>;
 }

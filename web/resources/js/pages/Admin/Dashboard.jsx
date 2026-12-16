@@ -55,8 +55,8 @@ export default function Dashboard({ stats, counting_since, checks, quotes, setti
                                 {quotes.map((q) => (
                                     <li key={q.id}>
                                         <div>
-                                            <strong className="truncate">{q.name} · <span className="font-mono">{q.host}</span></strong>
-                                            <small>{ago(q.created_at)} · {num(q.issue_count)} issues</small>
+                                            <strong className="truncate">{q.name}{q.host && <> · <span className="font-mono">{q.host}</span></>}</strong>
+                                            <small>{ago(q.created_at)} · {q.source === 'whatsapp' ? q.summary : `${num(q.issue_count)} issues`}</small>
                                         </div>
                                         <DeliveryStatus delivery={q.delivery} />
                                     </li>

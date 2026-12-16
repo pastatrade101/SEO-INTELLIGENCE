@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\CheckApiController;
+use App\Http\Controllers\Api\ConnectWebhookController;
 use App\Http\Controllers\Api\MailApiController;
 use App\Http\Controllers\Api\ReviewApiController;
 use App\Http\Controllers\Api\SiteAppController;
@@ -14,12 +15,16 @@ use Illuminate\Support\Facades\Route;
  * path here. Bearer tokens only, no cookies; answers in the app's envelope
  * (App\Http\Api\Envelope). Mail (docs/mail-module.md), the public
  * page's checks (docs/check-alerts.md), WhatsApp chats (docs/whatsapp.md)
- * and, public, client reviews (docs/reviews.md).
+ * and, public, client reviews (docs/reviews.md) and Connect's signed webhook
+ * for the WhatsApp assistant (docs/whatsapp-assistant.md).
  */
 Route::get('/health', [SiteAppController::class, 'health'])->middleware('throttle:60,1');
 Route::get('/branding', [SiteAppController::class, 'branding'])->middleware('throttle:60,1');
 Route::post('/auth/login', [SiteAppController::class, 'login'])->middleware('throttle:10,1');
 Route::delete('/devices', [SiteAppController::class, 'removeDevice'])->middleware('throttle:20,1');
+
+// Makutano Connect's events for the WhatsApp assistant (docs/whatsapp-assistant.md): signed, no sign-in.
+Route::post('/connect/events', ConnectWebhookController::class)->middleware('throttle:600,1')->name('connect.webhook');
 
 // Client reviews for pastatrade101.com (docs/reviews.md): public, no sign-in.
 Route::get('/reviews', [ReviewApiController::class, 'index'])->middleware('throttle:120,1');

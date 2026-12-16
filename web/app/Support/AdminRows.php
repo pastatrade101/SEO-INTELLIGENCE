@@ -50,6 +50,20 @@ class AdminRows
     }
 
     /** @return array<string, mixed> */
+    /** "New website · Online shop" from a WhatsApp request's "Service: …" lines. */
+    private static function whatsappSummary(string $message): string
+    {
+        $values = [];
+        foreach (preg_split('/\R/', $message) as $line) {
+            [$label, $value] = array_pad(explode(': ', $line, 2), 2, null);
+            if ($value !== null && in_array($label, ['Service', 'Type', 'Phones', 'Need', 'Goal', 'Start'], true)) {
+                $values[] = $value;
+            }
+        }
+
+        return implode(' · ', $values) ?: 'WhatsApp request';
+    }
+
     public static function quote(QuoteRequest $quote): array
     {
         $issues = collect($quote->issues ?? []);
@@ -67,6 +81,11 @@ class AdminRows
             'delivery' => $quote->delivery,
             'delivery_error' => $quote->delivery_error,
             'report' => $quote->scan ? route('scans.results', $quote->scan) : null,
+            // From the WhatsApp assistant: no e-mail or issues, a chat and the answers instead.
+            'source' => $quote->source ?? 'check',
+            'summary' => ($quote->source ?? 'check') === 'whatsapp' ? self::whatsappSummary((string) $quote->message) : null,
+            'chat' => ($quote->source ?? 'check') === 'whatsapp' && filled($quote->phone) ? 'https://wa.me/'.preg_replace('/\D/', '', (string) $quote->phone) : null,
+            'lead' => $quote->whatsapp_session_id !== null ? route('admin.whatsapp.index', ['lead' => $quote->whatsapp_session_id]) : null,
         ];
     }
 }

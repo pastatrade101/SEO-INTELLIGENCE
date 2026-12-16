@@ -16,6 +16,7 @@ use App\Http\Controllers\Admin\ReviewController;
 use App\Http\Controllers\Admin\SessionController;
 use App\Http\Controllers\Admin\SettingsController;
 use App\Http\Controllers\Admin\SiteController;
+use App\Http\Controllers\Admin\WhatsAppAssistantController;
 use App\Http\Middleware\AdminArea;
 use App\Http\Middleware\EnsureAdmin;
 use Illuminate\Support\Facades\Route;
@@ -42,6 +43,10 @@ Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(func
         Route::delete('/checks/{scan}', [CheckController::class, 'destroy'])->name('checks.destroy');
 
         Route::get('/quotes', [QuoteRequestController::class, 'index'])->name('quotes.index');
+
+        // The WhatsApp assistant's chats (docs/whatsapp-assistant.md).
+        Route::get('/whatsapp', [WhatsAppAssistantController::class, 'index'])->name('whatsapp.index');
+        Route::post('/whatsapp/{session}/release', [WhatsAppAssistantController::class, 'release'])->name('whatsapp.release');
 
         // Client reviews for pastatrade101.com (docs/reviews.md).
         Route::get('/reviews', [ReviewController::class, 'index'])->name('reviews.index');

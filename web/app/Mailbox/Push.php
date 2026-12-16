@@ -15,8 +15,8 @@ use Throwable;
 /**
  * Alerts on the Makutano Sites phone app, sent through Makutano Connect
  * (which holds the phones' Firebase tokens): "new email" (sender and subject
- * only, never the text) and "new SEO check" (site address and what brings the
- * visitor). Best effort: a failed push is logged, the mail or check is
+ * only, never the text), "new SEO check" (site address and what brings the
+ * visitor) and WhatsApp assistant leads. Best effort: a failed push is logged, the mail or check is
  * already stored.
  */
 final class Push
@@ -141,6 +141,34 @@ final class Push
             ], 'seo-portal-push-check-'.$log->id);
         } catch (Throwable $e) {
             Log::warning('checks: the new-check push failed', ['check' => $log->id, 'error' => mb_substr($e->getMessage(), 0, 200)]);
+        }
+    }
+
+    /**
+     * A WhatsApp assistant lead ("New WhatsApp request from Asha") to the admins'
+     * phones; a tap opens the chat. Sent on the chats topic, which every phone
+     * has once the WhatsApp inbox is on (the assistant needs it on too).
+     */
+    public function lead(string $title, string $body, string $conversationId, string $idempotencyKey): void
+    {
+        if (! $this->configured() || ! config('mailbox.connect.whatsapp')) {
+            return;
+        }
+        $people = User::where('is_admin', true)->pluck('id')->map(fn ($id) => (string) $id)->all();
+        if ($people === []) {
+            return;
+        }
+        try {
+            $this->call('POST', '/site-app/push', [
+                'topic' => 'chats',
+                'title' => mb_substr($title, 0, 65),
+                'body' => mb_substr($body, 0, 180),
+                'target' => ['type' => 'chat', 'id' => $conversationId],
+                'tag' => 'wa-lead-'.$conversationId,
+                'siteUserIds' => $people,
+            ], $idempotencyKey);
+        } catch (Throwable $e) {
+            Log::warning('whatsapp assistant: the lead push failed', ['error' => mb_substr($e->getMessage(), 0, 200)]);
         }
     }
 

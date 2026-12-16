@@ -11,6 +11,7 @@ use App\Services\ScanTracker;
 use App\Services\SeoEngine;
 use App\Support\ReportView;
 use App\Support\ScanProgress;
+use App\Support\SiteAddress;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -19,6 +20,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
+use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\Response;
 
 class ScanController extends Controller
@@ -314,36 +316,21 @@ class ScanController extends Controller
     }
 
     /**
-     * Normalises the typed address. Network requests and redirects are
-     * handled exclusively by the engine's guarded fetcher.
+     * Normalises the typed address (App\Support\SiteAddress, shared with the
+     * WhatsApp assistant). Network requests and redirects are handled
+     * exclusively by the engine's guarded fetcher.
      *
      * @return array{0: string, 1: string} origin and host
+     *
+     * @throws ValidationException
      */
     private function resolve(string $input): array
     {
-        $input = trim($input);
-        if (! preg_match('#^[a-z][a-z0-9+.-]*://#i', $input)) {
-            $input = 'https://'.$input;
+        try {
+            return app(SiteAddress::class)->resolve($input);
+        } catch (InvalidArgumentException $e) {
+            throw ValidationException::withMessages(['url' => $e->getMessage()]);
         }
-        $parts = parse_url($input);
-        $scheme = strtolower($parts['scheme'] ?? '');
-        $host = strtolower($parts['host'] ?? '');
-        $fail = fn (string $m) => throw ValidationException::withMessages(['url' => $m]);
-
-        if (! in_array($scheme, ['http', 'https'], true) || $host === '' || ! str_contains($host, '.') || isset($parts['user']) || isset($parts['pass']) || (isset($parts['port']) && ! in_array($parts['port'], [80, 443], true))) {
-            $fail('Enter a website address, for example example.com.');
-        }
-        $ip = gethostbyname($host);
-        if ($ip === $host && ! filter_var($host, FILTER_VALIDATE_IP)) {
-            $fail("Couldn't find $host. Check the spelling.");
-        }
-        if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
-            $fail('That address points to a private network. Only public websites can be checked.');
-        }
-
-        $origin = "$scheme://$host";
-
-        return [$origin, $host];
     }
 
     /**

@@ -21,7 +21,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class QuoteRequest extends Model
 {
-    protected $fillable = ['scan_id', 'host', 'name', 'email', 'phone', 'message', 'issues', 'delivery', 'delivery_error'];
+    protected $fillable = ['scan_id', 'host', 'name', 'email', 'phone', 'message', 'issues', 'delivery', 'delivery_error', 'source', 'whatsapp_session_id'];
 
     protected function casts(): array
     {

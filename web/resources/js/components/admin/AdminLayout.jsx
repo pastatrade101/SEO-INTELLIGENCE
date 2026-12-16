@@ -1,5 +1,5 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { Activity, BadgeDollarSign, Building2, CalendarClock, ExternalLink, FileText, Inbox, LayoutDashboard, ListChecks, LogOut, Mail, Server, Settings, Siren, Star } from 'lucide-react';
+import { Activity, BadgeDollarSign, Building2, CalendarClock, ExternalLink, FileText, Inbox, LayoutDashboard, ListChecks, LogOut, Mail, MessageCircle, Server, Settings, Siren, Star } from 'lucide-react';
 import Layout from '@/components/Layout';
 
 // The private admin area: the app's own shell with an admin menu: the
@@ -13,6 +13,9 @@ const ITEMS = [
 const MAIL = [
     { key: 'mail', label: 'Inbox', icon: Mail, badge: 'mail_unread' },
     { key: 'mailboxes', label: 'Mailboxes', icon: Server },
+];
+const WHATSAPP = [
+    { key: 'whatsapp', label: 'Assistant', icon: MessageCircle },
 ];
 const PORTFOLIO = [
     { key: 'reviews', label: 'Reviews', icon: Star, badge: 'reviews_waiting', badgeWord: 'waiting' },
@@ -42,6 +45,8 @@ export default function AdminLayout({ title, active, actions, children }) {
         <>
             <p className="sidebar-label">Mail</p>
             {MAIL.map(link)}
+            <p className="sidebar-label">WhatsApp</p>
+            {WHATSAPP.map(link)}
             <p className="sidebar-label">Client sites</p>
             {MONITOR.map(link)}
             <p className="sidebar-label">Portfolio</p>

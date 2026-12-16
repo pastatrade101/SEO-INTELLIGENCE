@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Assistant\Processor;
 use App\Connect\Connect;
 use App\Connect\ConnectError;
 use App\Http\Api\Envelope;
@@ -201,6 +202,8 @@ class WhatsAppApiController extends Controller
                 return Envelope::error(422, 'message_required', 'Write a message or choose a template.');
             }
             $id = $this->connect->send($to, $content, $key);
+            // A person is answering this customer: the WhatsApp assistant steps aside.
+            Processor::personRepliedTo($to);
             // Who sent which kind, never the text or the number.
             Log::info('whatsapp: sent from the phone app', ['user' => $request->user()?->id, 'template' => $template !== '' ? $template : null]);
 

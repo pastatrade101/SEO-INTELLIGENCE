@@ -1,8 +1,8 @@
 #!/bin/sh
 # Starts the SEO Check web app: storage folders, the database migrations (PostgreSQL on the
 # server's Supabase, or a SQLite file), Laravel's caches (config, routes, views), the hourly
-# cleanup, the mail module's one-minute loop and its instant-mail watcher, the WhatsApp alert
-# worker, then FrankenPHP. Runs as www-data.
+# cleanup, the mail module's one-minute loop and its instant-mail watcher, the WhatsApp worker
+# (assistant and alerts) and the assistant's one-minute upkeep, then FrankenPHP. Runs as www-data.
 set -e
 cd /app
 
@@ -48,14 +48,25 @@ php artisan optimize
   done
 ) &
 
-# WhatsApp alerts to the owner (docs/whatsapp.md): one worker sends the queued alerts through
-# Makutano Connect and retries the ones that failed. With no alerts set up, it only looks at the
-# jobs table every few seconds. It exits every hour and is started again.
+# WhatsApp (docs/whatsapp.md, docs/whatsapp-assistant.md): one worker answers customers through the
+# WhatsApp assistant first (queue whatsapp-bot), then sends the owner's alerts (queue whatsapp),
+# all through Makutano Connect, retrying what failed. With nothing switched on it only looks at
+# the jobs table every few seconds. It exits every hour and is started again.
 (
   sleep 40
   while :; do
-    php artisan queue:work database --queue=whatsapp --max-time=3600 --sleep=3 --no-interaction || sleep 30
+    php artisan queue:work database --queue=whatsapp-bot,whatsapp --max-time=3600 --sleep=2 --no-interaction || sleep 30
     sleep 5
+  done
+) &
+
+# Every minute: the WhatsApp assistant's upkeep (reminders, unfinished chats, retries, old rows).
+# A no-op apart from the cleanup while WHATSAPP_ASSISTANT is off.
+(
+  sleep 50
+  while :; do
+    php artisan whatsapp:assistant --no-interaction > /dev/null || true
+    sleep 60
   done
 ) &
 
