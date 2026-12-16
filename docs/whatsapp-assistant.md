@@ -1,6 +1,6 @@
 # The WhatsApp assistant
 
-Customers who write to the Pastatrade101 WhatsApp number are answered by the portal. It asks one question at a time, mostly with buttons and lists they tap, and ends with a request in **/admin/quotes** and an alert to the owner. It uses rules only, no AI: every reply is the next step of a script.
+Customers who write to the Pastatrade101 WhatsApp number are answered by the portal. They start from the "Chat on WhatsApp" buttons on pastatrade101.com (in each page's closing and floating at the bottom right) and the floating one on SEO Check. It asks one question at a time, mostly with buttons and lists they tap, and ends with a request in **/admin/quotes** and an alert to the owner. It uses rules only, no AI: every reply is the next step of a script.
 
 The chat, in English or Kiswahili:
 
@@ -49,6 +49,7 @@ Typing **menu** (or anza) always starts again. **stop** (or acha) ends it until 
 | `WHATSAPP_ASSISTANT_IGNORE` | empty | Numbers it never answers (staff, test phones), comma-separated. The alert numbers (`SITE_ALERT_WHATSAPP`) are always left out. |
 | `WHATSAPP_ASSISTANT_REMIND_MINUTES` | 120 | When the one reminder goes. |
 | `CONNECT_WEBHOOK_SECRET` | empty | Only for a webhook made by hand in Connect's dashboard. The register command stores its own. |
+| `SEO_CHAT_WHATSAPP` | empty | The business number. Set, every public page of SEO Check gets a floating "Chat on WhatsApp" button (bottom right; round on a phone) that opens it with "Hello Pastatrade101, I need help with my website SEO." ready, which takes the chat straight to the SEO questions. It hides while another WhatsApp link is on the screen or a field has focus. |
 
 Every word the customer sees, the services, the questions, the keywords and the prepared answers are in **`web/config/whatsapp_assistant.php`**, in English and Kiswahili. A test checks that every title fits WhatsApp's limits (button 20 characters, list row 24, description 72). Titles are cut safely anyway.
 

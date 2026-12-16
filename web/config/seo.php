@@ -71,6 +71,11 @@ return [
         'email' => env('SEO_CONTACT_EMAIL', ''),
         // International format, digits only or with + and spaces: +255 7XX XXX XXX
         'whatsapp' => env('SEO_CONTACT_WHATSAPP', ''),
+        // The business WhatsApp number (Makutano Connect), where the WhatsApp assistant answers
+        // (docs/whatsapp-assistant.md). Set, it adds a floating "Chat on WhatsApp" button to the
+        // public pages, with a first message ready to send. International format.
+        'chat' => env('SEO_CHAT_WHATSAPP', ''),
+        'chat_text' => 'Hello Pastatrade101, I need help with my website SEO.',
     ],
 
     // Quote request e-mails. They go out through Resend's API with the key

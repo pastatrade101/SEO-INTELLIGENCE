@@ -653,3 +653,23 @@
 .admin-heading-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
 .admin-heading-row > div { min-width: 0; }
 .admin-heading-row > :last-child:not(:first-child) { display: flex; flex-shrink: 0; gap: 8px; }
+
+/* The floating WhatsApp button on the public pages (WhatsAppFloat.jsx, the owner's ask on 16 Dec 2026):
+   the same pill as on pastatrade101.com, at the bottom right; a round WhatsApp button on a phone. Under the phone
+   menu's backdrop (39) and the side menu (40). Hidden while another WhatsApp link is on the screen or a field has focus. */
+.wa-float { position: fixed; right: calc(16px + env(safe-area-inset-right)); bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 35;
+  display: inline-flex; align-items: center; gap: 12px; height: 44px; padding: 0 22px 0 6px; border-radius: 999px;
+  background: var(--card); color: var(--foreground); font-size: 15px; font-weight: 500; line-height: 1; white-space: nowrap; text-decoration: none;
+  box-shadow: 0 8px 28px #12151b29, 0 1px 3px #12151b1a;
+  transition: opacity .2s cubic-bezier(.2,.8,.2,1), transform .2s cubic-bezier(.2,.8,.2,1), visibility 0s, background-color .18s ease; }
+.wa-float:hover { background: color-mix(in oklab, var(--card) 92%, var(--foreground)); }
+.wa-float:focus-visible { outline: 2px solid var(--ring, var(--primary)); outline-offset: 3px; }
+.wa-float > img { width: 32px; height: 32px; flex: none; }
+.wa-float[data-hidden] { opacity: 0; transform: translateY(12px); visibility: hidden; pointer-events: none;
+  transition: opacity .2s cubic-bezier(.2,.8,.2,1), transform .2s cubic-bezier(.2,.8,.2,1), visibility 0s .2s; }
+@media (max-width: 639px) {
+  .wa-float { width: 56px; height: 56px; padding: 0; gap: 0; justify-content: center; border-radius: 50%; }
+  .wa-float > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@media (prefers-reduced-motion: reduce) { .wa-float, .wa-float[data-hidden] { transform: none; transition: none; } }
+@media print { .wa-float { display: none !important; } }

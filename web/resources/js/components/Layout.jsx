@@ -2,6 +2,7 @@ import { Head, Link, usePage } from '@inertiajs/react';
 import { Home, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Sun, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import BrandMark from '@/components/BrandMark';
+import WhatsAppFloat from '@/components/WhatsAppFloat';
 
 // `nav` replaces the public menu (the admin area passes its own); it gets
 // close() for the phone menu and tip() for the folded rail's tooltips.
@@ -71,6 +72,8 @@ export default function Layout({ title, actions, children, home = false, reportN
                     </header>
                     <main className={home ? 'site-main home-main' : 'site-main'}>{children}</main>
                     <footer className="site-footer"><span>SEO Check <span className="brand-period">.</span> <span className="footer-muted">A clearer path to a better website.</span></span><span>Technical insights, not ranking guarantees. <a href="https://pastatrade101.com">pastatrade101.com</a></span></footer>
+                    {/* Public pages only: the admin area passes its own menu. Inside app-body, so the phone menu makes it inert too. */}
+                    {!nav && <WhatsAppFloat />}
                 </div>
             </div>
         </>

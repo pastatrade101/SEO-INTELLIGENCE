@@ -604,6 +604,21 @@ class WhatsAppAssistantTest extends TestCase
         $this->assertStringStartsWith('Welcome back Asha 👋', self::body($this->last()));
     }
 
+    public function test_the_public_pages_get_the_floating_whatsapp_button_and_its_message_starts_the_seo_questions(): void
+    {
+        config(['seo.contact.chat' => '']);
+        $this->get('/')->assertOk()->assertInertia(fn (Assert $page) => $page->where('chat', null));
+
+        config(['seo.contact.chat' => '0700 000 001']);
+        $this->get('/')->assertInertia(fn (Assert $page) => $page
+            ->where('chat.phone', '+255 700 000 001')
+            ->where('chat.href', 'https://wa.me/255700000001?text=Hello%20Pastatrade101%2C%20I%20need%20help%20with%20my%20website%20SEO.'));
+
+        // The ready message names SEO, so the assistant skips the menu and asks for the site.
+        $this->customer((string) config('seo.contact.chat_text'));
+        $this->assertSame(['seo', 'site'], [$this->chat()->answer('service'), $this->chat()->step]);
+    }
+
     // The words ----------------------------------------------------------------
 
     public function test_every_title_fits_whatsapps_limits_in_both_languages(): void

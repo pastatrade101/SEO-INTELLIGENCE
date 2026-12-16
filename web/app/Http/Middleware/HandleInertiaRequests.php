@@ -57,6 +57,7 @@ class HandleInertiaRequests extends Middleware
                 'logout' => route('admin.logout'),
             ] : null,
             'contact' => self::contact(),
+            'chat' => self::chat(),
             'quote' => [
                 'email_ready' => app(QuoteMailer::class)->configured(),
                 'reply_time' => (string) config('seo.quote.reply_time'),
@@ -76,6 +77,31 @@ class HandleInertiaRequests extends Middleware
      *
      * @return array{name: string, email: string|null, whatsapp: string|null}
      */
+    /**
+     * The floating WhatsApp button on the public pages: the business number
+     * the WhatsApp assistant answers, with a first message ready (null when
+     * SEO_CHAT_WHATSAPP is not set). "SEO" in the message takes the chat
+     * straight to the SEO questions.
+     *
+     * @return array{href: string, phone: string}|null
+     */
+    public static function chat(): ?array
+    {
+        $digits = preg_replace('/\D+/', '', (string) config('seo.contact.chat'));
+        if (str_starts_with($digits, '0') && strlen($digits) === 10) {
+            $digits = '255'.substr($digits, 1);
+        }
+        if (strlen($digits) < 8 || strlen($digits) > 15) {
+            return null;
+        }
+        $phone = preg_match('/^255(\d{3})(\d{3})(\d{3})$/', $digits, $m) ? "+255 {$m[1]} {$m[2]} {$m[3]}" : "+{$digits}";
+
+        return [
+            'href' => "https://wa.me/{$digits}?text=".rawurlencode((string) config('seo.contact.chat_text')),
+            'phone' => $phone,
+        ];
+    }
+
     public static function contact(): array
     {
         $c = config('seo.contact', []);
