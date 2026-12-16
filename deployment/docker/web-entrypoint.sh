@@ -1,7 +1,8 @@
 #!/bin/sh
 # Starts the SEO Check web app: storage folders, the database migrations (PostgreSQL on the
 # server's Supabase, or a SQLite file), Laravel's caches (config, routes, views), the hourly
-# cleanup, the mail module's one-minute loop and its instant-mail watcher, then FrankenPHP. Runs as www-data.
+# cleanup, the mail module's one-minute loop and its instant-mail watcher, the WhatsApp alert
+# worker, then FrankenPHP. Runs as www-data.
 set -e
 cd /app
 
@@ -43,6 +44,17 @@ php artisan optimize
   sleep 30
   while :; do
     php artisan mail:idle --no-interaction || sleep 30
+    sleep 5
+  done
+) &
+
+# WhatsApp alerts to the owner (docs/whatsapp.md): one worker sends the queued alerts through
+# Makutano Connect and retries the ones that failed. With no alerts set up, it only looks at the
+# jobs table every few seconds. It exits every hour and is started again.
+(
+  sleep 40
+  while :; do
+    php artisan queue:work database --queue=whatsapp --max-time=3600 --sleep=3 --no-interaction || sleep 30
     sleep 5
   done
 ) &

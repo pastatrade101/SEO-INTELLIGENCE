@@ -40,6 +40,21 @@ return [
     'connect' => [
         'url' => env('MAKUTANO_CONNECT_URL', 'https://connect.makutano.co.tz'),
         'key' => env('MAKUTANO_CONNECT_KEY'),
+        // The WhatsApp inbox in the phone app (docs/whatsapp.md). Off until the key also has
+        // conversations:read, whatsapp:read and whatsapp:send: Connect refuses a phone that asks
+        // for chat alerts with a key that cannot read chats, which would stop every phone alert.
+        'whatsapp' => filter_var(env('SITE_APP_WHATSAPP', false), FILTER_VALIDATE_BOOL),
+    ],
+
+    // Every portal alert, also by WhatsApp to the owner's number(s) (docs/whatsapp.md). Off unless
+    // both a number and a Meta-approved template are set. Numbers stay in the server's .env only.
+    'whatsapp_alerts' => [
+        'to' => env('SITE_ALERT_WHATSAPP', ''),
+        'template' => env('SITE_ALERT_WHATSAPP_TEMPLATE', ''),
+        'language' => env('SITE_ALERT_WHATSAPP_LANG', 'en'),
+        'events' => env('SITE_ALERT_WHATSAPP_EVENTS', 'check,mail,quote,review'),
+        // Each alert spends one of the Connect workspace's message credits.
+        'max_per_hour' => (int) env('SITE_ALERT_WHATSAPP_MAX_PER_HOUR', 20),
     ],
 
     // How the site names itself in the phone app.

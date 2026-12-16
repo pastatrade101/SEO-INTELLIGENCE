@@ -106,9 +106,17 @@ class SiteAppController extends Controller
         return Envelope::ok(null, 'Removed');
     }
 
-    /** The signed-in person as the app reads it: mail and the public page's checks. */
+    /**
+     * The signed-in person as the app reads it: mail, the public page's checks
+     * and, once SITE_APP_WHATSAPP is on, the WhatsApp chats and their reply box.
+     */
     private static function user(User $user, ?AppToken $token): array
     {
+        $permissions = ['mail.view', 'mail.send', 'checks.view'];
+        if (config('mailbox.connect.whatsapp')) {
+            array_push($permissions, 'ai_conversations.view', 'ai_conversations.handoff');
+        }
+
         return [
             'id' => (string) $user->id,
             'sub' => (string) $user->id,
@@ -116,7 +124,7 @@ class SiteAppController extends Controller
             'name' => $user->name ?: $user->email,
             'role' => 'owner',
             'role_name' => 'Owner',
-            'permissions' => ['mail.view', 'mail.send', 'checks.view'],
+            'permissions' => $permissions,
             'exp' => $token?->expires_at?->getTimestamp(),
         ];
     }

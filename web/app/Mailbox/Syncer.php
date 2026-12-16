@@ -10,6 +10,7 @@ use App\Models\MailAttachment;
 use App\Models\MailFolder;
 use App\Models\MailLocation;
 use App\Models\MailMessage;
+use App\Services\WhatsAppAlerts;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -36,6 +37,7 @@ final class Syncer
         private readonly MailProvider $provider,
         private readonly Sealer $sealer,
         private readonly Push $push,
+        private readonly WhatsAppAlerts $whatsapp,
     ) {}
 
     /** Every mailbox whose turn it is. @return array{accounts: int, added: int, errors: int} */
@@ -103,6 +105,7 @@ final class Syncer
             ])->save();
             if ($fresh !== []) {
                 $this->push->newMail($account, $fresh);
+                $this->whatsapp->mail($account, $fresh);
             }
 
             return ['added' => $added, 'error' => null, 'busy' => false];

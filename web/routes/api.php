@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\CheckApiController;
 use App\Http\Controllers\Api\MailApiController;
 use App\Http\Controllers\Api\ReviewApiController;
 use App\Http\Controllers\Api\SiteAppController;
+use App\Http\Controllers\Api\WhatsAppApiController;
 use App\Http\Middleware\AppTokenAuth;
 use Illuminate\Support\Facades\Route;
 
@@ -12,7 +13,8 @@ use Illuminate\Support\Facades\Route;
  * engine keeps /api/v1/*; the web container's Caddy sends every other /api
  * path here. Bearer tokens only, no cookies; answers in the app's envelope
  * (App\Http\Api\Envelope). Mail (docs/mail-module.md), the public
- * page's checks (docs/check-alerts.md) and, public, client reviews (docs/reviews.md).
+ * page's checks (docs/check-alerts.md), WhatsApp chats (docs/whatsapp.md)
+ * and, public, client reviews (docs/reviews.md).
  */
 Route::get('/health', [SiteAppController::class, 'health'])->middleware('throttle:60,1');
 Route::get('/branding', [SiteAppController::class, 'branding'])->middleware('throttle:60,1');
@@ -31,6 +33,23 @@ Route::middleware([AppTokenAuth::class, 'throttle:120,1'])->group(function () {
 
     Route::get('/checks', [CheckApiController::class, 'index']);
     Route::get('/checks/{check}', [CheckApiController::class, 'show']);
+
+    // The WhatsApp inbox, through Makutano Connect (docs/whatsapp.md).
+    Route::prefix('whatsapp')->group(function () {
+        Route::get('/connection', [WhatsAppApiController::class, 'connection']);
+        Route::post('/connection/test', [WhatsAppApiController::class, 'test'])->middleware('throttle:10,1');
+        Route::get('/conversations', [WhatsAppApiController::class, 'conversations']);
+        Route::get('/conversations/{id}', [WhatsAppApiController::class, 'conversation']);
+        Route::post('/conversations/{id}/read', [WhatsAppApiController::class, 'read']);
+        Route::patch('/conversations/{id}', [WhatsAppApiController::class, 'inConnect']);
+        Route::put('/conversations/{id}', [WhatsAppApiController::class, 'inConnect']);
+        Route::post('/conversations/{id}/notes', [WhatsAppApiController::class, 'inConnect']);
+        Route::get('/templates', [WhatsAppApiController::class, 'templates']);
+        Route::get('/templates/manage', [WhatsAppApiController::class, 'inConnect']);
+        Route::post('/templates/check', [WhatsAppApiController::class, 'inConnect']);
+        Route::post('/templates', [WhatsAppApiController::class, 'inConnect']);
+        Route::post('/send', [WhatsAppApiController::class, 'send'])->middleware('throttle:30,1');
+    });
 
     Route::prefix('mail')->group(function () {
         Route::get('/overview', [MailApiController::class, 'overview']);

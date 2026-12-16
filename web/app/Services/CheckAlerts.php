@@ -11,11 +11,11 @@ use function Illuminate\Support\defer;
 /**
  * A check started on the public page: logged for the owner (site address,
  * what brings the visitor, how it ends) and announced on the owner's phone
- * after the visitor's page has been answered.
+ * (and, when set up, their WhatsApp) after the visitor's page has been answered.
  */
 class CheckAlerts
 {
-    public function __construct(private readonly Push $push) {}
+    public function __construct(private readonly Push $push, private readonly WhatsAppAlerts $whatsapp) {}
 
     public function started(Scan $scan, bool $again = false, bool $javascript = false): CheckLog
     {
@@ -29,7 +29,10 @@ class CheckAlerts
             'again' => $again,
             'status' => $scan->status,
         ]);
-        defer(fn () => $this->push->newCheck($log));
+        defer(function () use ($log) {
+            $this->push->newCheck($log);
+            $this->whatsapp->check($log);
+        });
 
         return $log;
     }

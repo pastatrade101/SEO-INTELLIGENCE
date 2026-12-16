@@ -23,12 +23,21 @@ final class Push
 {
     public const TOPICS = ['mail'];
 
-    /** The topics a phone signs up for: mail, and the one check alerts use. */
+    /**
+     * The topics a phone signs up for: mail, the one check alerts use and, once
+     * SITE_APP_WHATSAPP is on, chats (Connect pushes new WhatsApp messages itself).
+     * Chats only with that switch: Connect refuses the whole registration when a
+     * key without conversations:read asks for chats.
+     */
     public static function topics(): array
     {
         $check = (string) config('seo.check_alerts.topic', '');
 
-        return array_values(array_unique(array_filter([...self::TOPICS, config('seo.check_alerts.on') ? $check : ''])));
+        return array_values(array_unique(array_filter([
+            ...self::TOPICS,
+            config('seo.check_alerts.on') ? $check : '',
+            config('mailbox.connect.whatsapp') ? 'chats' : '',
+        ])));
     }
 
     private const MAX_SINGLE = 5;

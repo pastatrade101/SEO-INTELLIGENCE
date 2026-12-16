@@ -6,6 +6,7 @@ use App\Http\Api\Envelope;
 use App\Http\Controllers\Controller;
 use App\Models\Review;
 use App\Services\ReviewMailer;
+use App\Services\WhatsAppAlerts;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -45,7 +46,7 @@ class ReviewApiController extends Controller
     }
 
     /** The client sends (or, until it is published, changes) their review. */
-    public function submit(Request $request, string $code, ReviewMailer $mailer): JsonResponse
+    public function submit(Request $request, string $code, ReviewMailer $mailer, WhatsAppAlerts $whatsapp): JsonResponse
     {
         $review = $this->find($code);
         if (! $review->open()) {
@@ -77,6 +78,9 @@ class ReviewApiController extends Controller
             'submitted_at' => now(),
         ]);
         defer(fn () => $mailer->submitted($review, $first));
+        if ($first) {
+            defer(fn () => $whatsapp->review($review));
+        }
 
         return Envelope::ok(self::page($review), 'Received');
     }

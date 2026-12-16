@@ -5,13 +5,14 @@ namespace App\Http\Controllers;
 use App\Models\QuoteRequest;
 use App\Models\Scan;
 use App\Services\QuoteMailer;
+use App\Services\WhatsAppAlerts;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 
 class QuoteController extends Controller
 {
-    public function store(Request $request, Scan $scan, QuoteMailer $mailer): RedirectResponse
+    public function store(Request $request, Scan $scan, QuoteMailer $mailer, WhatsAppAlerts $whatsapp): RedirectResponse
     {
         $data = $request->validate([
             'name' => ['required', 'string', 'max:100'],
@@ -51,6 +52,8 @@ class QuoteController extends Controller
                 'affected' => (int) $i['affected'],
             ], $data['issues'] ?? []),
         ]);
+
+        $whatsapp->quote($quote);
 
         $mailer->send($quote, array_filter([
             ...($data['context'] ?? []),
