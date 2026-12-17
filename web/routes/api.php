@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\ReviewApiController;
 use App\Http\Controllers\Api\SiteAppController;
 use App\Http\Controllers\Api\WhatsAppApiController;
 use App\Http\Controllers\Api\WorkApiController;
+use App\Http\Controllers\Api\YoutubeApiController;
 use App\Http\Middleware\AppTokenAuth;
 use Illuminate\Support\Facades\Route;
 
@@ -34,6 +35,8 @@ Route::post('/reviews/invite/{code}', [ReviewApiController::class, 'submit'])->m
 
 // The work samples pastatrade101.com shows (docs/whatsapp-assistant.md): public, no sign-in.
 Route::get('/work', [WorkApiController::class, 'index'])->middleware('throttle:120,1');
+// the owner's latest YouTube Shorts and videos, for the same section (no sign-in)
+Route::get('/youtube', [YoutubeApiController::class, 'index'])->middleware('throttle:120,1');
 
 Route::middleware([AppTokenAuth::class, 'throttle:120,1'])->group(function () {
     Route::get('/auth/me', [SiteAppController::class, 'me']);

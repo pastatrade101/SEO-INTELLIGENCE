@@ -39,6 +39,14 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    // the owner's YouTube channel: pastatrade101.com shows its latest Shorts and videos (GET /api/youtube)
+    'youtube' => [
+        'channel_id' => env('YOUTUBE_CHANNEL_ID', 'UCmXEWY4dqltZL9DssAt-VWA'),
+        'url' => env('YOUTUBE_CHANNEL_URL', 'https://www.youtube.com/@pastatrade101'),
+        'shorts' => 8,
+        'videos' => 4,
+    ],
+
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),
