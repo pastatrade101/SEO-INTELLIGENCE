@@ -17,7 +17,7 @@ class YoutubeApiTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.youtube.channel_id' => self::CHANNEL, 'services.youtube.shorts' => 2, 'services.youtube.videos' => 2]);
+        config(['services.youtube.channel_id' => self::CHANNEL, 'services.youtube.shorts' => 2, 'services.youtube.videos' => 2, 'services.youtube.hide' => []]);
     }
 
     private static function feed(array $entries): string
@@ -50,9 +50,9 @@ class YoutubeApiTest extends TestCase
         $this->assertStringContainsString('max-age=900', (string) $res->headers->get('Cache-Control'));
         $this->assertSame([
             ['id' => 'AAAAAAAAAAA', 'title' => 'Newest Short', 'published' => '2026-11-20', 'url' => 'https://www.youtube.com/shorts/AAAAAAAAAAA',
-                'thumb' => 'https://i.ytimg.com/vi_webp/AAAAAAAAAAA/oar2.webp', 'fallback' => 'https://i.ytimg.com/vi/AAAAAAAAAAA/hqdefault.jpg'],
+                'thumb' => 'https://i.ytimg.com/vi_webp/AAAAAAAAAAA/maxresdefault.webp', 'fallback' => 'https://i.ytimg.com/vi/AAAAAAAAAAA/hqdefault.jpg'],
             ['id' => 'BBBBBBBBBBB', 'title' => 'Second Short & more', 'published' => '2026-11-18', 'url' => 'https://www.youtube.com/shorts/BBBBBBBBBBB',
-                'thumb' => 'https://i.ytimg.com/vi_webp/BBBBBBBBBBB/oar2.webp', 'fallback' => 'https://i.ytimg.com/vi/BBBBBBBBBBB/hqdefault.jpg'],
+                'thumb' => 'https://i.ytimg.com/vi_webp/BBBBBBBBBBB/maxresdefault.webp', 'fallback' => 'https://i.ytimg.com/vi/BBBBBBBBBBB/hqdefault.jpg'],
         ], $res->json('data.shorts'));
         $this->assertSame('https://www.youtube.com/watch?v=DDDDDDDDDDD', $res->json('data.videos.0.url'));
         $this->assertSame('https://i.ytimg.com/vi_webp/DDDDDDDDDDD/hq720.webp', $res->json('data.videos.0.thumb'));
@@ -68,10 +68,21 @@ class YoutubeApiTest extends TestCase
     {
         $this->fakeFeeds();
         $this->getJson('/api/youtube')->assertOk();
-        Cache::forget('youtube.latest.'.self::CHANNEL);
+        Cache::forget('youtube.feeds.'.self::CHANNEL);
 
         Http::fake(['*' => Http::response('', 500)]);
         $this->assertSame('Newest Short', $this->getJson('/api/youtube')->assertOk()->json('data.shorts.0.title'));
+    }
+
+    public function test_a_hidden_video_is_left_out_and_the_next_one_takes_its_place(): void
+    {
+        $this->fakeFeeds();
+        $this->getJson('/api/youtube')->assertOk();
+
+        config(['services.youtube.hide' => ['AAAAAAAAAAA']]);
+        $this->assertSame(['BBBBBBBBBBB', 'CCCCCCCCCCC'], array_column($this->getJson('/api/youtube')->assertOk()->json('data.shorts'), 'id'));
+        // from the kept list: YouTube is not asked again
+        Http::assertSentCount(2);
     }
 
     public function test_a_channel_without_shorts_lists_its_videos(): void

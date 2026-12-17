@@ -45,6 +45,8 @@ return [
         'url' => env('YOUTUBE_CHANNEL_URL', 'https://www.youtube.com/@pastatrade101'),
         'shorts' => 8,
         'videos' => 4,
+        // videos the site leaves out (ids, comma-separated in YOUTUBE_HIDE)
+        'hide' => array_values(array_filter(array_map('trim', explode(',', (string) env('YOUTUBE_HIDE', 'JPLJbtx5Hss'))))),
     ],
 
     'slack' => [

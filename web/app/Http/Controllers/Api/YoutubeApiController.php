@@ -16,6 +16,8 @@ use Throwable;
  * pastatrade101.com. Read from YouTube's public feeds, which need no key:
  * the channel's Shorts list (UUSH…) and its long videos (UULF…). Kept for
  * half an hour; when YouTube does not answer, the last good list stays.
+ * A video in services.youtube.hide is left out (it applies at once, as the
+ * kept list has every entry of the feeds).
  */
 class YoutubeApiController extends Controller
 {
@@ -30,7 +32,7 @@ class YoutubeApiController extends Controller
         $channel = (string) config('services.youtube.channel_id');
         $data = ['channel' => config('services.youtube.url'), 'shorts' => [], 'videos' => []];
         if (preg_match('/^UC[A-Za-z0-9_-]{22}$/', $channel) === 1) {
-            $key = 'youtube.latest.'.$channel;
+            $key = 'youtube.feeds.'.$channel;
             $latest = Cache::get($key);
             if (! is_array($latest)) {
                 $latest = self::read($channel);
@@ -43,7 +45,11 @@ class YoutubeApiController extends Controller
                     Cache::put($key, $latest, self::RETRY);
                 }
             }
-            $data = [...$data, ...$latest];
+            $hide = array_map('trim', (array) config('services.youtube.hide', []));
+            foreach (array_keys(self::FEEDS) as $kind) {
+                $shown = array_filter($latest[$kind] ?? [], fn (array $v) => ! in_array($v['id'], $hide, true));
+                $data[$kind] = array_slice(array_values($shown), 0, max(0, (int) config("services.youtube.$kind", 6)));
+            }
         }
 
         return Envelope::ok($data)->header('Cache-Control', 'public, max-age=900');
@@ -69,14 +75,14 @@ class YoutubeApiController extends Controller
             if (! $res->successful()) {
                 return null;
             }
-            $out[$kind] = self::entries($res->body(), $kind === 'shorts', (int) config("services.youtube.$kind", 6));
+            $out[$kind] = self::entries($res->body(), $kind === 'shorts');
         }
 
         return $out;
     }
 
     /** @return list<array<string, string>> */
-    private static function entries(string $xml, bool $short, int $max): array
+    private static function entries(string $xml, bool $short): array
     {
         try {
             $feed = new SimpleXMLElement($xml, LIBXML_NONET);
@@ -95,13 +101,12 @@ class YoutubeApiController extends Controller
                 'title' => mb_substr($title, 0, 200),
                 'published' => substr((string) $entry->published, 0, 10),
                 'url' => $short ? "https://www.youtube.com/shorts/$id" : "https://www.youtube.com/watch?v=$id",
-                // a Short's tall cover, a video's wide one (WebP); the 4:3 one is always there if these are not
-                'thumb' => "https://i.ytimg.com/vi_webp/$id/".($short ? 'oar2.webp' : 'hq720.webp'),
+                // the cover the owner chose, as WebP: a video's fills the 16:9 image; a Short's stands in its middle,
+                // so the site's tall tile, cropped to the middle, shows it whole (YouTube's tall oar images are
+                // frames it picked, not the cover). The 4:3 one is always there if this is not.
+                'thumb' => "https://i.ytimg.com/vi_webp/$id/".($short ? 'maxresdefault.webp' : 'hq720.webp'),
                 'fallback' => "https://i.ytimg.com/vi/$id/hqdefault.jpg",
             ];
-            if (count($items) >= $max) {
-                break;
-            }
         }
 
         return $items;
