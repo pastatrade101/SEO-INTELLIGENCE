@@ -53,6 +53,8 @@ Route::middleware([AppTokenAuth::class, 'throttle:120,1'])->group(function () {
         Route::get('/conversations', [WhatsAppApiController::class, 'conversations']);
         Route::get('/conversations/{id}', [WhatsAppApiController::class, 'conversation']);
         Route::post('/conversations/{id}/read', [WhatsAppApiController::class, 'read']);
+        // A chat message's photo or file (the `url` in its `media`), fetched from Connect.
+        Route::get('/messages/{id}/media', [WhatsAppApiController::class, 'media'])->name('app.whatsapp.media');
         Route::patch('/conversations/{id}', [WhatsAppApiController::class, 'inConnect']);
         Route::put('/conversations/{id}', [WhatsAppApiController::class, 'inConnect']);
         Route::post('/conversations/{id}/notes', [WhatsAppApiController::class, 'inConnect']);

@@ -7,6 +7,7 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Psr\Http\Message\StreamInterface;
 
 /**
  * Makutano Connect's API (https://connect.makutano.co.tz/api/v1) with the
@@ -25,6 +26,9 @@ final class Connect
     private const LIST_SECONDS = 10;
 
     private const SEND_SECONDS = 25;
+
+    /** A chat photo or file: up to WhatsApp's 100 MB documents, streamed, never held in memory. */
+    private const MEDIA_SECONDS = 90;
 
     public function configured(): bool
     {
@@ -165,6 +169,58 @@ final class Connect
     }
 
     /** @return array<mixed> @throws ConnectError */
+    /**
+     * A chat message's photo, video, voice note or file (GET /whatsapp/messages/{id}/media),
+     * as a stream. What a customer sent, Connect fetches from WhatsApp; for what the
+     * business sent, Connect redirects to the public link, which is fetched here
+     * without the key (https only).
+     *
+     * @return array{body: StreamInterface, type: string, length: ?string, disposition: ?string}
+     */
+    public function media(string $messageId): array
+    {
+        if (! $this->configured()) {
+            throw new ConnectError(409, 'not_linked', self::NOT_LINKED);
+        }
+        try {
+            $res = Http::baseUrl($this->base())->withToken((string) config('mailbox.connect.key'))->accept('*/*')
+                ->timeout(self::MEDIA_SECONDS)->connectTimeout(5)->withoutRedirecting()->withOptions(['stream' => true])
+                ->get('/whatsapp/messages/'.rawurlencode($messageId).'/media');
+            if ($res->redirect()) {
+                $link = (string) $res->header('Location');
+                if (! str_starts_with($link, 'https://')) {
+                    throw new ConnectError(502, 'connect_error', 'The file\'s link cannot be used.');
+                }
+                $res = Http::accept('*/*')->timeout(self::MEDIA_SECONDS)->connectTimeout(5)->withOptions(['stream' => true])->get($link);
+                if (! $res->successful()) {
+                    throw new ConnectError($res->status() === 404 || $res->status() === 410 ? 404 : 502, $res->status() === 404 || $res->status() === 410 ? 'not_found' : 'media_unavailable', 'The file could not be loaded from its link.');
+                }
+            }
+        } catch (ConnectionException $e) {
+            $timedOut = str_contains(strtolower($e->getMessage()), 'timed out') || str_contains($e->getMessage(), 'cURL error 28');
+
+            throw new ConnectError(504, 'connect_unreachable', $timedOut ? 'Makutano Connect timed out. Try again in a minute.' : 'Makutano Connect is not reachable right now.');
+        }
+        if (! $res->successful()) {
+            // Errors still come as Connect's JSON envelope, which is small.
+            $json = json_decode($res->body(), true);
+            $message = (string) (is_array($json) ? ($json['error']['message'] ?? '') : '') ?: 'Makutano Connect could not send the file.';
+            if (in_array($res->status(), [401, 403], true)) {
+                throw new ConnectError(502, 'connect_refused', 'Makutano Connect refused this site\'s key: '.$message);
+            }
+            $status = $res->status() >= 500 || $res->status() < 400 ? 502 : $res->status();
+
+            throw new ConnectError($status, strtolower((string) (is_array($json) ? ($json['error']['code'] ?? 'connect_error') : 'connect_error')), $message);
+        }
+
+        return [
+            'body' => $res->toPsrResponse()->getBody(),
+            'type' => (string) ($res->header('Content-Type') ?: 'application/octet-stream'),
+            'length' => $res->header('Content-Length') ?: null,
+            'disposition' => $res->header('Content-Disposition') ?: null,
+        ];
+    }
+
     private function call(string $method, string $path, ?array $body, int $seconds, ?string $idempotencyKey = null): array
     {
         if (! $this->configured()) {

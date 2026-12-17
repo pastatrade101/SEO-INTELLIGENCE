@@ -11,6 +11,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
  * The Chats tab of the Makutano Sites phone app: the Pastatrade101 WhatsApp
@@ -99,6 +100,7 @@ class WhatsAppApiController extends Controller
                     'role' => self::roleOf($m),
                     'content' => self::contentOf($m),
                     'created_at' => $m['createdAt'] ?? null,
+                    'media' => self::mediaOf($m),
                     'delivery' => [
                         'status' => Str::lower((string) ($m['status'] ?? '')),
                         'error_message' => $m['errorMessage'] ?? null,
@@ -113,6 +115,47 @@ class WhatsAppApiController extends Controller
                 'tour' => null,
             ]);
         });
+    }
+
+    /**
+     * A chat message's photo or file, for the app (the `url` of a customer's
+     * `media`): fetched from Makutano Connect with this site's key and passed on
+     * as it comes, never kept here. The app keeps its own copy.
+     */
+    public function media(string $id): Response
+    {
+        if (! $this->connect->whatsappOn() || ! Str::isUuid($id)) {
+            return Envelope::error(404, 'not_found', 'Message not found.');
+        }
+        try {
+            $file = $this->connect->media($id);
+        } catch (ConnectError $e) {
+            return Envelope::error($e->status, $e->reason, $e->getMessage());
+        }
+        $type = Str::lower(trim(explode(';', $file['type'])[0]));
+        if (preg_match('~^[a-z0-9.+-]+/[a-z0-9.+-]+$~', $type) !== 1) {
+            $type = 'application/octet-stream';
+        }
+        // Photos (not SVG), video and sound open in place; anything else downloads.
+        $inline = preg_match('~^(image/(jpeg|png|webp|gif)|video/[a-z0-9.+-]+|audio/[a-z0-9.+-]+)$~', $type) === 1;
+        $disposition = (string) $file['disposition'];
+        $headers = [
+            'Content-Type' => $type,
+            'Content-Disposition' => $inline ? 'inline' : (preg_match('~^attachment(;[^\r\n]*)?$~i', $disposition) === 1 ? $disposition : 'attachment'),
+            'X-Content-Type-Options' => 'nosniff',
+            'Content-Security-Policy' => "default-src 'none'; sandbox",
+        ];
+        if ($file['length'] !== null && ctype_digit($file['length'])) {
+            $headers['Content-Length'] = $file['length'];
+        }
+        $body = $file['body'];
+
+        return response()->stream(function () use ($body) {
+            while (! $body->eof()) {
+                echo $body->read(65536);
+                flush();
+            }
+        }, 200, $headers);
     }
 
     /**
@@ -313,6 +356,31 @@ class WhatsAppApiController extends Controller
     private static function roleOf(array $m): string
     {
         return ($m['direction'] ?? '') === 'INBOUND' ? 'user' : (filled($m['sentByUserId'] ?? null) ? 'agent' : 'assistant');
+    }
+
+    /**
+     * The photo, video, voice note, sticker or file a message carries (Connect's
+     * `media`), as the app reads it: what the business sent opens from its public
+     * link; what a customer sent, through this site with the app's sign-in.
+     *
+     * @return array{type: string, url: string, mime_type: ?string, caption: ?string, filename: ?string}|null
+     */
+    private static function mediaOf(array $m): ?array
+    {
+        $media = $m['media'] ?? null;
+        $type = is_array($media) ? Str::lower(trim((string) ($media['type'] ?? ''))) : '';
+        if ($type === '' || ! Str::isUuid((string) ($m['id'] ?? ''))) {
+            return null;
+        }
+        $link = $media['link'] ?? null;
+
+        return [
+            'type' => $type,
+            'url' => is_string($link) && str_starts_with($link, 'https://') ? $link : route('app.whatsapp.media', ['id' => $m['id']]),
+            'mime_type' => filled($media['mimeType'] ?? null) ? (string) $media['mimeType'] : null,
+            'caption' => filled($media['caption'] ?? null) ? (string) $media['caption'] : null,
+            'filename' => filled($media['filename'] ?? null) ? (string) $media['filename'] : null,
+        ];
     }
 
     private static function contentOf(array $m): string

@@ -71,7 +71,8 @@ These answer in the shapes the app already reads from Zamunda:
 
 - `connection` and `connection/test`
 - `conversations`, with previews for the newest 25 chats and search by name or 3+ digits
-- `conversations/{id}`, with `session_window_open` (the last message in is under 24 h old)
+- `conversations/{id}`, with `session_window_open` (the last message in is under 24 h old). Each message has `media` (null for plain text): `{type: image | video | sticker | audio | document, url, mime_type, caption, filename}`, from Connect's `media`. `url` is the public link for what the business sent (the app fetches it without its sign-in), else this site's `messages/{id}/media`
+- `messages/{id}/media`: what a customer sent (a photo, video, voice note, sticker or file), fetched from Connect (`GET /whatsapp/messages/{id}/media`, which gets it from WhatsApp) with this site's key and streamed to the app, never kept here. Photos (not SVG), video and sound open inline, anything else downloads; `nosniff` and a sandboxing CSP. For what the business sent, Connect's redirect is followed without the key, https only. Connect's 404 ("WhatsApp no longer has this file.") reaches the app as 404. The app keeps its own copy, as each fetch is one Connect request
 - `conversations/{id}/read`, which clears Connect's unread count; best effort, and it always answers OK
 - `templates`, approved and enabled ones only
 - `send`, text or an approved template

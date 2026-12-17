@@ -203,7 +203,7 @@ class WhatsAppTest extends TestCase
         $this->assertSame(['conversation', 'messages', 'notes', 'session_window_open', 'contact', 'lead', 'tour'], array_keys($data));
         $this->assertSame([[], true, ['blocked' => false], null, null], [$data['notes'], $data['session_window_open'], $data['contact'], $data['lead'], $data['tour']]);
         $this->assertSame(['role' => 'assistant', 'content' => '[image message]'], ['role' => $data['conversation']['last_message']['role'], 'content' => $data['conversation']['last_message']['content']]);
-        $this->assertSame(['id' => 'm2', 'role' => 'agent', 'content' => 'Karibu!', 'created_at' => $recent,
+        $this->assertSame(['id' => 'm2', 'role' => 'agent', 'content' => 'Karibu!', 'created_at' => $recent, 'media' => null,
             'delivery' => ['status' => 'read', 'error_message' => null, 'skipped_reason' => null, 'direction' => 'outbound']], $data['messages'][1]);
         $this->assertSame(['user', 'inbound'], [$data['messages'][0]['role'], $data['messages'][0]['delivery']['direction']]);
 
@@ -212,6 +212,106 @@ class WhatsAppTest extends TestCase
         $this->withToken($token)->getJson('/api/whatsapp/conversations/not-a-chat')->assertNotFound()->assertJsonPath('errors.0.code', 'not_found');
         $this->assertCount($calls, Http::recorded());
         $this->withToken($token)->getJson('/api/whatsapp/conversations/'.self::CHAT_B)->assertNotFound();
+    }
+
+    private const MSG_IN = '6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a41';
+
+    private const MSG_OUT = '6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a42';
+
+    private const MSG_DOC = '6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a43';
+
+    public function test_a_chat_message_carries_its_photo_or_file_for_the_app(): void
+    {
+        $at = now()->subHour()->utc()->format('Y-m-d\TH:i:s.v\Z');
+        Http::fake([
+            self::CONNECT.'/conversations?*' => Http::response(self::ok([self::chat(self::CHAT_A, 'Amina', '255700000011')])),
+            self::CONNECT.'/conversations/'.self::CHAT_A.'/messages*' => Http::response(self::ok([
+                self::message(self::MSG_IN, 'INBOUND', null, $at, 'image') + ['media' => ['type' => 'image', 'mimeType' => 'image/jpeg', 'caption' => 'Logo yetu', 'filename' => null, 'link' => null]],
+                self::message(self::MSG_OUT, 'OUTBOUND', 'Our work', $at, 'image') + ['media' => ['type' => 'image', 'mimeType' => null, 'caption' => 'Our work', 'filename' => null, 'link' => 'https://seo.example/media/work/8-24225e2efaa53429.jpg']],
+                self::message(self::MSG_DOC, 'INBOUND', null, $at, 'document') + ['media' => ['type' => 'document', 'mimeType' => 'application/pdf', 'caption' => null, 'filename' => 'brief.pdf', 'link' => null]],
+                self::message('m-text', 'INBOUND', 'Habari', $at) + ['media' => null],
+                // Not a Connect id: nothing to fetch it by.
+                self::message('m-odd', 'INBOUND', null, $at, 'image') + ['media' => ['type' => 'image', 'link' => null]],
+            ])),
+        ]);
+
+        $messages = $this->withToken($this->token())->getJson('/api/whatsapp/conversations/'.self::CHAT_A)->assertOk()->json('data.messages');
+        $this->assertSame(['type' => 'image', 'url' => route('app.whatsapp.media', ['id' => self::MSG_IN]), 'mime_type' => 'image/jpeg', 'caption' => 'Logo yetu', 'filename' => null], $messages[0]['media']);
+        $this->assertStringEndsWith('/api/whatsapp/messages/'.self::MSG_IN.'/media', $messages[0]['media']['url']);
+        // What the business sent opens from its public link, without the app's sign-in.
+        $this->assertSame('https://seo.example/media/work/8-24225e2efaa53429.jpg', $messages[1]['media']['url']);
+        $this->assertSame(['document', 'application/pdf', 'brief.pdf'], [$messages[2]['media']['type'], $messages[2]['media']['mime_type'], $messages[2]['media']['filename']]);
+        $this->assertSame([null, null], [$messages[3]['media'], $messages[4]['media']]);
+        // The words stay as before; the app puts "[image message]" aside when a photo shows.
+        $this->assertSame('[image message]', $messages[0]['content']);
+    }
+
+    public function test_the_app_gets_a_customers_photo_through_the_portal(): void
+    {
+        Http::fake([self::CONNECT.'/whatsapp/messages/'.self::MSG_IN.'/media' => Http::response('JPEG-BYTES', 200, ['Content-Type' => 'image/jpeg', 'Content-Length' => '10', 'Content-Disposition' => 'inline'])]);
+        $token = $this->token();
+
+        $res = $this->withToken($token)->get('/api/whatsapp/messages/'.self::MSG_IN.'/media');
+        $res->assertOk();
+        $this->assertSame('JPEG-BYTES', $res->streamedContent());
+        $this->assertSame(['image/jpeg', 'inline', 'nosniff', '10'], [$res->headers->get('Content-Type'), $res->headers->get('Content-Disposition'), $res->headers->get('X-Content-Type-Options'), $res->headers->get('Content-Length')]);
+        $this->assertStringContainsString('sandbox', (string) $res->headers->get('Content-Security-Policy'));
+        $this->assertStringContainsString('no-store', (string) $res->headers->get('Cache-Control'));
+        $this->assertSame('Bearer mk_test_portal', $this->sent('/media')[0]->header('Authorization')[0]);
+
+        // Only the app's admins; an id that is not Connect's is never asked for.
+        $this->withoutToken()->get('/api/whatsapp/messages/'.self::MSG_IN.'/media')->assertUnauthorized();
+        $calls = count(Http::recorded());
+        $this->withToken($token)->get('/api/whatsapp/messages/not-a-message/media')->assertNotFound();
+        $this->assertCount($calls, Http::recorded());
+    }
+
+    public function test_a_file_that_is_not_a_photo_downloads_and_connect_errors_reach_the_app(): void
+    {
+        Http::fake([
+            self::CONNECT.'/whatsapp/messages/'.self::MSG_DOC.'/media' => Http::response('%PDF-1.7', 200, ['Content-Type' => 'application/pdf', 'Content-Disposition' => 'attachment; filename="brief.pdf"']),
+            self::CONNECT.'/whatsapp/messages/'.self::MSG_OUT.'/media' => Http::response('<svg/>', 200, ['Content-Type' => 'image/svg+xml; charset=utf-8', 'Content-Disposition' => 'inline']),
+            self::CONNECT.'/whatsapp/messages/'.self::MSG_IN.'/media' => Http::response(['success' => false, 'error' => ['code' => 'NOT_FOUND', 'message' => 'WhatsApp no longer has this file.']], 404),
+        ]);
+        $token = $this->token();
+
+        $pdf = $this->withToken($token)->get('/api/whatsapp/messages/'.self::MSG_DOC.'/media')->assertOk();
+        $this->assertSame(['application/pdf', 'attachment; filename="brief.pdf"', '%PDF-1.7'], [$pdf->headers->get('Content-Type'), $pdf->headers->get('Content-Disposition'), $pdf->streamedContent()]);
+        // An SVG could run script: it downloads, never opens in place.
+        $svg = $this->withToken($token)->get('/api/whatsapp/messages/'.self::MSG_OUT.'/media')->assertOk();
+        $this->assertSame(['image/svg+xml', 'attachment'], [$svg->headers->get('Content-Type'), $svg->headers->get('Content-Disposition')]);
+
+        $this->withToken($token)->getJson('/api/whatsapp/messages/'.self::MSG_IN.'/media')->assertNotFound()
+            ->assertJsonPath('errors.0.code', 'not_found')->assertJsonPath('message', 'WhatsApp no longer has this file.');
+
+        $other = '6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a49';
+        Http::fake([self::CONNECT.'/whatsapp/messages/'.$other.'/media' => Http::response(['success' => false, 'error' => ['code' => 'UNAUTHORIZED', 'message' => 'Bad key']], 401)]);
+        // A key Connect refuses is this server's problem: 502, so the app does not sign out.
+        $this->withToken($token)->getJson('/api/whatsapp/messages/'.$other.'/media')->assertStatus(502)->assertJsonPath('errors.0.code', 'connect_refused');
+    }
+
+    public function test_a_file_the_business_sent_is_fetched_from_its_link_without_the_key(): void
+    {
+        Http::fake([
+            self::CONNECT.'/whatsapp/messages/'.self::MSG_OUT.'/media' => Http::response('', 302, ['Location' => 'https://cdn.example/work/flyer.jpg']),
+            'cdn.example/work/flyer.jpg' => Http::response('FLYER', 200, ['Content-Type' => 'image/jpeg']),
+        ]);
+
+        $res = $this->withToken($this->token())->get('/api/whatsapp/messages/'.self::MSG_OUT.'/media')->assertOk();
+        $this->assertSame(['FLYER', 'image/jpeg'], [$res->streamedContent(), $res->headers->get('Content-Type')]);
+        $this->assertSame([], $this->sent('cdn.example')[0]->header('Authorization'));
+
+        // A link that is not https is not followed.
+        Http::fake([self::CONNECT.'/whatsapp/messages/'.self::MSG_DOC.'/media' => Http::response('', 302, ['Location' => 'http://10.0.0.5/secret'])]);
+        $this->withToken($this->token())->getJson('/api/whatsapp/messages/'.self::MSG_DOC.'/media')->assertStatus(502);
+        $this->assertSame([], $this->sent('10.0.0.5'));
+    }
+
+    public function test_with_chats_off_no_file_is_fetched(): void
+    {
+        config(['mailbox.connect.whatsapp' => false]);
+        $this->withToken($this->token())->getJson('/api/whatsapp/messages/'.self::MSG_IN.'/media')->assertNotFound();
+        $this->assertCount(0, Http::recorded());
     }
 
     public function test_opening_a_chat_clears_its_unread_count_in_connect(): void
