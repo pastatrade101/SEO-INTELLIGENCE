@@ -6,7 +6,7 @@ WhatsApp assistant, pastatrade101.com and the Makutano Sites phone app. State on
 | Piece | State |
 |---|---|
 | Admin › Assistant › **Our work** (upload, order, hide, edit, delete) | Live |
-| WhatsApp assistant sends photos of real work after a design pick | Live (photos); videos wait for Connect (`WHATSAPP_ASSISTANT_VIDEOS`) |
+| WhatsApp assistant sends photos and videos of real work after a design pick | Live. Videos on since 17 Dec (Connect sends `{type: 'video', link, caption?}`); no video samples uploaded yet |
 | `GET /api/work`: the shown work, public | Live |
 | Light WebP copies of each photo for the web | Live |
 | `GET /api/youtube`: the channel's latest videos and Shorts, public | Live |
@@ -141,7 +141,7 @@ These are for the web page only (cookies). The phone app needs its own token rou
 - Tabs: All, then each kind with work, then **Motion & video** (video ads, then YouTube videos, then Shorts).
 - One sliding row of tiles: designs 4:5 (logos contained), wide designs (a banner) on a double tile shown whole,
   YouTube videos 16:9, Shorts 9:16, all the same height. Captions are clamped to two lines on the tile.
-- A tile opens a viewer: the large photo, the video ad, or the YouTube video from youtube-nocookie.com, with a
+- A tile's picture opens a viewer: the large photo (whole, never cropped), the video ad, or the YouTube video from youtube-nocookie.com, with a
   "Watch on YouTube" link.
 - The build puts both lists into the page (readable without JavaScript); the browser refreshes them from
   `/api/work` and `/api/youtube`. A new upload shows within minutes; a new YouTube upload within about 30 minutes.
@@ -152,7 +152,7 @@ These are for the web page only (cookies). The phone app needs its own token rou
 | Setting | Default | What |
 |---|---|---|
 | `WHATSAPP_ASSISTANT_SAMPLES` | 3 | Samples sent after a pick |
-| `WHATSAPP_ASSISTANT_VIDEOS` | off | Send videos too (needs video sending in Connect) |
+| `WHATSAPP_ASSISTANT_VIDEOS` | off (production: on, 17 Dec) | Send videos too; Connect can since 17 Dec |
 | `WHATSAPP_ASSISTANT_SAMPLES_PAUSE` | 5 | Seconds before the next question, so photos arrive first |
 | `YOUTUBE_CHANNEL_ID` | the Pastatrade101 channel | Channel for `/api/youtube` |
 | `YOUTUBE_CHANNEL_URL` | `https://www.youtube.com/@pastatrade101` | The channel link |
@@ -196,5 +196,5 @@ no Shorts), `tests/Feature/WhatsAppAssistantTest.php` (captions and the more-wor
 
 - Kiswahili captions and the assistant's motion/branding copy: Pastory to proofread.
 - A real-phone test of the samples' order of arrival (spends Connect credits; ask first).
-- Videos in WhatsApp once Connect can send them: then `WHATSAPP_ASSISTANT_VIDEOS=on`.
+- Upload video samples (MP4 up to 16 MB, H.264 + AAC) to the motion kind: videos are on, but none is uploaded yet. Then a real-phone test of a video send (spends Connect credits; ask first).
 - The phone app's Our work tab (section 8).
