@@ -19,12 +19,18 @@ export default defineConfig({
         },
     },
     build: {
-        rollupOptions: {
+        rolldownOptions: {
             output: {
-                // Keep the two large libraries in their own cached files.
-                manualChunks(id) {
-                    if (id.includes('node_modules/echarts') || id.includes('node_modules/zrender')) return 'echarts';
-                    if (id.includes('node_modules/ag-grid')) return 'ag-grid';
+                // The two large libraries get their own cached files, loaded only by pages that
+                // show a grid or a chart. React gets its own file first (higher priority): a group
+                // also takes in the modules its library uses, and with React inside ag-grid's file
+                // every page loaded the grid (about 1 MB) before it could show anything.
+                codeSplitting: {
+                    groups: [
+                        { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 2 },
+                        { name: 'echarts', test: /node_modules[\\/](echarts|zrender)[\\/]/, priority: 1 },
+                        { name: 'ag-grid', test: /node_modules[\\/]ag-grid/, priority: 1 },
+                    ],
                 },
             },
         },
