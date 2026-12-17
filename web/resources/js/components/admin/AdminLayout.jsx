@@ -1,5 +1,5 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { Activity, BadgeDollarSign, Building2, CalendarClock, ExternalLink, FileText, Inbox, LayoutDashboard, ListChecks, LogOut, Mail, MessageCircle, Server, Settings, Siren, Star } from 'lucide-react';
+import { Activity, BadgeDollarSign, Building2, CalendarClock, ExternalLink, FileText, Images, Inbox, LayoutDashboard, ListChecks, LogOut, Mail, MessageCircle, Server, Settings, Siren, Star } from 'lucide-react';
 import Layout from '@/components/Layout';
 
 // The private admin area: the app's own shell with an admin menu: the
@@ -16,6 +16,7 @@ const MAIL = [
 ];
 const WHATSAPP = [
     { key: 'whatsapp', label: 'Assistant', icon: MessageCircle },
+    { key: 'work', label: 'Our work', icon: Images },
 ];
 const PORTFOLIO = [
     { key: 'reviews', label: 'Reviews', icon: Star, badge: 'reviews_waiting', badgeWord: 'waiting' },

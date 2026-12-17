@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\MailApiController;
 use App\Http\Controllers\Api\ReviewApiController;
 use App\Http\Controllers\Api\SiteAppController;
 use App\Http\Controllers\Api\WhatsAppApiController;
+use App\Http\Controllers\Api\WorkApiController;
 use App\Http\Middleware\AppTokenAuth;
 use Illuminate\Support\Facades\Route;
 
@@ -30,6 +31,9 @@ Route::post('/connect/events', ConnectWebhookController::class)->middleware('thr
 Route::get('/reviews', [ReviewApiController::class, 'index'])->middleware('throttle:120,1');
 Route::get('/reviews/invite/{code}', [ReviewApiController::class, 'invite'])->middleware('throttle:30,1');
 Route::post('/reviews/invite/{code}', [ReviewApiController::class, 'submit'])->middleware('throttle:10,1');
+
+// The work samples pastatrade101.com shows (docs/whatsapp-assistant.md): public, no sign-in.
+Route::get('/work', [WorkApiController::class, 'index'])->middleware('throttle:120,1');
 
 Route::middleware([AppTokenAuth::class, 'throttle:120,1'])->group(function () {
     Route::get('/auth/me', [SiteAppController::class, 'me']);

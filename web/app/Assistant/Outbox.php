@@ -7,6 +7,7 @@ use App\Connect\ConnectError;
 use App\Models\WhatsAppBotMessage;
 use App\Models\WhatsAppBotSession;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 use RuntimeException;
 
 /**
@@ -18,6 +19,11 @@ use RuntimeException;
  * A refusal that will not change (bad message, no credits, the 24-hour window
  * closed) fails that reply and the rest still go. Anything else (Connect or
  * WhatsApp busy or unreachable) stops here and is retried, keeping the order.
+ *
+ * Work samples: WhatsApp downloads a photo before delivering it, so a
+ * question sent right after could arrive first. The first message after
+ * samples waits until samples_pause_seconds have passed since the last one.
+ * A sample WhatsApp refuses because of its file is set aside (WorkSamples).
  */
 final class Outbox
 {
@@ -52,6 +58,9 @@ final class Outbox
             if ($sent > 0 && microtime(true) - $started > self::BUDGET_SECONDS) {
                 break;
             }
+            if ($row->kind !== 'sample') {
+                $this->afterSamples($row);
+            }
             $row->forceFill(['status' => 'sending', 'attempts' => $row->attempts + 1])->save();
             try {
                 $wamid = $this->connect->send($row->to, $row->payload, $row->idempotency_key, $row->conversation_id);
@@ -59,6 +68,9 @@ final class Outbox
                 if (self::permanent($e) || $row->attempts >= self::MAX_ATTEMPTS) {
                     $row->forceFill(['status' => 'failed', 'error' => mb_substr($e->reason.': '.$e->getMessage(), 0, 300)])->save();
                     Log::warning('whatsapp assistant: a reply could not be sent', ['message' => $row->id, 'kind' => $row->kind, 'reason' => $e->reason, 'status' => $e->status]);
+                    if ($row->kind === 'sample' && $e->status < 500 && $e->status !== 402 && $e->status !== 429) {
+                        WorkSamples::failed((array) $row->payload, null, $e->getMessage());
+                    }
 
                     continue;
                 }
@@ -72,6 +84,28 @@ final class Outbox
         }
 
         return $sent;
+    }
+
+    /** Waits, when the message before this one was a sample sent only a moment ago. */
+    private function afterSamples(WhatsAppBotMessage $row): void
+    {
+        $pause = (int) config('whatsapp_assistant.samples_pause_seconds', 5);
+        if ($pause <= 0) {
+            return;
+        }
+        $before = WhatsAppBotMessage::query()
+            ->where('conversation_id', $row->conversation_id)
+            ->where('id', '<', $row->id)
+            ->where('status', 'sent')
+            ->latest('id')
+            ->first(['kind', 'sent_at']);
+        if ($before?->kind !== 'sample' || $before->sent_at === null) {
+            return;
+        }
+        $wait = $pause - max(0, (int) $before->sent_at->diffInSeconds(now()));
+        if ($wait > 0) {
+            Sleep::for(min($wait, $pause))->seconds();
+        }
     }
 
     public static function permanent(ConnectError $e): bool

@@ -16,11 +16,13 @@ use App\Models\User;
 use App\Models\WhatsAppBotEvent;
 use App\Models\WhatsAppBotMessage;
 use App\Models\WhatsAppBotSession;
+use App\Models\WorkSample;
 use App\Support\SiteAddress;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -234,7 +236,9 @@ class WhatsAppAssistantTest extends TestCase
         $this->assertSame('text', $thanks['type']);
         $this->assertTrue($thanks['previewUrl']);
         $this->assertStringContainsString('Thank you Asha 🙏', $thanks['text']);
-        $this->assertStringContainsString('https://pastatrade101.com/work/', $thanks['text']);
+        $this->assertStringContainsString('https://pastatrade101.com/#work', $thanks['text']);
+        // pastatrade101.com has no /work/ page: the link goes to the home page's work section.
+        $this->assertStringNotContainsString('/work/', $thanks['text'].json_encode(config('whatsapp_assistant.faq.work')));
 
         $quote = QuoteRequest::sole();
         $this->assertSame('whatsapp', $quote->source);
@@ -557,6 +561,202 @@ class WhatsAppAssistantTest extends TestCase
         $this->assertSame(1, WhatsAppBotSession::count());
     }
 
+    // Work samples ---------------------------------------------------------------
+
+    /** A sample row (the assistant only needs its link, not the file). */
+    private function sample(string $group, array $attributes = []): WorkSample
+    {
+        $n = WorkSample::count() + 1;
+
+        return WorkSample::create([
+            'group' => $group, 'kind' => 'image', 'path' => "work-samples/$n.jpg", 'name' => "$group-$n.jpg", 'mime' => 'image/jpeg',
+            'bytes' => 1000, 'sha256' => hash('sha256', "sample-$n"), 'position' => $n, 'visible' => true, ...$attributes,
+        ]);
+    }
+
+    /** @return list<array<string, mixed>> the last $count messages sent */
+    private function lastSent(int $count): array
+    {
+        return array_slice(array_column($this->sent, 'content'), -$count);
+    }
+
+    public function test_a_design_pick_gets_a_few_samples_of_that_kind_in_order_then_the_next_question_once_per_chat(): void
+    {
+        Sleep::fake();
+        config(['whatsapp_assistant.max_messages' => 40]);
+        $logos = [
+            $this->sample('logo', ['caption_en' => 'Logo for a bakery', 'caption_sw' => 'Logo ya duka la mikate']),
+            $this->sample('logo'),
+            $this->sample('logo', ['visible' => false]),
+            $this->sample('logo', ['last_failed_at' => now(), 'last_error' => '(#131053) Media upload error']),
+            $this->sample('logo', ['kind' => 'video', 'mime' => 'video/mp4', 'path' => 'work-samples/v.mp4']),
+            $this->sample('logo'),
+            $this->sample('logo'),
+        ];
+        $social = $this->sample('social', ['caption_en' => 'Posts for a gym']);
+
+        $this->customer('I need a logo');
+        $this->assertSame('brand_need', $this->chat()->step);
+        $this->assertContains('opt:brand_need:motion', self::choices($this->last()));
+        $this->customer('Logo', 'opt:brand_need:logo');
+
+        // The first three it can send, in order: not the hidden one, the one WhatsApp could not
+        // fetch, or the video (Connect sends no video messages yet). Then the next question.
+        $sent = $this->lastSent(4);
+        $this->assertSame([$logos[0]->link(), $logos[1]->link(), $logos[5]->link()], array_column(array_slice($sent, 0, 3), 'link'));
+        $this->assertSame(['image', 'image', 'image'], array_column(array_slice($sent, 0, 3), 'type'));
+        $this->assertSame(rtrim(config('app.url'), '/').'/media/work/'.$logos[0]->id.'-'.substr($logos[0]->sha256, 0, 16).'.jpg', $sent[0]['link']);
+        $this->assertSame('Logo for a bakery', $sent[0]['caption']);
+        $this->assertArrayNotHasKey('caption', $sent[1]);
+        $this->assertSame('More of our work: https://pastatrade101.com/#graphics', $sent[2]['caption']);
+        $this->assertSame(['opt:timeline:month', 'opt:timeline:quarter', 'opt:timeline:exploring'], self::choices($sent[3]));
+        $this->assertSame(['sample', 'sample', 'sample', 'question'], WhatsAppBotMessage::orderByDesc('id')->take(4)->pluck('kind')->reverse()->values()->all());
+        // The question waited for the photos, which WhatsApp downloads first.
+        Sleep::assertSequence([Sleep::for(5)->seconds()]);
+
+        // Changing the answer to the same kind sends nothing again.
+        $this->customer('This month', 'opt:timeline:month');
+        $this->customer('Asha', 'name:profile');
+        $this->customer('Change', 'confirm:change');
+        $this->customer('Need', 'change:brand_need');
+        $before = count($this->sent);
+        $this->customer('Logo', 'opt:brand_need:logo');
+        $this->assertCount($before + 1, $this->sent);
+        $this->assertStringStartsWith('Here is your request', self::body($this->last()));
+
+        // Another kind: its own samples, then the summary.
+        $this->customer('Change', 'confirm:change');
+        $this->customer('Need', 'change:brand_need');
+        $this->customer('Social', 'opt:brand_need:social');
+        [$photo, $summary] = $this->lastSent(2);
+        $this->assertSame([$social->link(), "Posts for a gym\n\nMore of our work: https://pastatrade101.com/#graphics"], [$photo['link'], $photo['caption']]);
+        $this->assertStringStartsWith('Here is your request', self::body($summary));
+
+        // Starting again from the menu: still none twice in this chat.
+        $this->customer('menu');
+        $this->customer('Graphics & motion design', 'svc:branding');
+        $before = count($this->sent);
+        $this->customer('Logo', 'opt:brand_need:logo');
+        $this->assertCount($before + 1, $this->sent);
+        $this->assertSame(4, WhatsAppBotMessage::where('kind', 'sample')->count());
+    }
+
+    public function test_a_pick_with_nothing_to_show_carries_on_as_before_and_videos_wait_for_connect(): void
+    {
+        Sleep::fake();
+        config(['whatsapp_assistant.max_messages' => 40]);
+        $this->sample('flyers', ['visible' => false]);
+        $video = $this->sample('motion', ['kind' => 'video', 'mime' => 'video/mp4', 'path' => 'work-samples/m.mp4', 'caption_en' => 'Reel for a salon']);
+
+        $this->customer('I need flyers');
+        $this->customer('Flyers & posters', 'opt:brand_need:flyers');
+        $this->assertSame(['opt:timeline:month', 'opt:timeline:quarter', 'opt:timeline:exploring'], self::choices($this->last()));
+
+        $this->customer('menu');
+        $this->customer('Graphics', 'svc:branding');
+        $this->customer('Motion & video ads', 'opt:brand_need:motion');
+        $this->assertSame('timeline', $this->chat()->step);
+        $this->assertSame(0, WhatsAppBotMessage::where('kind', 'sample')->count());
+        Sleep::assertNeverSlept();
+
+        // Once Connect sends videos (WHATSAPP_ASSISTANT_VIDEOS=on), the video goes out as one.
+        config(['whatsapp_assistant.samples_videos' => true]);
+        $this->customer('menu');
+        $this->customer('Graphics', 'svc:branding');
+        $this->customer('Motion & video ads', 'opt:brand_need:motion');
+        $this->assertSame(['type' => 'video', 'link' => $video->link(), 'caption' => "Reel for a salon\n\nMore of our work: https://pastatrade101.com/#graphics"], $this->lastSent(2)[0]);
+        $this->assertStringEndsWith('.mp4', $video->link());
+    }
+
+    public function test_asking_to_see_the_work_sends_a_few_samples_then_the_link(): void
+    {
+        Sleep::fake();
+        $logo = $this->sample('logo', ['caption_en' => 'A logo', 'caption_sw' => 'Nembo']);
+        $logo2 = $this->sample('logo');
+        $flyer = $this->sample('flyers', ['caption_en' => 'A flyer']);
+        $social = $this->sample('social');
+        $kit = $this->sample('kit');
+
+        // In the first message, in Kiswahili: one of each kind in the list's order, then the welcome.
+        $this->customer('Habari, naomba kuona kazi zenu');
+        $first = array_column($this->sent, 'content');
+        $this->assertCount(4, $first);
+        $this->assertSame([$logo->link(), $flyer->link(), $social->link()], array_column(array_slice($first, 0, 3), 'link'));
+        $this->assertSame('Nembo', $first[0]['caption']);
+        // No Kiswahili caption: the English one.
+        $this->assertSame('A flyer', $first[1]['caption']);
+        $this->assertArrayNotHasKey('caption', $first[2]);
+        $this->assertStringContainsString('Tazama kazi zetu hapa: https://pastatrade101.com/#work', self::body($first[3]));
+        $this->assertSame('list', $first[3]['interactive']['type']);
+
+        // Asked again: only ones this chat has not had, then the same question again.
+        $this->customer('portfolio');
+        $again = $this->lastSent(3);
+        $this->assertSame([$logo2->link(), $kit->link()], array_column(array_slice($again, 0, 2), 'link'));
+        $this->assertStringStartsWith('Tazama kazi zetu hapa', self::body($again[2]));
+        $this->assertSame('menu', $this->chat()->step);
+
+        // Nothing left to show: just the answer.
+        $this->customer('portfolio');
+        $this->assertSame(5, WhatsAppBotMessage::where('kind', 'sample')->count());
+    }
+
+    public function test_samples_never_crowd_out_the_questions_still_to_come(): void
+    {
+        Sleep::fake();
+        config(['whatsapp_assistant.max_messages' => 7]);
+        foreach (range(1, 3) as $n) {
+            $this->sample('logo');
+        }
+        $this->customer('I need a logo');
+        $this->customer('Logo', 'opt:brand_need:logo');
+
+        // One message used, timeline + name + confirm + thanks to come: two samples fit.
+        $this->assertSame(2, WhatsAppBotMessage::where('kind', 'sample')->count());
+        $this->customer('This month', 'opt:timeline:month');
+        $this->customer('Asha', 'name:profile');
+        $this->customer('Send', 'confirm:send');
+        $this->assertSame('submitted', $this->chat()->status);
+    }
+
+    public function test_a_sample_whatsapp_could_not_fetch_is_set_aside_until_it_is_cleared(): void
+    {
+        Sleep::fake();
+        $a = $this->sample('logo');
+        $b = $this->sample('logo');
+        $c = $this->sample('logo');
+        $this->customer('I need a logo');
+        $this->customer('Logo', 'opt:brand_need:logo');
+        $rows = WhatsAppBotMessage::where('kind', 'sample')->orderBy('id')->get();
+        $failed = fn (WhatsAppBotMessage $row, string $code, string $why) => $this->deliver('message.failed', [
+            'conversationId' => self::CHAT, 'waMessageId' => $row->wa_message_id, 'status' => 'failed', 'errorCode' => $code, 'errorMessage' => $why,
+        ])->assertOk();
+
+        // The customer's phone could not take it: not the file's fault.
+        $failed($rows[0], '131026', 'Message undeliverable');
+        app(Processor::class)->run(self::CHAT);
+        $this->assertNull($a->fresh()->last_failed_at);
+        $this->assertSame('failed', $rows[0]->fresh()->status);
+
+        // WhatsApp could not download the file: kept on the sample, which is not sent again.
+        $failed($rows[1], '131053', 'Media upload error');
+        app(Processor::class)->run(self::CHAT);
+        $this->assertNotNull($b->fresh()->last_failed_at);
+        $this->assertStringContainsString('Media upload error', $b->fresh()->last_error);
+        $this->assertSame([$a->id, $c->id], WorkSample::query()->sendable()->orderBy('id')->pluck('id')->all());
+
+        // Connect refusing a sample outright when sending counts too.
+        $d = $this->sample('flyers');
+        $this->sendAnswers = [[400, ['success' => false, 'error' => ['code' => 'WHATSAPP_ERROR', 'message' => '(#131053) Media upload error: the file could not be downloaded']]]];
+        $this->customer('portfolio');
+        $this->assertNotNull($d->fresh()->last_failed_at);
+        // No credits left is not the file's fault.
+        $e = $this->sample('social');
+        $this->sendAnswers = [[402, ['success' => false, 'error' => ['code' => 'NO_MESSAGE_CREDITS', 'message' => 'Buy a message package to start sending.']]]];
+        $this->customer('examples');
+        $this->assertNull($e->fresh()->last_failed_at);
+    }
+
     // The admin ----------------------------------------------------------------
 
     public function test_the_admin_shows_each_chat_how_it_converted_and_what_is_set_up(): void
@@ -575,7 +775,7 @@ class WhatsAppAssistantTest extends TestCase
             ->where('stats.chats', 1)
             ->where('stats.requests', 1)
             ->where('stats.hot', 1)
-            ->where('stats.services.0.label', 'Logo & design')
+            ->where('stats.services.0.label', 'Graphics & motion design')
             ->where('setup.on', true)
             ->where('setup.webhook', true)
             ->where('setup.alerts', true)
@@ -592,7 +792,7 @@ class WhatsAppAssistantTest extends TestCase
         $this->actingAs($admin)->get('/admin/quotes?delivery=whatsapp')->assertOk()->assertInertia(fn (Assert $page) => $page
             ->where('quotes.total', 1)
             ->where('quotes.rows.0.source', 'whatsapp')
-            ->where('quotes.rows.0.summary', 'Logo & design · Logo · This month')
+            ->where('quotes.rows.0.summary', 'Graphics & motion design · Logo · This month')
             ->where('quotes.rows.0.chat', 'https://wa.me/'.self::CUSTOMER));
         $this->actingAs($admin)->get('/admin')->assertOk();
 

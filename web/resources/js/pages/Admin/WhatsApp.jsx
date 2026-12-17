@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { CheckCircle2, CircleAlert, FileText, MessageCircle, RotateCcw } from 'lucide-react';
+import { CheckCircle2, CircleAlert, FileText, Images, MessageCircle, RotateCcw } from 'lucide-react';
 import { useState } from 'react';
 import AdminLayout from '@/components/admin/AdminLayout';
 import ConfirmDialog from '@/components/admin/ConfirmDialog';
@@ -99,7 +99,7 @@ function Setup({ setup }) {
     );
 }
 
-export default function WhatsApp({ chats, filters, stats, setup }) {
+export default function WhatsApp({ chats, filters, stats, setup, work }) {
     const [release, setRelease] = useState(null);
     const [busy, setBusy] = useState(false);
     const show = (value) => router.get(window.location.pathname, value === 'all' ? {} : { show: value }, { preserveState: true, preserveScroll: true });
@@ -107,13 +107,23 @@ export default function WhatsApp({ chats, filters, stats, setup }) {
 
     return (
         <AdminLayout title="WhatsApp assistant" active="whatsapp">
-            <div className="report-heading">
-                <div>
-                    <p className="report-kicker">WhatsApp</p>
-                    <h1>WhatsApp assistant</h1>
-                    <p>Customers who write to the business number are guided, one question at a time, to a request. Requests also appear under Quote requests. Once you reply in a chat, the assistant steps aside.</p>
+            <header className="report-heading admin-heading">
+                <div className="admin-heading-row">
+                    <div>
+                        <p className="report-kicker">WhatsApp</p>
+                        <h1>WhatsApp assistant</h1>
+                    </div>
+                    <div>
+                        <Button variant="outline" asChild>
+                            <Link href={work.url}><Images aria-hidden />Our work <span className="tabular-nums text-muted-foreground">{num(work.count)}</span></Link>
+                        </Button>
+                    </div>
                 </div>
-            </div>
+                <p className="mt-2">Customers who write to the business number are guided, one question at a time, to a request. Requests also appear under Quote requests. Once you reply in a chat, the assistant steps aside.</p>
+                {work.failing > 0 && (
+                    <div className="mt-3 rounded-md bg-flag-high-bg px-3 py-2 text-sm text-flag-high">WhatsApp could not send {work.failing === 1 ? 'one work sample' : `${num(work.failing)} work samples`}, so the assistant skips {work.failing === 1 ? 'it' : 'them'}. <Link href={work.url} className="font-medium underline underline-offset-2">See Our work</Link></div>
+                )}
+            </header>
 
             <Setup setup={setup} />
 

@@ -49,7 +49,20 @@ return [
     // The free SEO check from the chat: at most this many per number per day.
     'checks_per_day' => 2,
 
-    'work_url' => 'https://pastatrade101.com/work/',
+    // The work section of the portfolio's home page (it has no separate work page).
+    'work_url' => 'https://pastatrade101.com/#work',
+    // Under the last design sample: the site's Graphics & motion section, which shows the same uploads.
+    'graphics_url' => 'https://pastatrade101.com/#graphics',
+
+    // Work samples (admin › Assistant › Our work): photos of Pastory's designs, sent after a
+    // customer picks a kind of design or asks to see examples. Each one is a WhatsApp message
+    // (one Connect credit): never a whole group, at most this many at a time.
+    'samples_per_pick' => (int) env('WHATSAPP_ASSISTANT_SAMPLES', 3),
+    // Videos go out once Makutano Connect can send video messages; until then only photos do.
+    'samples_videos' => filter_var(env('WHATSAPP_ASSISTANT_VIDEOS', false), FILTER_VALIDATE_BOOL),
+    // WhatsApp downloads a photo before delivering it, so a question sent right after can arrive
+    // first. The next message after samples waits this long after the last one.
+    'samples_pause_seconds' => (int) env('WHATSAPP_ASSISTANT_SAMPLES_PAUSE', 5),
 
     // The services in the menu, in order, and the questions each one asks.
     'services' => [
@@ -64,7 +77,8 @@ return [
     'steps' => [
         'website_kind' => ['type' => 'list', 'answer' => 'kind', 'options' => ['business', 'shop', 'booking', 'personal', 'other']],
         'app_platform' => ['type' => 'buttons', 'answer' => 'platform', 'options' => ['android', 'iphone', 'both']],
-        'brand_need' => ['type' => 'list', 'answer' => 'need', 'options' => ['logo', 'flyers', 'social', 'kit']],
+        // The options are also the groups of work samples.
+        'brand_need' => ['type' => 'list', 'answer' => 'need', 'options' => ['logo', 'flyers', 'social', 'motion', 'kit']],
         'seo_goal' => ['type' => 'buttons', 'answer' => 'goal', 'options' => ['traffic', 'speed', 'errors']],
         'timeline' => ['type' => 'buttons', 'answer' => 'timeline', 'options' => ['month', 'quarter', 'exploring']],
         'site' => ['type' => 'url', 'answer' => 'site'],
@@ -93,7 +107,9 @@ return [
     'service_words' => [
         'seo' => ['seo', 'google', 'search engine', 'improve my website', 'boresha tovuti', 'website yangu', 'tovuti yangu'],
         'app' => ['app', 'apps', 'application', 'programu', 'android', 'iphone', 'mobile app'],
-        'branding' => ['logo', 'nembo', 'flyer', 'flyers', 'kipeperushi', 'vipeperushi', 'poster', 'posters', 'branding', 'brand'],
+        // Not plain "design" or "video": "website design" or "a website with video" would land here.
+        'branding' => ['logo', 'nembo', 'flyer', 'flyers', 'kipeperushi', 'vipeperushi', 'poster', 'posters', 'branding', 'brand',
+            'graphics', 'graphic design', 'motion', 'motion graphics', 'animation', 'video ad', 'video ads', 'tangazo la video', 'matangazo'],
         'website' => ['website', 'web site', 'tovuti', 'webpage', 'web page', 'online shop', 'duka la mtandaoni'],
     ],
 
@@ -118,8 +134,8 @@ return [
         ],
         'work' => [
             'keywords' => ['portfolio', 'examples', 'your work', 'previous work', 'kazi zenu', 'kazi zako', 'mifano'],
-            'en' => 'See our recent work here: https://pastatrade101.com/work/',
-            'sw' => 'Tazama kazi zetu hapa: https://pastatrade101.com/work/',
+            'en' => 'See our recent work here: https://pastatrade101.com/#work',
+            'sw' => 'Tazama kazi zetu hapa: https://pastatrade101.com/#work',
         ],
     ],
 
@@ -140,7 +156,7 @@ return [
                 'website' => ['New website', 'Business site, online shop or bookings'],
                 'seo' => ['Improve my website', 'Free SEO check, then fixes'],
                 'app' => ['Mobile app', 'Android and iPhone apps'],
-                'branding' => ['Logo & design', 'Logo, flyers, social media designs'],
+                'branding' => ['Graphics & motion design', 'Logos, flyers, social posts and video ads'],
                 'other' => ['Something else', 'Tell us in your own words'],
             ],
             'human_row' => ['Talk to a person', 'Pastory replies here'],
@@ -149,7 +165,7 @@ return [
                 'website' => 'We build fast, mobile-first websites that show up on Google, with WhatsApp and payments where you need them.',
                 'seo' => 'Most websites lose customers to small problems: slow pages, missing titles, broken links. A free check shows what to fix.',
                 'app' => 'We build Android and iPhone apps, from booking and ordering apps to tools for your team.',
-                'branding' => 'A clear logo and consistent designs make a business look established and trusted.',
+                'branding' => 'A clear logo, consistent designs and eye-catching video ads make a business look established and trusted.',
                 'other' => 'No problem.',
             ],
             'steps' => [
@@ -167,6 +183,7 @@ return [
                     'logo' => ['Logo', 'A new logo, or a better one'],
                     'flyers' => ['Flyers & posters', 'Designs to print or share'],
                     'social' => ['Social media designs', 'Posts for Instagram, Facebook, TikTok'],
+                    'motion' => ['Motion & video ads', 'Animated adverts, intros and reels'],
                     'kit' => ['Full brand kit', 'Logo, colours, fonts and templates'],
                 ]],
                 'site' => ['body' => "Send me your website address, for example *example.co.tz*.\nI'll run a free SEO check on it right away.", 'skip' => 'No website yet'],
@@ -193,6 +210,7 @@ return [
             ],
             'labels' => ['service' => 'Service', 'kind' => 'Type', 'platform' => 'Phones', 'need' => 'Need', 'site' => 'Website',
                 'goal' => 'Goal', 'details' => 'Details', 'timeline' => 'Start', 'name' => 'Name'],
+            'more_work' => 'More of our work: :work',
             'thanks' => "Thank you :name 🙏 Your request is with Pastory, who will reply here on WhatsApp :reply_time.\n\nMeanwhile, see our recent work: :work",
             'reply_soon' => 'usually within a few hours',
             'reply_later' => 'on the next working day, from 8 am',
@@ -216,7 +234,7 @@ return [
                 'website' => ['Tovuti mpya', 'Ya biashara, duka la mtandaoni au booking'],
                 'seo' => ['Boresha tovuti yangu', 'Ukaguzi wa SEO bure, kisha marekebisho'],
                 'app' => ['App ya simu', 'Android na iPhone'],
-                'branding' => ['Logo na matangazo', 'Logo, vipeperushi, picha za mitandao'],
+                'branding' => ['Graphics na video', 'Logo, vipeperushi, matangazo ya mitandao na video'],
                 'other' => ['Kitu kingine', 'Eleza kwa maneno yako'],
             ],
             'human_row' => ['Ongea na mtu', 'Pastory atakujibu hapa'],
@@ -225,7 +243,7 @@ return [
                 'website' => 'Tunatengeneza tovuti za haraka, zinazofanya kazi vizuri kwenye simu na kuonekana Google, zenye WhatsApp na malipo pale unapohitaji.',
                 'seo' => 'Tovuti nyingi hupoteza wateja kwa makosa madogo: kurasa nzito, vichwa vinavyokosekana, viungo vilivyovunjika. Ukaguzi wa bure unaonyesha cha kurekebisha.',
                 'app' => 'Tunatengeneza apps za Android na iPhone, kuanzia za booking na oda hadi zana za timu yako.',
-                'branding' => 'Logo nzuri na matangazo yanayofanana huifanya biashara ionekane imara na ya kuaminika.',
+                'branding' => 'Logo nzuri, matangazo yanayofanana na video za matangazo zinazovutia huifanya biashara ionekane imara na ya kuaminika.',
                 'other' => 'Sawa kabisa.',
             ],
             'steps' => [
@@ -243,6 +261,7 @@ return [
                     'logo' => ['Logo', 'Logo mpya, au kuiboresha uliyonayo'],
                     'flyers' => ['Vipeperushi / posters', 'Matangazo ya kuchapisha au kusambaza'],
                     'social' => ['Picha za mitandao', 'Posti za Instagram, Facebook, TikTok'],
+                    'motion' => ['Video za matangazo', 'Matangazo ya video, intro na reels'],
                     'kit' => ['Brand kit kamili', 'Logo, rangi, fonti na templates'],
                 ]],
                 'site' => ['body' => "Nitumie anwani ya tovuti yako, mfano *example.co.tz*.\nNitaikagua bure (SEO) sasa hivi.", 'skip' => 'Sina tovuti bado'],
@@ -269,6 +288,7 @@ return [
             ],
             'labels' => ['service' => 'Huduma', 'kind' => 'Aina', 'platform' => 'Simu', 'need' => 'Unahitaji', 'site' => 'Tovuti',
                 'goal' => 'Lengo', 'details' => 'Maelezo', 'timeline' => 'Kuanza', 'name' => 'Jina'],
+            'more_work' => 'Kazi zetu zaidi: :work',
             'thanks' => "Asante :name 🙏 Ombi lako limemfikia Pastory, atakujibu hapa WhatsApp :reply_time.\n\nKwa sasa, tazama kazi zetu: :work",
             'reply_soon' => 'mara nyingi ndani ya saa chache',
             'reply_later' => 'siku ya kazi inayofuata, kuanzia saa 2 asubuhi',

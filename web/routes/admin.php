@@ -17,6 +17,7 @@ use App\Http\Controllers\Admin\SessionController;
 use App\Http\Controllers\Admin\SettingsController;
 use App\Http\Controllers\Admin\SiteController;
 use App\Http\Controllers\Admin\WhatsAppAssistantController;
+use App\Http\Controllers\Admin\WorkSampleController;
 use App\Http\Middleware\AdminArea;
 use App\Http\Middleware\EnsureAdmin;
 use Illuminate\Support\Facades\Route;
@@ -47,6 +48,12 @@ Route::prefix('admin')->name('admin.')->middleware(AdminArea::class)->group(func
         // The WhatsApp assistant's chats (docs/whatsapp-assistant.md).
         Route::get('/whatsapp', [WhatsAppAssistantController::class, 'index'])->name('whatsapp.index');
         Route::post('/whatsapp/{session}/release', [WhatsAppAssistantController::class, 'release'])->name('whatsapp.release');
+        // The work samples it sends (photos and videos of Pastory's designs).
+        Route::get('/whatsapp/work', [WorkSampleController::class, 'index'])->name('work.index');
+        Route::post('/whatsapp/work', [WorkSampleController::class, 'store'])->middleware('throttle:120,10')->name('work.store');
+        Route::patch('/whatsapp/work/{sample}', [WorkSampleController::class, 'update'])->name('work.update');
+        Route::delete('/whatsapp/work/{sample}', [WorkSampleController::class, 'destroy'])->name('work.destroy');
+        Route::get('/whatsapp/work/{sample}/file', [WorkSampleController::class, 'file'])->name('work.file');
 
         // Client reviews for pastatrade101.com (docs/reviews.md).
         Route::get('/reviews', [ReviewController::class, 'index'])->name('reviews.index');

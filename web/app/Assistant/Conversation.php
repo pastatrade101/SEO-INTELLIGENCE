@@ -3,6 +3,7 @@
 namespace App\Assistant;
 
 use App\Models\WhatsAppBotSession;
+use App\Models\WorkSample;
 use App\Support\SiteAddress;
 use InvalidArgumentException;
 
@@ -15,6 +16,10 @@ use InvalidArgumentException;
  * Processor saves both together, so a retry never asks a question twice.
  * Steps: menu → the service's questions → name → confirm → done, with
  * change (edit one answer) between confirm and done.
+ *
+ * Work samples: a design pick ("Flyers & posters") gets a few photos of that
+ * kind of work before the next question, once per chat; asking to see
+ * examples gets a few too. Each photo is its own message (kind "sample").
  */
 final class Conversation
 {
@@ -23,6 +28,7 @@ final class Conversation
         private readonly SiteChecks $checks,
         private readonly Leads $leads,
         private readonly SiteAddress $addresses,
+        private readonly WorkSamples $samples,
     ) {}
 
     /**
@@ -51,16 +57,18 @@ final class Conversation
             return $this->handoff($s, 'asked');
         }
         $faq = $this->faq($t, $lang);
-        $prefix = $faq !== null ? $greeting."\n\n".$faq : $greeting;
+        $prefix = $faq !== null ? $greeting."\n\n".$faq[1] : $greeting;
+        // "Can I see your work?": a few samples first, then the welcome with the link.
+        $shown = $faq !== null && $faq[0] === 'work' ? $this->showWork($s) : [];
 
         $service = $this->serviceIn($t);
         if ($service !== null) {
             $pitch = $this->choose($s, $service);
 
-            return [$this->ask($s, $s->step, $prefix."\n\n".$pitch, 'welcome')];
+            return [...$shown, $this->ask($s, $s->step, $prefix."\n\n".$pitch, 'welcome')];
         }
 
-        return [$this->ask($s, 'menu', $prefix, 'welcome')];
+        return [...$shown, $this->ask($s, 'menu', $prefix, 'welcome')];
     }
 
     /** @return list<array{kind: string, payload: array<string, mixed>}> */
@@ -107,7 +115,7 @@ final class Conversation
         // same question again. Not where the typed words are the answer itself.
         $freeText = in_array($step, ['name'], true) || in_array($def['type'] ?? null, ['text', 'url'], true);
         if ($id === null && ! $freeText && ($faq = $this->faq($t, $lang)) !== null) {
-            return [$this->ask($s, $step, $faq, 'faq')];
+            return [...($faq[0] === 'work' ? $this->showWork($s) : []), $this->ask($s, $step, $faq[1], 'faq')];
         }
 
         return match (true) {
@@ -223,8 +231,10 @@ final class Conversation
                 $answers[$key] = Script::cut($text, 600);
         }
         $s->answers = $answers;
+        // A kind of design picked: a few samples of it, then the next question.
+        $shown = $step === 'brand_need' ? $this->showPick($s, (string) $answers[$key]) : [];
 
-        return $this->advance($s);
+        return [...$shown, ...$this->advance($s)];
     }
 
     private function onName(WhatsAppBotSession $s, Inbound $in): array
@@ -340,7 +350,8 @@ final class Conversation
     private function restart(WhatsAppBotSession $s): void
     {
         $s->answers = array_intersect_key($s->answers ?? [], ['name' => true]);
-        $s->meta = [];
+        // The samples this chat already had are remembered, so a new start never resends them.
+        $s->meta = array_intersect_key($s->meta ?? [], ['samples_sent' => true, 'sample_groups' => true]);
         $s->step = 'menu';
         $s->retries = 0;
         $s->score = null;
@@ -380,6 +391,87 @@ final class Conversation
         $s->meta = $meta;
 
         return $was;
+    }
+
+    // Work samples -----------------------------------------------------------
+
+    /** Samples of the kind of design they picked, once per kind in a chat. */
+    private function showPick(WhatsAppBotSession $s, string $group): array
+    {
+        $groups = (array) $s->meta('sample_groups');
+        if (in_array($group, $groups, true)) {
+            return [];
+        }
+        $picked = $this->samples->pick($group, $this->sampleIdsSent($s), $this->sampleRoom($s));
+        if ($picked->isEmpty()) {
+            return [];
+        }
+        $s->meta = [...($s->meta ?? []), 'sample_groups' => [...$groups, $group]];
+
+        return $this->sampleReplies($s, $picked->all(), withLink: true);
+    }
+
+    /**
+     * For "can I see your work?": samples of the kind of design they picked,
+     * else a mix, skipping any this chat already had. The answer that follows
+     * carries the link to the rest.
+     */
+    private function showWork(WhatsAppBotSession $s): array
+    {
+        $exclude = $this->sampleIdsSent($s);
+        $room = $this->sampleRoom($s);
+        $need = $s->answer('service') === 'branding' ? $s->answer('need') : null;
+        $picked = is_string($need) ? $this->samples->pick($need, $exclude, $room) : null;
+        if ($picked === null || $picked->isEmpty()) {
+            $picked = $this->samples->pick(null, $exclude, $room);
+        }
+
+        return $this->sampleReplies($s, $picked->all(), withLink: false);
+    }
+
+    /**
+     * How many samples this chat can still take: never more than the setting,
+     * and always leaving room under the chat's message limit for the questions
+     * still to come (the next one, name, confirm and thanks).
+     */
+    private function sampleRoom(WhatsAppBotSession $s): int
+    {
+        $left = (int) config('whatsapp_assistant.max_messages', 14) - (int) $s->bot_messages - 4;
+
+        return max(0, min((int) config('whatsapp_assistant.samples_per_pick', 3), $left));
+    }
+
+    /** @return list<int> */
+    private function sampleIdsSent(WhatsAppBotSession $s): array
+    {
+        return array_values(array_map('intval', (array) $s->meta('samples_sent')));
+    }
+
+    /**
+     * Each sample as its own photo (or video) message, captioned in the chat's
+     * language; the last may say where to see more.
+     *
+     * @param  list<WorkSample>  $samples
+     */
+    private function sampleReplies(WhatsAppBotSession $s, array $samples, bool $withLink): array
+    {
+        $lang = Script::language($s);
+        $out = [];
+        $sent = $this->sampleIdsSent($s);
+        foreach (array_values($samples) as $n => $sample) {
+            $caption = $sample->caption($lang);
+            if ($withLink && $n === count($samples) - 1) {
+                $more = $this->script->say($lang, 'more_work', ['work' => (string) config('whatsapp_assistant.graphics_url')]);
+                $caption = filled($caption) ? $caption."\n\n".$more : $more;
+            }
+            $out[] = $this->out('sample', $this->script->media($sample->kind, $sample->link(), $caption));
+            $sent[] = $sample->id;
+        }
+        if ($out !== []) {
+            $s->meta = [...($s->meta ?? []), 'samples_sent' => array_values(array_unique($sent))];
+        }
+
+        return $out;
     }
 
     // The questions ----------------------------------------------------------
@@ -497,13 +589,17 @@ final class Conversation
         return false;
     }
 
-    /** The prepared answer to a question asked in the message, if any. */
-    private function faq(string $normalized, string $lang): ?string
+    /**
+     * The prepared answer to a question asked in the message, if any.
+     *
+     * @return array{0: string, 1: string}|null the topic (price, work…) and the answer
+     */
+    private function faq(string $normalized, string $lang): ?array
     {
-        foreach ((array) config('whatsapp_assistant.faq', []) as $entry) {
+        foreach ((array) config('whatsapp_assistant.faq', []) as $topic => $entry) {
             foreach ((array) ($entry['keywords'] ?? []) as $word) {
                 if (self::hasWords($normalized, Inbound::normalize((string) $word))) {
-                    return (string) ($entry[$lang] ?? $entry['en'] ?? '');
+                    return [(string) $topic, (string) ($entry[$lang] ?? $entry['en'] ?? '')];
                 }
             }
         }

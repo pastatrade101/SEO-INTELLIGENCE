@@ -25,7 +25,8 @@ use Throwable;
  *   number is the owner's).
  * - message.sent with an id the assistant did not send: a person replied
  *   (from Connect or the phone app), so the assistant steps aside.
- * - message.failed for one of the assistant's replies: recorded on it.
+ * - message.failed for one of the assistant's replies: recorded on it (and
+ *   on the work sample, when WhatsApp could not fetch or show its file).
  *
  * Each event is handled in one transaction with the replies it queues, so a
  * crash or retry never answers twice. An event that keeps failing is set
@@ -349,6 +350,9 @@ final class Processor
             $why = trim(($data['errorCode'] ?? '').' '.($data['errorMessage'] ?? 'WhatsApp could not deliver it'));
             $row->forceFill(['status' => 'failed', 'error' => mb_substr($why, 0, 300)])->save();
             Log::warning('whatsapp assistant: WhatsApp did not deliver a reply', ['message' => $row->id, 'kind' => $row->kind, 'code' => $data['errorCode'] ?? null]);
+            if ($row->kind === 'sample') {
+                WorkSamples::failed((array) $row->payload, isset($data['errorCode']) ? (string) $data['errorCode'] : null, $why);
+            }
         }
 
         return true;

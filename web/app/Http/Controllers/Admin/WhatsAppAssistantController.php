@@ -10,6 +10,7 @@ use App\Models\ConnectWebhook;
 use App\Models\WhatsAppBotEvent;
 use App\Models\WhatsAppBotMessage;
 use App\Models\WhatsAppBotSession;
+use App\Models\WorkSample;
 use App\Services\WhatsAppAlerts;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
@@ -77,6 +78,11 @@ class WhatsAppAssistantController extends Controller
                 'active' => $recent->where('status', 'active')->count(),
                 'stopped_at' => $stoppedAt->map(fn ($n, $label) => ['label' => $label, 'count' => $n])->values()->all(),
                 'services' => $services->map(fn ($n, $label) => ['label' => $label, 'count' => $n])->values()->all(),
+            ],
+            'work' => [
+                'url' => route('admin.work.index'),
+                'count' => WorkSample::query()->where('visible', true)->count(),
+                'failing' => WorkSample::query()->whereNotNull('last_failed_at')->count(),
             ],
             'setup' => [
                 'on' => (bool) config('whatsapp_assistant.on'),

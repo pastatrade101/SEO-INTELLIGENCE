@@ -29,6 +29,8 @@ final class Script
 
     public const FOOTER = 60;
 
+    public const CAPTION = 1024;
+
     public const ID = 200;
 
     public const LANGUAGES = ['en', 'sw'];
@@ -59,6 +61,22 @@ final class Script
         $out = ['type' => 'text', 'text' => self::cut($body, self::TEXT_BODY)];
         if ($preview) {
             $out['previewUrl'] = true;
+        }
+
+        return $out;
+    }
+
+    /**
+     * A photo or video by link: WhatsApp fetches it once, and the customer gets
+     * it as a normal photo or video message.
+     *
+     * @return array{type: string, link: string, caption?: string}
+     */
+    public function media(string $kind, string $link, ?string $caption = null): array
+    {
+        $out = ['type' => $kind === 'video' ? 'video' : 'image', 'link' => $link];
+        if (filled($caption)) {
+            $out['caption'] = self::cut((string) $caption, self::CAPTION);
         }
 
         return $out;

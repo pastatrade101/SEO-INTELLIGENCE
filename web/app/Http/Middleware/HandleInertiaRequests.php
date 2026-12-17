@@ -40,6 +40,7 @@ class HandleInertiaRequests extends Middleware
                 'checks' => route('admin.checks.index'),
                 'quotes' => route('admin.quotes.index'),
                 'whatsapp' => route('admin.whatsapp.index'),
+                'work' => route('admin.work.index'),
                 'reviews' => route('admin.reviews.index'),
                 // Reviews waiting to be published, for the menu badge.
                 'reviews_waiting' => Review::query()->where('status', 'submitted')->count(),
