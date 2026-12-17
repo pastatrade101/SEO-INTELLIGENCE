@@ -202,7 +202,7 @@ function Thumb({ s }) {
     return (
         <a href={s.preview} target="_blank" rel="noreferrer" className="relative block aspect-square overflow-hidden rounded-lg bg-muted" aria-label={`Open ${s.name}`}>
             {s.kind === 'image'
-                ? <img src={s.preview} alt="" loading="lazy" className={`size-full object-cover ${s.visible ? '' : 'opacity-50'}`} />
+                ? <img src={s.thumb || s.preview} alt="" loading="lazy" className={`size-full object-cover ${s.visible ? '' : 'opacity-50'}`} />
                 : <video src={`${s.preview}#t=0.1`} preload="metadata" muted playsInline className={`size-full object-cover ${s.visible ? '' : 'opacity-50'}`} />}
             {s.kind === 'video' && <span className="absolute bottom-2 left-2 grid size-8 place-items-center rounded-full bg-black/60 text-white"><Play size={14} aria-hidden fill="currentColor" /></span>}
         </a>

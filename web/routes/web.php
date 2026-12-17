@@ -33,5 +33,5 @@ Route::post('/scans/{scan}/quote', [QuoteController::class, 'store'])->middlewar
 // Work samples the WhatsApp assistant sends (docs/whatsapp-assistant.md): WhatsApp fetches each
 // file from here when it sends it. No session or cookies: the answer is the file alone.
 Route::get('/media/work/{file}', WorkSampleFileController::class)
-    ->where('file', '[0-9]{1,18}-[0-9a-f]{16}\.(jpg|png|mp4)')
+    ->where('file', '[0-9]{1,18}-[0-9a-f]{16}(\.(jpg|png|mp4)|-(sm|lg)\.webp)')
     ->withoutMiddleware('web')->middleware('throttle:240,1')->name('work.file');

@@ -200,11 +200,50 @@ class WorkSamplesTest extends TestCase
         $this->assertSame(['logo', 'motion', 'kit'], $res->json('data.groups.*.key'));
         $this->assertSame([2, 1, 1], $res->json('data.groups.*.count'));
         $this->assertSame(4, $res->json('data.count'));
+        $web = WorkSamples::webReady();
         $this->assertSame(['id' => $logoFirst->id, 'group' => 'logo', 'kind' => 'image', 'url' => $logoFirst->link(),
+            'thumb' => $web ? $logoFirst->webLink('sm') : null, 'large' => $web ? $logoFirst->webLink('lg') : null,
             'caption' => ['en' => null, 'sw' => 'Logo ya duka']], $res->json('data.items.0'));
+        // a video has no web copy
+        $this->assertNull($res->json('data.items.2.thumb'));
         $this->assertSame('video', $res->json('data.items.2.kind'));
         // each address is the public file, which needs no sign-in
         $this->assertStringContainsString('/media/work/', $res->json('data.items.3.url'));
+    }
+
+    public function test_photos_get_light_webp_copies_for_the_site_and_whatsapp_keeps_the_original(): void
+    {
+        if (! WorkSamples::webReady()) {
+            $this->markTestSkipped('GD with WebP is not installed here.');
+        }
+        $path = (string) tempnam(sys_get_temp_dir(), 'work');
+        $image = imagecreatetruecolor(1500, 1875);
+        imagefill($image, 0, 0, imagecolorallocate($image, 240, 130, 30));
+        imagejpeg($image, $path, 92);
+        imagedestroy($image);
+        $this->upload(new UploadedFile($path, 'flyer.jpg', 'image/jpeg', null, true), 'flyers')->assertCreated();
+        $sample = WorkSample::sole();
+
+        $size = function (string $url, int $width, string $type = 'image/webp') {
+            $res = $this->get(parse_url($url, PHP_URL_PATH))->assertOk()->assertHeader('Content-Type', $type);
+            $this->assertSame($width, getimagesize($res->baseResponse->getFile()->getPathname())[0]);
+        };
+        $size($sample->webLink('sm'), 640);
+        // never wider than the original
+        $size($sample->webLink('lg'), 1500);
+        // WhatsApp's address is still the original JPEG
+        $size($sample->link(), 1500, 'image/jpeg');
+        // made once, then kept
+        Storage::disk('local')->assertExists(["work-samples/web/{$sample->sha256}-sm.webp", "work-samples/web/{$sample->sha256}-lg.webp"]);
+        $this->assertSame([$sample->webLink('sm'), $sample->webLink('lg')], [$this->getJson('/api/work')->json('data.items.0.thumb'), $this->getJson('/api/work')->json('data.items.0.large')]);
+        // the admin's tiles take the small one
+        $this->actingAs($this->admin)->get(route('admin.work.file', [$sample, 'size' => 'sm']))->assertOk()->assertHeader('Content-Type', 'image/webp');
+        $this->get('/media/work/'.$sample->id.'-'.$sample->hashPart().'-xl.webp')->assertNotFound();
+
+        $sample->update(['visible' => false]);
+        $this->get(parse_url($sample->webLink('sm'), PHP_URL_PATH))->assertNotFound();
+        app(WorkSamples::class)->delete($sample);
+        Storage::disk('local')->assertMissing(["work-samples/web/{$sample->sha256}-sm.webp", "work-samples/web/{$sample->sha256}-lg.webp", $sample->path]);
     }
 
     public function test_the_admin_orders_edits_and_clears_failed_samples(): void

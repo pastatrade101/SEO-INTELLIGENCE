@@ -33,6 +33,17 @@ final class WorkSamples
     /** Meta's error codes for media WhatsApp could not fetch or show. */
     private const FILE_ERRORS = ['100', '131009', '131051', '131052', '131053'];
 
+    /**
+     * The web copies of a photo for pastatrade101.com and the admin: WebP, at
+     * most this wide (never wider than the original). The small one fills a
+     * tile, the large one the full view. WhatsApp keeps the original, as it
+     * takes only JPG and PNG.
+     */
+    public const WEB_SIZES = ['sm' => 640, 'lg' => 1600];
+
+    /** A photo larger than this many pixels gets no web copy (it would not fit in memory). */
+    private const WEB_MAX_PIXELS = 40_000_000;
+
     /** @return list<string> the groups, in the order of the "What do you need?" list */
     public static function groups(): array
     {
@@ -85,8 +96,76 @@ final class WorkSamples
     {
         $sample->delete();
         if (! WorkSample::query()->where('path', $sample->path)->exists()) {
-            Storage::disk(self::DISK)->delete($sample->path);
+            Storage::disk(self::DISK)->delete([$sample->path, ...array_map(fn (string $size) => self::webPath($sample, $size), array_keys(self::WEB_SIZES))]);
         }
+    }
+
+    /** Web copies can be made here (GD with WebP). */
+    public static function webReady(): bool
+    {
+        return function_exists('imagewebp') && function_exists('imagecreatefromjpeg') && function_exists('imagecreatefrompng');
+    }
+
+    private static function webPath(WorkSample $sample, string $size): string
+    {
+        return self::DIR."/web/{$sample->sha256}-{$size}.webp";
+    }
+
+    /**
+     * A photo's web copy ('sm' or 'lg'), made the first time it is asked for
+     * and kept beside the original. Null for a video, or when it cannot be made.
+     */
+    public static function web(WorkSample $sample, string $size): ?string
+    {
+        $max = self::WEB_SIZES[$size] ?? null;
+        if ($max === null || $sample->kind !== 'image' || ! self::webReady()) {
+            return null;
+        }
+        $disk = Storage::disk(self::DISK);
+        $rel = self::webPath($sample, $size);
+        if ($disk->exists($rel)) {
+            return $disk->path($rel);
+        }
+        $source = self::path($sample);
+        $info = @getimagesize($source);
+        if ($info === false || $info[0] * $info[1] > self::WEB_MAX_PIXELS) {
+            return null;
+        }
+        $image = match ($sample->mime) {
+            'image/jpeg' => @imagecreatefromjpeg($source),
+            'image/png' => @imagecreatefrompng($source),
+            default => false,
+        };
+        if ($image === false) {
+            return null;
+        }
+        imagepalettetotruecolor($image);
+        [$w, $h] = [imagesx($image), imagesy($image)];
+        if ($w > $max) {
+            // resampled (smooth), keeping a PNG's transparency
+            $height = max(1, (int) round($h * $max / $w));
+            $scaled = imagecreatetruecolor($max, $height);
+            imagealphablending($scaled, false);
+            imagefill($scaled, 0, 0, imagecolorallocatealpha($scaled, 0, 0, 0, 127));
+            imagecopyresampled($scaled, $image, 0, 0, 0, 0, $max, $height, $w, $h);
+            imagedestroy($image);
+            $image = $scaled;
+        }
+        imagealphablending($image, false);
+        imagesavealpha($image, true);
+        $disk->makeDirectory(self::DIR.'/web');
+        $target = $disk->path($rel);
+        // written beside it, then moved, so a second request never reads half a file
+        $tmp = $target.'.'.bin2hex(random_bytes(4)).'.tmp';
+        $ok = imagewebp($image, $tmp, 78);
+        imagedestroy($image);
+        if (! $ok || ! @rename($tmp, $target)) {
+            @unlink($tmp);
+
+            return null;
+        }
+
+        return $target;
     }
 
     public static function path(WorkSample $sample): string

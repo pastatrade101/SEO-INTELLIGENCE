@@ -113,12 +113,14 @@ class WorkSampleController extends Controller
     }
 
     /** The file for the admin's preview, also while hidden. */
-    public function file(WorkSample $sample): BinaryFileResponse
+    public function file(Request $request, WorkSample $sample): BinaryFileResponse
     {
-        $path = WorkSamples::path($sample);
+        // ?size=sm: the light web copy for the page's tiles (a photo only, when it can be made)
+        $web = $request->query('size') === 'sm' ? WorkSamples::web($sample, 'sm') : null;
+        $path = $web ?? WorkSamples::path($sample);
         abort_unless(is_file($path), 404);
 
-        return response()->file($path, ['Content-Type' => $sample->mime, 'Cache-Control' => 'private, max-age=3600', 'X-Content-Type-Options' => 'nosniff']);
+        return response()->file($path, ['Content-Type' => $web ? 'image/webp' : $sample->mime, 'Cache-Control' => 'private, max-age=3600', 'X-Content-Type-Options' => 'nosniff']);
     }
 
     /** Swaps a sample with its neighbour in the group (positions are renumbered 1, 2, 3…). */
@@ -159,6 +161,7 @@ class WorkSampleController extends Controller
             'created_at' => $s->created_at?->toIso8601String(),
             'link' => $s->link(),
             'preview' => route('admin.work.file', $s),
+            'thumb' => $s->kind === 'image' && WorkSamples::webReady() ? route('admin.work.file', [$s, 'size' => 'sm']) : null,
             'update' => route('admin.work.update', $s),
             'destroy' => route('admin.work.destroy', $s),
         ];

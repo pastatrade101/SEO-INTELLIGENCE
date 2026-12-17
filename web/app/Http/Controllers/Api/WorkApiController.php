@@ -31,11 +31,16 @@ class WorkApiController extends Controller
         $groups = $samples->countBy('group')->map(fn (int $count, string $key) => [
             'key' => $key, 'title' => $script->optionTitle('en', 'brand_need', $key), 'count' => $count,
         ])->values()->all();
+        // a photo's light web copies (WebP), when the server can make them: the small one for a tile, the large one
+        // for the full view; the original stays for WhatsApp
+        $web = WorkSamples::webReady();
         $items = $samples->map(fn (WorkSample $s) => [
             'id' => $s->id,
             'group' => $s->group,
             'kind' => $s->kind,
             'url' => $s->link(),
+            'thumb' => $web && $s->kind === 'image' ? $s->webLink('sm') : null,
+            'large' => $web && $s->kind === 'image' ? $s->webLink('lg') : null,
             'caption' => ['en' => $s->caption_en, 'sw' => $s->caption_sw],
         ])->all();
 

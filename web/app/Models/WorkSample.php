@@ -40,6 +40,12 @@ class WorkSample extends Model
         return route('work.file', ['file' => $this->id.'-'.$this->hashPart().'.'.$this->extension()]);
     }
 
+    /** The address of a photo's web copy ('sm' or 'lg', WebP; see WorkSamples::web). */
+    public function webLink(string $size): string
+    {
+        return route('work.file', ['file' => $this->id.'-'.$this->hashPart().'-'.$size.'.webp']);
+    }
+
     /** The sample a link points at, if it is one of ours. */
     public static function fromLink(string $link): ?self
     {
